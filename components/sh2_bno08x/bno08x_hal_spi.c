@@ -125,7 +125,9 @@ static int64_t  t_last_rst_us = 0;
 static volatile uint32_t last_edge_us = 0;   /* instante del ultimo flanco     */
 static volatile bool     edge_pending = false;/* hay flanco sin usar como marca */
 static volatile uint32_t edge_count = 0;
-static TaskHandle_t      int_task = NULL;    /* tarea a despertar (puede ser 0) */
+static volatile TaskHandle_t int_task = NULL; /* tarea a despertar (puede ser 0) */
+                                              /* volatile: la escribe una tarea y
+                                               * la lee el ISR */
 
 /* ------------------------------------------------------------------------- */
 /* ISR de H_INTN                                                             */
@@ -358,6 +360,9 @@ static int hal_read(sh2_Hal_t *self, uint8_t *pBuffer, unsigned len, uint32_t *t
         cs_close(ctx);
         spi_device_release_bus(ctx->spi);
         stats.frames_dropped++;
+        if (stats.frames_dropped <= 5) {
+            ESP_LOGE(TAG, "fallo leyendo la cabecera SHTP: %s", esp_err_to_name(err));
+        }
         return 0;
     }
 
@@ -408,6 +413,17 @@ static int hal_read(sh2_Hal_t *self, uint8_t *pBuffer, unsigned len, uint32_t *t
     if (err != ESP_OK) {
         cs_close(ctx);
         stats.frames_dropped++;
+        /* Aqui NO se puede drenar el resto de la trama: la transaccion ha
+         * terminado con CS alto (spi_read con keep_cs=false), asi que el resto
+         * ya no se puede leer dentro de la misma trama. Reabrir CS para
+         * "drenarlo" devolveria ceros, que es justo lo medido con el patron de
+         * dos CS (cabecera 14 01 00 00 y despues 00 00 00 00). El modulo se
+         * recupera solo con la trama siguiente; lo que faltaba era enterarse
+         * del fallo, porque el contador subia sin decir por que. */
+        if (stats.frames_dropped <= 5) {
+            ESP_LOGE(TAG, "fallo leyendo la carga de la trama (%u B): %s",
+                     (unsigned)(packet_len - SHTP_HDR_LEN), esp_err_to_name(err));
+        }
         return 0;
     }
 
@@ -477,7 +493,12 @@ static int hal_write(sh2_Hal_t *self, uint8_t *pBuffer, unsigned len)
             gpio_set_level(ctx->rst_pin, 0);
             vTaskDelay(pdMS_TO_TICKS(10));
             gpio_set_level(ctx->rst_pin, 1);
-            t_no_window_us = now;
+            /* La marca se toma DESPUES de liberar RST, que es cuando el modulo
+             * empieza a arrancar. Tomandola antes del pulso, el plazo de
+             * arranque de BNO08X_SPI_BOOT_WAIT_MS empezaba 10 ms antes de
+             * tiempo (quedaba en 490 ms efectivos). */
+            now             = esp_timer_get_time();
+            t_no_window_us  = now;
             t_last_rst_us   = now;
             boot_cargos     = 0;
             stats.resets_for_write++;
