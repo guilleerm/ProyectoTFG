@@ -1,0 +1,13 @@
+# Valores por defecto del proyecto, para que un `sdkconfig` regenerado no vuelva a perderlos.
+#
+# La definicion de placa que usa este proyecto (boards/esp32-s3-devkitm-1.json, de la
+# plataforma espressif32) declara 8 MB de flash, y la placa es una ESP32-S3-DevKitM-1
+# con modulo ESP32-S3-MINI-1. El sdkconfig autogenerado venia con 2 MB, y de ahi salia
+# en cada compilacion el aviso:
+#   "Warning! Flash memory size mismatch detected. Expected 8MB, found 2MB!"
+# Se alinea a 8 MB el 02/10/2026. La particion no cambia (sigue SINGLE_APP, 1 MB de app).
+#
+# OJO: el tamano fisico del chip no se ha sondeado todavia (la placa no estaba
+# conectada). Para confirmarlo: `pio run -t upload` imprime "Flash size: X MB" al
+# flashear, o con `esptool.py -p /dev/ttyACM0 flash_id`.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
