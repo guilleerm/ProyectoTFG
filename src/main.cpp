@@ -1,39 +1,418 @@
-#include "esp_simplefoc.h"
-#include "driver/i2c_master.h"
+/*
+ * ===========================================================================
+ *  TFG: robot bipedo con ruedas (ETSISI-UPM)
+ *  Ensayo de la fase 7 - IMU BNO085 por SPI
+ * ===========================================================================
+ *
+ *  QUE HACE ESTE PROGRAMA (resumen para poder defenderlo)
+ *  ---------------------------------------------------------------------------
+ *  1) Abre el hal SPI del BNO085 (componente sh2_bno08x, bno08x_hal_spi.c): crea
+ *     el bus SPI en modo 3, configura H_INTN como interrupcion, NRST como salida
+ *     y hace el pulso de reset.
+ *  2) sh2_open() arranca la pila SH-2 y espera (hasta 200 ms, tope interno de la
+ *     libreria) el anuncio de reset del modulo: "reset complete" por el canal 1.
+ *     Ese anuncio es la primera prueba de que el enlace SPI funciona.
+ *  3) sh2_getProdIds() pide la version de firmware del sensor hub: queda en el
+ *     registro del ensayo (numero de parte, version, causa del ultimo reset).
+ *  4) Activa el vector de rotacion (SH2_ROTATION_VECTOR = 0x05) a 100 Hz. Eso es
+ *     un "Set Feature" (0xFD) por el canal de control de SH-2 con
+ *     reportInterval_us = 10000.
+ *  5) Una tarea de servicio se despierta con LA INTERRUPCION de H_INTN (GPIO 14),
+ *     no con sondeo a ciegas: el ISR del hal apunta el instante del flanco y
+ *     despierta la tarea; la tarea vacia todas las tramas pendientes y cada
+ *     200 ms imprime el cuaternion y los angulos de Euler en grados.
+ *  6) Cada 5 s imprime un resumen con los numeros que hay que anotar en el plan de
+ *     pruebas: tasa real de informes, huecos de secuencia (informes perdidos),
+ *     latencia maxima de atencion de H_INTN y estado del transporte SPI.
+ *
+ *  PINOUT (continuidad verificada el 2/10/2026) Y COLORES DEL ARNES
+ *  ---------------------------------------------------------------------------
+ *    SCK=GPIO12 amarillo | MISO=GPIO11 verde | MOSI=GPIO13 azul
+ *    CS =GPIO10 blanco   | INT =GPIO14 negro | RST =GPIO9 rojo
+ *    OJO: en este arnes el ROJO y el NEGRO son SENALES, no alimentacion
+ *    (VCC y GND van por otro cableado). PS0 y PS1 van unidos a 3,3 V (modo SPI);
+ *    los pull-up de 10k de la placa estan en CS y en RST.
+ *
+ *  Nota sobre los pines del ESP32-S3: el IO_MUX asigna por defecto FSPID/MOSI a
+ *  GPIO11 y FSPIQ/MISO a GPIO13, es decir, al reves que este arnes. Por eso los
+ *  pines se dan siempre de forma explicita y nunca se deja que el driver los
+ *  elija: con el driver de SPI master los dos van por la matriz de GPIO y no hay
+ *  ninguna pega, pero confiar en los valores por defecto si la tendria.
+ */
+
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "driver/i2c_master.h"
-#include "bno08x_hal.h"
+
+#include "bno08x_hal_spi.h"
 #include "sh2.h"
+#include "sh2_err.h"   /* SH2_OK y los codigos de error */
 
-static const char *TAG = "MAIN";
+/*
+ * euler.h y sh2_SensorValue.h NO llevan guardas extern "C" y sus .c se compilan
+ * como C: incluidas sin mas desde este fichero C++, el compilador buscaria
+ * simbolos con nombre C++ ("mangled") y el enlazado fallaria al no encontrarlos.
+ */
+extern "C" {
+#include "euler.h"
+#include "sh2_SensorValue.h"
+}
 
-extern "C" void app_main()
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static const char *TAG = "ENSAYO";
+
+/* ---------------------------- Pinout de la placa ------------------------- */
+#define IMU_SPI_HOST     SPI2_HOST
+#define IMU_SCK_GPIO     GPIO_NUM_12   /* amarillo */
+#define IMU_MISO_GPIO    GPIO_NUM_11   /* verde  (= H_MISO del BNO085) */
+#define IMU_MOSI_GPIO    GPIO_NUM_13   /* azul   (= H_MOSI del BNO085) */
+#define IMU_CS_GPIO      GPIO_NUM_10   /* blanco */
+#define IMU_INT_GPIO     GPIO_NUM_14   /* negro  (H_INTN, activo en bajo) */
+#define IMU_RST_GPIO     GPIO_NUM_9    /* rojo   (NRST) */
+
+/*
+ * Reloj del bus. Se arranca a 1 MHz para el primer encendido: el datasheet
+ * permite hasta 3 MHz (6.5.2) y el hal avisa si se pasa. Subirlo es cambiar este
+ * numero cuando la trama llegue entera, no tocar el hal.
+ */
+#define IMU_SPI_CLOCK_HZ (1000 * 1000)
+
+/* Vector de rotacion a 100 Hz: 10 000 us entre informes (maximo del RV: 400 Hz). */
+#define IMU_RV_PERIOD_US (10000)
+#define IMU_RV_RATE_HZ   (1000000 / IMU_RV_PERIOD_US)
+
+/* Tope de espera del primer informe tras activar el sensor. */
+#define IMU_FIRST_REPORT_TIMEOUT_US (5000000)   /* 5 s */
+
+/* Ritmos de impresion. Un cuaternion+angulos son unos 150 caracteres: a 115200
+ * baudios (11520 B/s) son 13 ms por linea, o sea ~77 lineas/s. Si se imprimiera
+ * cada informe (100 Hz) la consola se saturaria y el retraso se comeria la
+ * atencion de H_INTN; por eso se imprime 1 de cada 20 (5 Hz). */
+#define IMU_PRINT_PERIOD_US   (200000)
+#define IMU_SUMMARY_PERIOD_US (5000000)
+
+/* ------------------------------ Estado global ---------------------------- */
+/* Lo escribe el callback de sensores y lo lee la tarea de servicio. Es el mismo
+ * contexto de tarea (ambos se ejecutan dentro de sh2_service()), asi que no hace
+ * falta proteccion: el ISR no toca nada de esto. */
+static sh2_SensorValue_t last_value;
+static bool     have_rv = false;
+static uint32_t rv_count = 0;
+static uint32_t rv_gaps = 0;
+static uint8_t  last_seq = 0;
+static bool     seq_valid = false;
+
+/* Latencia de atencion de H_INTN: de flanco a bus vacio. Son los us que se
+ * anotan en el plan de pruebas (el datasheet pide atenderlo en ~10 ms). */
+static uint32_t int_lat_max_us = 0;
+static uint32_t int_lat_sum_us = 0;
+static uint32_t int_lat_n = 0;
+
+static volatile bool reset_seen = false;
+
+/* --------------------------- Callbacks de SH-2 --------------------------- */
+
+/* Eventos asincronos: reset del modulo y eventos del transporte. */
+static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
 {
-    // Test SimpleFOC
-    BLDCMotor motor = BLDCMotor(7);
-    ESP_LOGI(TAG, "SimpleFOC: OK");
+    (void)cookie;
 
-    // Bus I2C — sintaxis C++ compatible
-    i2c_master_bus_config_t bus_cfg = {};
-    bus_cfg.i2c_port                    = I2C_NUM_0;
-    bus_cfg.sda_io_num                  = GPIO_NUM_8;
-    bus_cfg.scl_io_num                  = GPIO_NUM_9;
-    bus_cfg.clk_source                  = I2C_CLK_SRC_DEFAULT;
-    bus_cfg.glitch_ignore_cnt           = 7;
-    bus_cfg.flags.enable_internal_pullup = true;
+    switch (pEvent->eventId) {
+    case SH2_RESET:
+        reset_seen = true;
+        ESP_LOGI(TAG, "SH-2: el modulo ha anunciado su reset ('reset complete', canal 1)");
+        break;
 
-    i2c_master_bus_handle_t bus_handle;
-    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus_handle));
+    case SH2_SHTP_EVENT:
+        /* Si aparecen SHTP_BAD_SN (6) o SHTP_BAD_FRAGMENT (5) de forma repetida,
+         * la lectura SPI no esta reconstruyendo bien las tramas. */
+        ESP_LOGW(TAG, "SH-2: evento de transporte SHTP %u", (unsigned)pEvent->shtpEvent);
+        break;
 
-    // Test BNO086
-    sh2_Hal_t *hal = bno08x_hal_init(bus_handle,
-                                      0x4A,
-                                      GPIO_NUM_4,
-                                      GPIO_NUM_5);
-    int ret = sh2_open(hal, NULL, NULL);
-    ESP_LOGI(TAG, "BNO086: %s", ret == 0 ? "OK" : "FAIL");
+    case SH2_GET_FEATURE_RESP:
+        ESP_LOGI(TAG, "SH-2: configuracion leida del sensor 0x%02X (intervalo %" PRIu32 " us)",
+                 (unsigned)pEvent->sh2SensorConfigResp.sensorId,
+                 pEvent->sh2SensorConfigResp.sensorConfig.reportInterval_us);
+        break;
 
-    while (1) vTaskDelay(pdMS_TO_TICKS(1000));
+    default:
+        break;
+    }
+}
+
+/* Callback de informes de sensor. Aqui llega la trama ya despiezada por SH-2. */
+static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
+{
+    (void)cookie;
+
+    sh2_SensorValue_t value;
+    if (sh2_decodeSensorEvent(&value, pEvent) != SH2_OK) {
+        return;
+    }
+    if (value.sensorId != SH2_ROTATION_VECTOR) {
+        return;
+    }
+
+    /* Control de continuidad: el numero de secuencia sube de uno en uno; cada
+     * salto es un informe que se ha perdido (o que no se ha leido a tiempo). */
+    if (seq_valid && (uint8_t)(value.sequence - last_seq) != 1) {
+        rv_gaps++;
+    }
+    last_seq = value.sequence;
+    seq_valid = true;
+
+    last_value = value;
+    have_rv = true;
+    rv_count++;
+}
+
+/* ------------------------------ Impresion -------------------------------- */
+
+static void print_quaternion(void)
+{
+    const sh2_RotationVectorWAcc_t *q = &last_value.un.rotationVector;
+    const float R2D = 180.0f / (float)M_PI;
+
+    /*
+     * Se usan las tres funciones sueltas de euler.c y NO q_to_ypr(): en euler.h
+     * el prototipo nombra los parametros al reves que la implementacion (el 5o
+     * argumento recibe el yaw, no el roll). Con q_to_yaw/q_to_pitch/q_to_roll no
+     * hay lugar a confusion.
+     */
+    float roll  = q_to_roll(q->real, q->i, q->j, q->k) * R2D;
+    float pitch = q_to_pitch(q->real, q->i, q->j, q->k) * R2D;
+    float yaw   = q_to_yaw(q->real, q->i, q->j, q->k) * R2D;
+
+    /* Marco de referencia: el Android del datasheet (2), X a la derecha, Y hacia
+     * arriba en la cara del modulo, Z hacia fuera. El roll gira sobre X, el pitch
+     * sobre Y y el yaw sobre Z; el yaw es relativo al norte magnetico. */
+    ESP_LOGI(TAG, "RV #%" PRIu32 " q(w,i,j,k)=(%+.4f %+.4f %+.4f %+.4f) | R=%+7.2f P=%+7.2f Y=%+7.2f deg | calidad=%u/3 prec=%+.2f deg",
+             rv_count, q->real, q->i, q->j, q->k,
+             roll, pitch, yaw,
+             (unsigned)(last_value.status & 0x03), q->accuracy * R2D);
+}
+
+static void print_summary(uint32_t window_us, uint32_t reports_in_window)
+{
+    const bno08x_hal_spi_stats_t *st = bno08x_hal_spi_stats();
+
+    float hz_real = (window_us > 0) ? (reports_in_window * 1000000.0f / (float)window_us) : 0.0f;
+    uint32_t lat_med = (int_lat_n > 0) ? (int_lat_sum_us / int_lat_n) : 0;
+
+    /* int_lat_max_us es global (no se reinicia nunca): interesa el peor caso de
+     * toda la sesion. La media, en cambio, es de esta ventana de 5 s. */
+    ESP_LOGI(TAG, "--- %" PRIu32 " ms: %" PRIu32 " informes (pedidos %.1f Hz, medidos %.1f Hz) | huecos de secuencia %" PRIu32
+                  " | flancos H_INTN %" PRIu32 " | latencia H_INTN max %" PRIu32 " us (media %" PRIu32 " us)"
+                  " | tramas SPI %" PRIu32 " ok / %" PRIu32 " descartadas | escrituras %" PRIu32 " (aplazadas %" PRIu32
+                  ", resets %" PRIu32 ") | ultima trama %u B cabecera %02X %02X %02X %02X",
+             window_us / 1000, reports_in_window, (double)IMU_RV_RATE_HZ, (double)hz_real,
+             rv_gaps, st->irq_edges, int_lat_max_us, lat_med,
+             st->frames_ok, st->frames_dropped,
+             st->writes_ok, st->writes_deferred, st->resets_for_write,
+             (unsigned)st->last_len, st->last_hdr[0], st->last_hdr[1],
+             st->last_hdr[2], st->last_hdr[3]);
+
+    int_lat_sum_us = 0;
+    int_lat_n = 0;
+}
+
+/* ------------------------ Tarea de servicio (INT) ------------------------ */
+
+/*
+ * Vacia SHTP mientras el modulo siga pidiendo atencion.
+ * H_INTN se libera en cuanto el BNO085 ve CS, asi que tras una lectura puede
+ * volver a bajar en ~1 us si le queda algo por entregar: de ahi el bucle.
+ */
+static void drain_pending_reports(void)
+{
+    /* Latencia de atencion de H_INTN: del flanco de bajada al momento de empezar
+     * a atenderlo. Es la medida que se compara con el limite de ~10 ms del
+     * datasheet (1.2.4.1) y la que hay que anotar en el plan de pruebas. */
+    uint32_t lat = (uint32_t)esp_timer_get_time() - bno08x_hal_spi_last_edge_us();
+    if (lat < 0x7FFFFFFF) {
+        if (lat > int_lat_max_us) {
+            int_lat_max_us = lat;
+        }
+        int_lat_sum_us += lat;
+        int_lat_n++;
+    }
+
+    int guard = 0;
+    while (gpio_get_level(IMU_INT_GPIO) == 0 && guard++ < 32) {
+        sh2_service();
+    }
+    /* Un servicio mas: cubre el caso de haber terminado justo en el flanco. Si no
+     * hay nada, read() devuelve 0 sin tocar el bus. */
+    sh2_service();
+}
+
+static void imu_task(void *arg)
+{
+    (void)arg;
+
+    /* La tarea entrega su handle al hal: desde este momento el ISR de H_INTN la
+     * despierta con vTaskNotifyGiveFromISR. */
+    bno08x_hal_spi_set_int_task(xTaskGetCurrentTaskHandle());
+    ESP_LOGI(TAG, "tarea de servicio lista; esperando avisos de H_INTN (GPIO%d)", (int)IMU_INT_GPIO);
+
+    /* Vaciar lo que pudiera haber llegado entre la configuracion del sensor y el
+     * registro del handle: si H_INTN ya esta en bajo, no habra flanco nuevo que
+     * esperar. */
+    drain_pending_reports();
+
+    int64_t  t_print      = esp_timer_get_time();
+    int64_t  t_summary    = t_print;
+    uint32_t summary_base = rv_count;
+
+    while (true) {
+        /*
+         * Espera REAL a la interrupcion. El tope de 1 s no es un sondeo: es una
+         * red de seguridad para que, si el modulo deja de avisar, se vea por
+         * consola en vez de quedarse el programa callado.
+         */
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
+            ESP_LOGW(TAG, "1 s sin flanco en H_INTN: no llegan informes (sensor parado o "
+                          "interrupcion perdida)");
+        }
+
+        drain_pending_reports();
+
+        int64_t now = esp_timer_get_time();
+
+        if (have_rv && (now - t_print) >= IMU_PRINT_PERIOD_US) {
+            print_quaternion();
+            t_print = now;
+        }
+        if ((now - t_summary) >= IMU_SUMMARY_PERIOD_US) {
+            uint32_t window_us = (uint32_t)(now - t_summary);
+            print_summary(window_us, rv_count - summary_base);
+            t_summary = now;
+            summary_base = rv_count;
+        }
+    }
+}
+
+/* --------------------------------- main ---------------------------------- */
+
+extern "C" void app_main(void)
+{
+    ESP_LOGI(TAG, "=== fase 7: BNO085 por SPI ===");
+    ESP_LOGI(TAG, "cableado: SCK=%d MISO=%d MOSI=%d CS=%d INT=%d RST=%d (rojo y negro son SENAL)",
+             (int)IMU_SCK_GPIO, (int)IMU_MISO_GPIO, (int)IMU_MOSI_GPIO,
+             (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO);
+
+    /* 1) hal SPI: bus + dispositivo + pines. */
+    bno08x_hal_spi_config_t cfg = {
+        .host      = IMU_SPI_HOST,
+        .sck_pin   = IMU_SCK_GPIO,
+        .miso_pin  = IMU_MISO_GPIO,
+        .mosi_pin  = IMU_MOSI_GPIO,
+        .cs_pin    = IMU_CS_GPIO,
+        .intn_pin  = IMU_INT_GPIO,
+        .rst_pin   = IMU_RST_GPIO,
+        .clock_hz  = IMU_SPI_CLOCK_HZ,
+    };
+    sh2_Hal_t *hal = bno08x_hal_spi_init(&cfg);
+    if (hal == nullptr) {
+        ESP_LOGE(TAG, "no se ha podido inicializar el bus SPI");
+        return;
+    }
+
+    /* 2) SH-2: hal_open() hace el pulso de reset y espera a que el modulo baje
+     * H_INTN; despues se espera el anuncio de reset (200 ms de tope). */
+    int rc = sh2_open(hal, sh2_event_cb, nullptr);
+    if (rc != SH2_OK) {
+        ESP_LOGE(TAG, "sh2_open ha fallado (%d): el modulo no ha dado senales de vida", rc);
+        return;
+    }
+    if (!reset_seen) {
+        /* El modulo no ha anunciado su reset. No se sigue: sin enlace no tiene
+         * sentido configurar sensores. Causas tipicas, por orden de probabilidad:
+         * CS que no llega, MISO/MOSI cambiados, PS0/PS1 sin 3,3 V o el modulo sin
+         * alimentacion. */
+        ESP_LOGE(TAG, "el modulo no ha anunciado su reset en 200 ms: ENLACE SPI CAIDO.");
+        ESP_LOGE(TAG, "  revisar: CS(10 blanco) -> H_CSN, MISO(11 verde) -> H_MISO, "
+                      "MOSI(13 azul) -> H_MOSI, SCK(12 amarillo) -> H_SCK, masa comun");
+        ESP_LOGE(TAG, "  y PS0 y PS1 a 3,3 V (sin ellos el modulo no arranca en modo SPI)");
+        return;
+    }
+
+    /* 3) Callback de informes y activacion del vector de rotacion a 100 Hz.
+     * El ORDEN importa con este hardware: la primera escritura al modulo tiene
+     * que abrirse la ventana con un reset por NRST (ver el hal SPI), y cualquier
+     * cosa que se le pregunte antes obliga a ese reset despues, borrando la
+     * configuracion. Configurando primero, el modulo empieza a entregar informes
+     * y H_INTN se activa a 100 Hz: desde ahi las escrituras ya tienen ventana
+     * propia y no hace falta resetear nada. */
+    sh2_setSensorCallback(on_sensor, nullptr);
+
+    sh2_SensorConfig_t rv_cfg;
+    memset(&rv_cfg, 0, sizeof(rv_cfg));
+    rv_cfg.reportInterval_us = IMU_RV_PERIOD_US;   /* 10 000 us = 100 Hz */
+
+    rc = sh2_setSensorConfig(SH2_ROTATION_VECTOR, &rv_cfg);
+    if (rc != SH2_OK) {
+        ESP_LOGE(TAG, "no se ha podido activar el vector de rotacion (%d)", rc);
+        return;
+    }
+    ESP_LOGI(TAG, "vector de rotacion activado a %d Hz (intervalo %d us)",
+             (int)IMU_RV_RATE_HZ, (int)IMU_RV_PERIOD_US);
+
+    /* 4) Esperar al primer informe. Lo sirve esta misma tarea, porque la tarea de
+     * servicio todavia no existe (dos contextos sirviendo el mismo hub a la vez
+     * seria un problema). Si el primer informe no llega, no hay nada que medir y
+     * se dice por consola en vez de crear una tarea que no va a imprimir nada. */
+    int64_t t_wait = esp_timer_get_time();
+    while (!have_rv && (esp_timer_get_time() - t_wait) < IMU_FIRST_REPORT_TIMEOUT_US) {
+        sh2_service();
+        vTaskDelay(1);
+    }
+    if (!have_rv) {
+        ESP_LOGE(TAG, "no ha llegado ningun informe de rotacion en %d s: el sensor no se ha "
+                      "activado (revisar el log del hal por si no hubo ventana de escritura)",
+                 (int)(IMU_FIRST_REPORT_TIMEOUT_US / 1000000));
+        return;
+    }
+    ESP_LOGI(TAG, "primer informe de rotacion %lld ms despues de activar el sensor",
+             (esp_timer_get_time() - t_wait) / 1000);
+
+    /* 5) Identificacion del sensor hub: dato para el registro del ensayo. Se
+     * pregunta AHORA, con el modulo entregando informes, porque asi la escritura
+     * ya tiene ventana. (sh2_getProdIds() no lleva tope de tiempo propio: su
+     * operacion espera indefinidamente, y por eso no se llama antes.) */
+    sh2_ProductIds_t ids;
+    rc = sh2_getProdIds(&ids);
+    if (rc == SH2_OK) {
+        for (unsigned i = 0; i < ids.numEntries; i++) {
+            const sh2_ProductId_t *p = &ids.entry[i];
+            ESP_LOGI(TAG, "producto %u: SW v%u.%u.%u (parte 0x%08" PRIX32 ", build 0x%08" PRIX32
+                          ", causa de reset %u)",
+                     i, p->swVersionMajor, p->swVersionMinor, p->swVersionPatch,
+                     p->swPartNumber, p->swBuildNumber, p->resetCause);
+        }
+    } else {
+        ESP_LOGW(TAG, "sin respuesta al Product ID (%d): sigo, pero apunta el aviso", rc);
+    }
+
+    /* 6) Tarea de servicio, anclada al nucleo 1 (la tarea principal y, mas
+     * adelante, el lazo de control se quedan en el 0). Se crea la ultima: desde
+     * aqui el unico que sirve el hub es ella. */
+    if (xTaskCreatePinnedToCore(imu_task, "imu_task", 4096, nullptr, 10, nullptr, 1) != pdPASS) {
+        ESP_LOGE(TAG, "no se ha podido crear la tarea de servicio");
+        return;
+    }
+
+    ESP_LOGI(TAG, "app_main termina; el ensayo sigue en imu_task");
 }
