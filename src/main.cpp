@@ -63,6 +63,14 @@
  *
  *  QUE MENSAJES DE AVERIA MIRAR (y que significa cada uno)
  *  ---------------------------------------------------------------------------
+ *    `I BOD: Brownout detector was triggered` - lo imprime el manejador de
+ *                   interrupcion del detector DE ESP-IDF (no este programa,
+ *                   components/esp_hw_support/power_supply/brownout.c) en el
+ *                   mismo instante en que la tension cae por debajo del umbral,
+ *                   y acto seguido reinicia el chip. Coincide con que en pantalla
+ *                   no aparecen mas latidos: el contador se queda ahi. El arranque
+ *                   siguiente sale con motivo de reset 9 (el manejador deja
+ *                   puesto el aviso antes de reiniciar).
  *    9  BROWNOUT  - la alimentacion ha bajado por debajo del umbral del detector
  *                   (nivel 7 = 2,80 V +/- 0,05 V, tabla del detector en la
  *                   documentacion de ESP-IDF). Es EL fallo que busca esta fase:
@@ -130,28 +138,64 @@ static const char *reset_reason_name(esp_reset_reason_t r)
 }
 
 /*
+ * Nombre CORTO del motivo del reset, para la linea del latido. La tabla larga de
+ * arriba se usa en el bloque de arranque; aqui solo el nombre, para que una linea
+ * del volcado se lea sin tener que buscar el numero en una tabla.
+ */
+static const char *reset_reason_short(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_UNKNOWN:   return "UNKNOWN";
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_EXT:       return "EXT";
+    case ESP_RST_SW:        return "SW";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT";
+    case ESP_RST_SDIO:      return "SDIO";
+    case ESP_RST_USB:       return "USB";
+    case ESP_RST_JTAG:      return "JTAG";
+    case ESP_RST_EFUSE:     return "EFUSE";
+    case ESP_RST_PWR_GLITCH:return "PWR_GLITCH";
+    case ESP_RST_CPU_LOCKUP:return "CPU_LOCKUP";
+    default:                return "?";
+    }
+}
+
+/*
  * Latido. Cada 5 s una linea con:
  *   - uptime: segundos desde el arranque. Es el contador que demuestra que la
  *     placa NO se ha reiniciado (un reinicio lo devuelve a cero).
  *   - heap libre / heap libre minimo: memoria disponible y el minimo historico.
  *     El minimo no sube nunca; si bajase en picado, el programa estaria
  *     reservando memoria y ese seria el motivo real de un reinicio, no el riel.
+ *   - reset: el motivo del ultimo reset, repetido en TODAS las lineas a
+ *     proposito. El monitor casi nunca esta enganchado cuando el chip arranca,
+ *     asi que el bloque de arranque se pierde; con este campo el motivo del
+ *     reset queda en cualquier linea del volcado. esp_reset_reason() devuelve el
+ *     valor que se fijo al arrancar, no cambia mientras el ensayo corre
+ *     (components/esp_system/port/soc/esp32s3/reset_reason.c).
  */
 static void hb_task(void *arg)
 {
     (void)arg;
     uint32_t latido = 0;
     bool avisado_10min = false;
+    const esp_reset_reason_t motivo = esp_reset_reason();
 
     for (;;) {
         const int64_t uptime_s = esp_timer_get_time() / 1000000;
 
         latido++;
         ESP_LOGI(TAG, "latido %" PRIu32 " | uptime %" PRId64 " s | heap libre %" PRIu32
-                      " B | heap libre minimo %" PRIu32 " B",
+                      " B | heap libre minimo %" PRIu32 " B | reset %d (%s)",
                  latido, uptime_s,
                  (uint32_t)esp_get_free_heap_size(),
-                 (uint32_t)esp_get_minimum_free_heap_size());
+                 (uint32_t)esp_get_minimum_free_heap_size(),
+                 (int)motivo, reset_reason_short(motivo));
 
         /* Aviso unico: la linea del criterio. Si el uptime nunca vuelve a cero,
          * el ensayo ha pasado los 10 minutos. */
