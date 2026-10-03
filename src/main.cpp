@@ -1,158 +1,153 @@
 /*
  * ===========================================================================
  *  TFG: robot bipedo con ruedas (ETSISI-UPM)
- *  Ensayo de la fase 3 - la ESP32 alimentada SOLO por el buck de 3V3
+ *  Ensayo de la fase 4 - divisor de bateria (GPIO1 / ADC1_CH0)
  * ===========================================================================
  *
- *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 7 (la IMU por SPI), que sigue
- *  recuperable en el repositorio con `git show 7197c14:src/main.cpp`. Se
- *  sustituye a proposito: lo que mide la fase 3 es la alimentacion, y con la
- *  IMU (o con la logica de los drivers) conectada el consumo del riel de 3,3 V
- *  ya no seria el de esta fase.
+ *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 3 (la ESP32 alimentada solo por
+ *  el buck), que sigue recuperable en el repositorio con
+ *  `git show 7e9f231:src/main.cpp`. Las cifras de la fase 3 (3,349 V / 3,323 V,
+ *  34,5 mA, 142 latidos sin reinicio) las produjo ESE programa, no este.
  *
  *  QUE HACE ESTE PROGRAMA (resumen para poder defenderlo)
  *  ---------------------------------------------------------------------------
- *  Es lo mas corto posible a proposito: no inicializa radios, ni buses, ni un
- *  solo GPIO. Durante esta fase el unico consumidor del riel de 3,3 V tiene que
- *  ser el propio ESP32; cualquier periferico encendido falsearia la medida de
- *  tension y de corriente.
+ *  Mide la tension de la bateria 3S a traves del divisor de la placa y la
+ *  imprime una vez por segundo. La bateria (hasta 12,6 V) no puede entrar tal
+ *  cual en el ESP32, que solo admite 3,3 V en el pin: el divisor la reparte
+ *  entre dos resistencias y al pin llega una fraccion.
  *
- *  1) Al arrancar imprime el motivo del ultimo reset (`esp_reset_reason()`) con
- *     su numero y su nombre. Ese numero es un testigo que deja el hardware: si
- *     el riel se cae, el detector de brownout reinicia el chip y lo deja
- *     escrito (codigo 9).
- *  2) Lanza una tarea que cada 5 s imprime un latido: el tiempo que lleva
- *     encendido (uptime), la memoria libre y el minimo historico de memoria
- *     libre. El minimo se pide porque un consumo creciente de RAM tambien
- *     reiniciaria la placa, y aqui se veria bajar antes.
- *  3) Cuando el uptime pasa de 600 s imprime UNA sola vez la linea del
- *     criterio: a partir de ahi, si el bloque de arranque no se ha repetido y
- *     el uptime no ha vuelto a cero, el ensayo ha pasado los 10 minutos.
+ *      VBAT --[ R10 ]--+--[ R9 ]-- GND        el punto medio (con 100 nF a GND)
+ *                      |                      va al GPIO1 = ADC1_CH0
+ *                      +-- GPIO1
  *
- *  COMO SE LEE EL RESULTADO (lo que hay que poder demostrar en la fase 3)
+ *      V_pin = VBAT * R9 / (R9 + R10)    ->    VBAT = V_pin * (R10 + R9) / R9
+ *
+ *  El numero (R10 + R9) / R9 es el "ratio" del divisor. Con las resistencias
+ *  nominales (100 k + 33 k) sale 4,0303 (REFERENCIA_Hardware_Pinout_y_
+ *  Aclaraciones.md, §4 y §7). OJO: los 4.13 y 4.128 que circulaban por el
+ *  firmware antiguo son INCORRECTOS. Aqui el ratio no es el nominal sino el que
+ *  sale de las resistencias que midio el alumno con el multimetro (mas abajo):
+ *  el error de las resistencias entra multiplicado directamente en la lectura
+ *  de la bateria, y el multimetro es la referencia del criterio.
+ *
+ *  COMO SE LEE LA TENSION DEL PIN
  *  ---------------------------------------------------------------------------
- *  - "La consola imprime": las lineas de latido, con el uptime creciendo.
- *  - "Sin reinicios ciclicos": el bloque de arranque NO se repite y el uptime
- *    pasa de 600 s sin volver a cero.
- *  - "3,30 V +/- 0,05 V": NO lo mide este programa. Se mide con el multimetro
- *    EN EL PIN 3V3 DEL ESP32 (no en la salida del buck) y con el codigo
- *    corriendo.
- *  - "Corriente del riel 3V3": tampoco la mide el programa. Multimetro en serie
- *    con el riel, anotando que hay conectado en ese momento (en esta fase: solo
- *    el ESP32).
+ *  El convertidor (ADC) da un numero entero ("crudo", de 0 a 4095 con 12 bits).
+ *  Ese numero no es proporcional a la tension: la unidad de calibracion de
+ *  ESP-IDF (esquema "curve fitting", que usa los datos grabados en la eFuse de
+ *  fabrica) lo convierte a milivoltios. Para reducir ruido se promedian
+ *  ADC_MUESTRAS lecturas por linea.
  *
- *  COMO SE USA (resumen; el procedimiento completo esta en el plan de pruebas)
+ *  EL TECHO DEL ADC, QUE ESTE PROGRAMA NO CALLA
  *  ---------------------------------------------------------------------------
- *  1) Monitor ABIERTO y escuchando ANTES de dar tension: si la placa arranca
- *     antes de abrir el monitor, el bloque de arranque se pierde y con el el
- *     motivo de reset (a partir de ahi solo se ven latidos).
- *  2) Alimentar desde el buck (bateria puesta) y anotar esa primera linea.
- *  3) Dejar correr 10 minutos sin tocar nada: ni el boton de reset, ni
- *     reenchufar el USB.
+ *  Con la atenuacion de 12 dB (ADC_ATTEN_DB_12) el convertidor mide de 0 a
+ *  3100 mV, no hasta 3300 mV, y su error total es de +/-50 mV (ESP32-S3 Series
+ *  Datasheet, tabla "ADC Calibration Results"; cifras en 16_TABLERO.md §9.1,
+ *  porque el PDF pierde los digitos al extraer el texto). Espressif avisa ademas
+ *  de que en algunos chips el maximo real baja a ~2900 mV.
  *
- *  NOTA SOBRE EL "MOTIVO DE RESET = 0" DEL CRITERIO
- *  ---------------------------------------------------------------------------
- *  En ESP-IDF el 0 es `ESP_RST_UNKNOWN`, o sea "no se ha podido determinar", NO
- *  "arranque limpio": una puesta en tension normal desde el buck sale como 1
- *  (`ESP_RST_POWERON`). La tabla de abajo es el enumerado `esp_reset_reason_t`
- *  tal cual (components/esp_system/include/esp_system.h del ESP-IDF que compila
- *  el proyecto), no de memoria. Por eso el programa imprime numero Y nombre, y
- *  la prueba de "sin reinicios ciclicos" que se sostiene sobre la consola es un
- *  solo bloque de arranque con uptime > 600 s. El texto del criterio no se
- *  toca: lo que haya que retocar lo decide quien dirige.
+ *  Consecuencias, ya decididas (el alumno acepta el techo y lo declara; no se
+ *  toca el divisor ni el buck):
+ *    - Techo de la lectura garantizada en la bateria = 3100 mV * ratio
+ *      (12,49 V con el ratio nominal; el programa imprime el suyo al arrancar).
+ *      Una bateria llena (12,6 V) queda POR ENCIMA.
+ *    - +/-50 mV en el pin son +/-50 mV * ratio = +/-0,20 V en la bateria: en el
+ *      peor caso el ADC se come el presupuesto entero del criterio (0,2 V).
+ *    - Por encima del techo el ADC no se limita a "dar el maximo": la calibracion
+ *      sigue sacando un numero que parece bueno y no lo es (la funcion de
+ *      ESP-IDF solo recorta el crudo a 4095, no la tension). Por eso el programa
+ *      declara la lectura SATURADA, en vez de imprimir una cifra, cuando:
+ *        (a) alguna de las muestras CRUDAS toca el maximo (4095), o
+ *        (b) la lectura calibrada llega a 3100 mV.
+ *      Una linea saturada dice ">= X V" (cota inferior) y nada mas.
+ *    - Eso NO es el limite de dano del pin. El limite de dano es 3,3 V y esta
+ *      bien: 12,6 V / 4,0303 = 3,126 V. El programa tambien avisa si el pin
+ *      calculado pasa de 3300 mV.
  *
- *  QUE MENSAJES DE AVERIA MIRAR (y que significa cada uno)
+ *  COMO SE USA (resumen; el procedimiento completo esta en el plan de pruebas,
+ *  §FASE 4)
  *  ---------------------------------------------------------------------------
- *    `I BOD: Brownout detector was triggered` - lo imprime el manejador de
- *                   interrupcion del detector DE ESP-IDF (no este programa,
- *                   components/esp_hw_support/power_supply/brownout.c) en el
- *                   mismo instante en que la tension cae por debajo del umbral,
- *                   y acto seguido reinicia el chip.
- *                   OJO CON ESTE AVISO: sale TAMBIEN al apagar la placa a
- *                   proposito. La tension no cae a cero de golpe (los 2 x 10 uF
- *                   del riel 3V3 y los condensadores del propio modulo buck la
- *                   sostienen unos milisegundos), asi que al cortar la
- *                   alimentacion el chip atraviesa el umbral mientras todavia
- *                   corre e imprime el aviso. Un BOD en el instante de apagar
- *                   NO es un fallo del riel: es el apagado.
- *                   Para distinguirlos: el BOD que importa aparece con el ensayo
- *                   EN MARCHA y la bateria puesta, y va seguido de un arranque
- *                   nuevo (el bloque de arranque se repite, el latido vuelve a 1
- *                   y el motivo del reset pasa a 9). Si el volcado se acaba ahi y
- *                   despues no hay bloque de arranque, lo que ha pasado es que se
- *                   ha quitado la alimentacion.
- *    9  BROWNOUT  - la alimentacion ha bajado por debajo del umbral del detector
- *                   (nivel 7 = 2,80 V +/- 0,05 V, tabla del detector en la
- *                   documentacion de ESP-IDF). Es EL fallo que busca esta fase:
- *                   el buck no aguanta la carga. No se sigue con la fase 4.
- *    4  PANIC     - excepcion del programa; no es un problema de alimentacion.
- *    5  INT_WDT / 6 TASK_WDT / 7 WDT - ha reiniciado un vigilante.
- *   14  PWR_GLITCH, 15 CPU_LOCKUP - indicios de riel inestable o de reloj.
- *    1  POWERON   - lo esperado al dar la bateria con el cable ya enchufado.
- *    2  EXT       - alguien ha pulsado el boton de reset (o el cable ha tirado
- *                   de EN): el ensayo se empieza de nuevo.
- *   11  USB / 12 JTAG - el reinicio lo ha pedido el puerto de depuracion (es lo
- *                   que ocurre justo despues de flashear).
+ *  1) Monitor abierto y escuchando; alimentar desde el buck con la bateria
+ *     puesta y el divisor conectado al GPIO1.
+ *  2) En cada punto de ensayo, con el nodo CARGADO (el ESP32 ya conectado al
+ *     divisor y el programa corriendo: un nodo de alta impedancia no se
+ *     caracteriza en circuito abierto), leer con el multimetro la tension en el
+ *     extremo de R10 que va a la bateria (respecto a GND) y apuntarla junto con
+ *     el numero de linea `n` de la consola de ese instante.
+ *  3) Criterio: |bat - multimetro| <= 0,2 V en los DOS puntos, y los dos DENTRO
+ *     del rango (por debajo del techo): un punto en la zona saturada no vale.
+ *
+ *  El programa solo imprime. Las tensiones y las resistencias las mide el alumno.
  */
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_chip_info.h"
+#include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-static const char *TAG = "fase3";
+static const char *TAG = "fase4";
 
-/* Ritmo del latido y uptime a partir del cual el criterio de los 10 minutos
- * queda demostrado en la consola. */
-#define HB_PERIOD_MS       5000
-#define HB_PERIOD_S        (HB_PERIOD_MS / 1000)
-#define CRITERIO_UPTIME_S  600
+/* ---------------------------------------------------------------------------
+ * Divisor: resistencias MEDIDAS por el alumno con el multimetro el 03/10/2026,
+ * EN CIRCUITO y con la bateria desconectada (R9 = 32,5 kohm entre el punto medio
+ * y GND; R10 = 98,2 kohm entre el punto medio y el lado de bateria; las dos en
+ * serie, 130,8 kohm). Nominales: 100 k y 33 k (ratio 4,0303). Al estar medidas
+ * en circuito pueden leer algo bajo por caminos en paralelo: si el plan manda
+ * repetirlas con una pata levantada, se actualizan AQUI y se recompila.
+ * ------------------------------------------------------------------------- */
+#define BAT_R10_KOHM   98.2f
+#define BAT_R9_KOHM    32.5f
+#define BAT_RATIO      ((BAT_R10_KOHM + BAT_R9_KOHM) / BAT_R9_KOHM)   /* 4,0215 */
+#define BAT_RATIO_NOMINAL  ((100.0f + 33.0f) / 33.0f)                 /* 4,0303 */
 
-/* Pila de la tarea del latido: solo formatea una linea de texto. */
-#define HB_TASK_STACK      3072
+/* ---------------------------------------------------------------------------
+ * ADC: GPIO1 = ADC1_CH0 en el ESP32-S3.
+ * ------------------------------------------------------------------------- */
+#define BAT_CH         ADC_CHANNEL_0
+#define BAT_ATTEN      ADC_ATTEN_DB_12
+#define ADC_MUESTRAS   32        /* promedio por linea (reduce el ruido) */
 
-/*
- * Nombre del motivo del ultimo reset. Los numeros son el enumerado
- * esp_reset_reason_t de ESP-IDF (`ESP_RST_UNKNOWN = 0` ... `ESP_RST_CPU_LOCKUP
- * = 15`). El `default` esta porque ese enumerado ha ido creciendo entre
- * versiones y no se quiere imprimir un nombre inventado si aparece un valor
- * nuevo.
- */
-static const char *reset_reason_name(esp_reset_reason_t r)
-{
-    switch (r) {
-    case ESP_RST_UNKNOWN:   return "UNKNOWN (0: no se ha podido determinar)";
-    case ESP_RST_POWERON:   return "POWERON (1: puesta en tension)";
-    case ESP_RST_EXT:       return "EXT (2: pin externo / boton de reset)";
-    case ESP_RST_SW:        return "SW (3: esp_restart)";
-    case ESP_RST_PANIC:     return "PANIC (4: excepcion del programa)";
-    case ESP_RST_INT_WDT:   return "INT_WDT (5: vigilante de interrupciones)";
-    case ESP_RST_TASK_WDT:  return "TASK_WDT (6: vigilante de tareas)";
-    case ESP_RST_WDT:       return "WDT (7: otro vigilante)";
-    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP (8: salida de sueno profundo)";
-    case ESP_RST_BROWNOUT:  return "BROWNOUT (9: la tension ha caido por debajo del umbral)";
-    case ESP_RST_SDIO:      return "SDIO (10: reinicio por SDIO)";
-    case ESP_RST_USB:       return "USB (11: lo ha pedido el puerto USB)";
-    case ESP_RST_JTAG:      return "JTAG (12: lo ha pedido el depurador)";
-    case ESP_RST_EFUSE:     return "EFUSE (13: error de efuse)";
-    case ESP_RST_PWR_GLITCH:return "PWR_GLITCH (14: microcorte en la alimentacion)";
-    case ESP_RST_CPU_LOCKUP:return "CPU_LOCKUP (15: el nucleo se ha quedado colgado)";
-    default:                return "desconocido (fuera de la tabla de esta version de ESP-IDF)";
-    }
-}
+/* Maximo del numero crudo con 12 bits (SOC_ADC_RTC_MAX_BITWIDTH = 12 en el S3). */
+#define ADC_RAW_MAX    4095
 
-/*
- * Nombre CORTO del motivo del reset, para la linea del latido. La tabla larga de
- * arriba se usa en el bloque de arranque; aqui solo el nombre, para que una linea
- * del volcado se lea sin tener que buscar el numero en una tabla.
- */
-static const char *reset_reason_short(esp_reset_reason_t r)
+/* Datasheet ESP32-S3, tabla "ADC Calibration Results", atenuacion de 12 dB:
+ * rango de medida efectivo 0-3100 mV y error total +/-50 mV (16_TABLERO.md §9.1). */
+#define ADC_TECHO_MV   3100
+#define ADC_ERROR_MV   50
+
+/* Limite de DANO del pin (no es el del ADC): por encima de 3,3 V se estropea. */
+#define PIN_MAX_MV     3300
+
+#define PERIODO_MS     1000
+#define TASK_STACK     4096
+
+static adc_oneshot_unit_handle_t s_adc;
+static adc_cali_handle_t         s_cali;     /* NULL = sin calibracion de fabrica */
+
+/* Resultado de una lectura, con todo lo necesario para no callar nada. */
+typedef struct {
+    int  n_ok;          /* muestras leidas sin error de las ADC_MUESTRAS pedidas */
+    int  raw_medio;     /* media de los crudos */
+    int  raw_min;       /* crudo minimo de la ventana */
+    int  raw_max;       /* crudo maximo de la ventana (dispersion = max - min) */
+    int  mv_pin;        /* tension en el pin, ya calibrada, en mV */
+    bool sat_raw;       /* alguna muestra cruda ha tocado el maximo (4095) */
+    bool sat_techo;     /* la lectura calibrada ha llegado al techo de 3100 mV */
+    bool error;         /* no se ha podido leer (no se da cifra) */
+} bat_lectura_t;
+
+/* Nombre del motivo del ultimo reset (enumerado esp_reset_reason_t de ESP-IDF). */
+static const char *nombre_reset(esp_reset_reason_t r)
 {
     switch (r) {
     case ESP_RST_UNKNOWN:   return "UNKNOWN";
@@ -175,87 +170,196 @@ static const char *reset_reason_short(esp_reset_reason_t r)
     }
 }
 
+/* Techo de la lectura garantizada, expresado en voltios de bateria. */
+static float bat_techo_volts(void)
+{
+    return (ADC_TECHO_MV / 1000.0f) * BAT_RATIO;
+}
+
 /*
- * Latido. Cada 5 s una linea con:
- *   - uptime: segundos desde el arranque. Es el contador que demuestra que la
- *     placa NO se ha reiniciado (un reinicio lo devuelve a cero).
- *   - heap libre / heap libre minimo: memoria disponible y el minimo historico.
- *     El minimo no sube nunca; si bajase en picado, el programa estaria
- *     reservando memoria y ese seria el motivo real de un reinicio, no el riel.
- *   - reset: el motivo del ultimo reset, repetido en TODAS las lineas a
- *     proposito. El monitor casi nunca esta enganchado cuando el chip arranca,
- *     asi que el bloque de arranque se pierde; con este campo el motivo del
- *     reset queda en cualquier linea del volcado. esp_reset_reason() devuelve el
- *     valor que se fijo al arrancar, no cambia mientras el ensayo corre
- *     (components/esp_system/port/soc/esp32s3/reset_reason.c).
+ * Configura el ADC1 y su calibracion. Devuelve true si el ADC esta listo; la
+ * calibracion puede faltar (s_cali == NULL) y en ese caso cada linea lo dice.
  */
-static void hb_task(void *arg)
+static bool bat_init(void)
+{
+    adc_oneshot_unit_init_cfg_t unit = { };
+    unit.unit_id = ADC_UNIT_1;
+    esp_err_t e = adc_oneshot_new_unit(&unit, &s_adc);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "adc_oneshot_new_unit fallo: %s", esp_err_to_name(e));
+        return false;
+    }
+
+    adc_oneshot_chan_cfg_t chan = { };
+    chan.atten    = BAT_ATTEN;
+    chan.bitwidth = ADC_BITWIDTH_DEFAULT;       /* en el S3: 12 bits */
+    e = adc_oneshot_config_channel(s_adc, BAT_CH, &chan);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "adc_oneshot_config_channel fallo: %s", esp_err_to_name(e));
+        return false;
+    }
+
+    adc_cali_curve_fitting_config_t cali = { };
+    cali.unit_id  = ADC_UNIT_1;
+    cali.chan     = BAT_CH;
+    cali.atten    = BAT_ATTEN;
+    cali.bitwidth = ADC_BITWIDTH_DEFAULT;
+    e = adc_cali_create_scheme_curve_fitting(&cali, &s_cali);
+    if (e != ESP_OK) {
+        /* El esquema usa los datos de fabrica de la eFuse. Sin ellos la
+         * tension sale de una regla de tres que NO es la calibracion: se
+         * sigue, pero cada linea lleva la marca cal=NO. */
+        s_cali = NULL;
+        ESP_LOGW(TAG, "sin calibracion de fabrica (%s): las tensiones saldran de una regla de "
+                      "tres aproximada y cada linea llevara cal=NO", esp_err_to_name(e));
+    }
+    return true;
+}
+
+/*
+ * Lectura de la bateria. Promedia ADC_MUESTRAS crudos, los pasa a mV con la
+ * calibracion y multiplica por el ratio.
+ *
+ * Devuelve la tension de la bateria en VOLTIOS, o NAN cuando NO hay una cifra
+ * que dar: lectura saturada (crudo en el maximo o lectura en el techo de
+ * 3100 mV) o error de lectura. Quien la llame no puede confundir una lectura
+ * saturada con una buena: el NAN se propaga, y `l` dice por que.
+ */
+static float bat_volts(bat_lectura_t *l)
+{
+    long acc = 0;
+    l->n_ok = 0;
+    l->raw_min = ADC_RAW_MAX;
+    l->raw_max = 0;
+    l->sat_raw = l->sat_techo = l->error = false;
+    l->raw_medio = l->mv_pin = 0;
+
+    for (int i = 0; i < ADC_MUESTRAS; i++) {
+        int r = 0;
+        if (adc_oneshot_read(s_adc, BAT_CH, &r) != ESP_OK) continue;
+        acc += r;
+        l->n_ok++;
+        if (r < l->raw_min) l->raw_min = r;
+        if (r > l->raw_max) l->raw_max = r;
+        if (r >= ADC_RAW_MAX) l->sat_raw = true;     /* (a) una muestra toca el maximo */
+    }
+    if (l->n_ok < ADC_MUESTRAS) {       /* cualquier fallo de lectura invalida la linea */
+        l->error = true;
+        return NAN;
+    }
+
+    l->raw_medio = (int)((acc + l->n_ok / 2) / l->n_ok);
+
+    int mv = 0;
+    if (s_cali) {
+        if (adc_cali_raw_to_voltage(s_cali, l->raw_medio, &mv) != ESP_OK) {
+            l->error = true;
+            return NAN;
+        }
+    } else {
+        mv = l->raw_medio * ADC_TECHO_MV / ADC_RAW_MAX;     /* aproximacion SIN calibrar */
+    }
+    l->mv_pin = mv;
+    if (mv >= ADC_TECHO_MV) l->sat_techo = true;            /* (b) la lectura llega al techo */
+
+    if (l->sat_raw || l->sat_techo) return NAN;             /* saturada: no se da cifra */
+    return (mv / 1000.0f) * BAT_RATIO;
+}
+
+/*
+ * Una linea por segundo. Campos:
+ *   n          numero de linea (para casar con las notas del banco).
+ *   crudo      media de las 32 muestras y entre parentesis el minimo y el maximo
+ *              de la ventana; el 4095 es el tope del convertidor.
+ *   pin        tension calibrada en el GPIO1, en mV (lo que ve el chip).
+ *   bat        tension de la bateria = pin * ratio, o SATURADA (">= X V": solo
+ *              una cota inferior, NO una medida).
+ *   sat        cuantas lineas llevan saturadas desde el arranque.
+ *   pin_max    maximo del pin visto desde el arranque; el limite de dano es 3300.
+ *   cal        curve = calibracion de fabrica; NO = regla de tres aproximada.
+ *   reset      motivo del ultimo reset (si es 9 BROWNOUT, la bateria con carga
+ *              ha hundido el riel de 3,3 V y la medida de ese punto no vale).
+ */
+static void adc_task(void *arg)
 {
     (void)arg;
-    uint32_t latido = 0;
-    bool avisado_10min = false;
     const esp_reset_reason_t motivo = esp_reset_reason();
+    uint32_t n = 0, n_sat = 0;
+    int pin_max = 0;
 
     for (;;) {
-        const int64_t uptime_s = esp_timer_get_time() / 1000000;
+        bat_lectura_t l;
+        const float v = bat_volts(&l);
+        n++;
 
-        latido++;
-        ESP_LOGI(TAG, "latido %" PRIu32 " | uptime %" PRId64 " s | heap libre %" PRIu32
-                      " B | heap libre minimo %" PRIu32 " B | reset %d (%s)",
-                 latido, uptime_s,
-                 (uint32_t)esp_get_free_heap_size(),
-                 (uint32_t)esp_get_minimum_free_heap_size(),
-                 (int)motivo, reset_reason_short(motivo));
+        if (l.mv_pin > pin_max) pin_max = l.mv_pin;
+        const bool saturada = l.sat_raw || l.sat_techo;
+        if (saturada) n_sat++;
 
-        /* Aviso unico: la linea del criterio. Si el uptime nunca vuelve a cero,
-         * el ensayo ha pasado los 10 minutos. */
-        if (!avisado_10min && uptime_s >= CRITERIO_UPTIME_S) {
-            avisado_10min = true;
-            ESP_LOGI(TAG, "CRITERIO 10 MIN: uptime %" PRId64 " s y el bloque de arranque no se ha "
-                          "repetido -> sin reinicios ciclicos", uptime_s);
-            ESP_LOGI(TAG, "  (anotar ya la tension en el pin 3V3 y la corriente del riel: la medida "
-                          "se toma con el ensayo corriendo)");
+        if (l.error) {
+            ESP_LOGE(TAG, "n=%" PRIu32 " | ERROR de lectura del ADC (%d de %d muestras): sin cifra",
+                     n, l.n_ok, ADC_MUESTRAS);
+        } else if (saturada) {
+            ESP_LOGW(TAG, "n=%" PRIu32 " | crudo %d (min %d, max %d) | pin %d mV | bat SATURADA: >= %.2f V, "
+                          "FUERA DE RANGO, no es una medida (%s%s%s) | sat %" PRIu32 " | pin_max %d mV | cal=%s | reset %d (%s)",
+                     n, l.raw_medio, l.raw_min, l.raw_max, l.mv_pin, bat_techo_volts(),
+                     l.sat_raw ? "crudo en el maximo" : "",
+                     (l.sat_raw && l.sat_techo) ? " y " : "",
+                     l.sat_techo ? "lectura en el techo de 3100 mV" : "",
+                     n_sat, pin_max, s_cali ? "curve" : "NO", (int)motivo, nombre_reset(motivo));
+        } else {
+            ESP_LOGI(TAG, "n=%" PRIu32 " | crudo %d (min %d, max %d) | pin %d mV | bat %.2f V | sat %" PRIu32
+                          " | pin_max %d mV | cal=%s | reset %d (%s)",
+                     n, l.raw_medio, l.raw_min, l.raw_max, l.mv_pin, v,
+                     n_sat, pin_max, s_cali ? "curve" : "NO", (int)motivo, nombre_reset(motivo));
         }
 
-        vTaskDelay(pdMS_TO_TICKS(HB_PERIOD_MS));
+        /* Limite de dano del pin: independiente del techo del ADC. */
+        if (l.mv_pin > PIN_MAX_MV) {
+            ESP_LOGE(TAG, "!!! PIN POR ENCIMA DE 3,3 V (%d mV): desconectar la bateria", l.mv_pin);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(PERIODO_MS));
     }
 }
 
 extern "C" void app_main(void)
 {
-    /* Identificacion minima del banco de pruebas: version de ESP-IDF y chip. Las
-     * dos cosas van al registro del ensayo (la version de ESP-IDF la pide el
-     * plan de pruebas en cada fase). */
     esp_chip_info_t chip;
     esp_chip_info(&chip);
-
     const esp_reset_reason_t motivo = esp_reset_reason();
 
-    ESP_LOGI(TAG, "=== FASE 3: ESP32 alimentada SOLO por el buck de 3V3 ===");
+    ESP_LOGI(TAG, "=== FASE 4: divisor de bateria (GPIO1 / ADC1_CH0) ===");
     ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)",
              esp_get_idf_version(),
              (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100),
              (unsigned)chip.cores);
-    ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s", (int)motivo, reset_reason_name(motivo));
-    ESP_LOGI(TAG, "desde aqui, una linea cada %d s; el bloque de arranque solo se repite si el "
-                  "ESP32 se reinicia", HB_PERIOD_S);
+    ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s", (int)motivo, nombre_reset(motivo));
+    ESP_LOGI(TAG, "divisor: R10 = %.1f kohm, R9 = %.1f kohm (multimetro, en circuito, 03/10/2026) -> "
+                  "ratio %.4f (nominal 100k+33k = %.4f)",
+             BAT_R10_KOHM, BAT_R9_KOHM, BAT_RATIO, BAT_RATIO_NOMINAL);
+    ESP_LOGI(TAG, "ADC1_CH0, atenuacion 12 dB, %d muestras por linea; rango garantizado 0-%d mV, "
+                  "error total +/-%d mV", ADC_MUESTRAS, ADC_TECHO_MV, ADC_ERROR_MV);
+    ESP_LOGI(TAG, "TECHO de la bateria: %d mV * %.4f = %.2f V (por encima la lectura sale SATURADA); "
+                  "error del ADC en la bateria: +/-%.2f V",
+             ADC_TECHO_MV, BAT_RATIO, bat_techo_volts(), (ADC_ERROR_MV / 1000.0f) * BAT_RATIO);
+    ESP_LOGI(TAG, "limite de dano del pin: %d mV (a 12,6 V de bateria entran %.3f V)",
+             PIN_MAX_MV, 12.6f / BAT_RATIO);
 
-    /* El unico motivo de reset que este ensayo puede achacar a la alimentacion:
-     * lo dice el propio chip, asi que no hay ambiguedad. Se avisa y se para:
-     * seguir midiendo encima de un riel que se cae no aporta nada. */
     if (motivo == ESP_RST_BROWNOUT) {
-        ESP_LOGE(TAG, "BROWNOUT: el riel ha caido por debajo del umbral del detector (nivel 7 = "
-                      "2,80 V +/- 0,05 V en la documentacion de ESP-IDF). NO se sigue con la "
-                      "fase 4: revisar el buck y la masa comun.");
-        return;
+        ESP_LOGW(TAG, "el ultimo reset fue BROWNOUT: el riel de 3,3 V se ha caido (carga de la "
+                      "bateria?). Se sigue midiendo, pero la medida de ese punto no vale.");
     }
 
-    /* De aqui en adelante el programa solo imprime: ni un periferico encendido,
-     * para que la corriente que se mida sea la del ESP32 y nada mas. */
-    if (xTaskCreate(hb_task, "hb", HB_TASK_STACK, NULL, 2, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "no se ha podido crear la tarea del latido: sin ella no hay ensayo");
+    if (!bat_init()) {
+        ESP_LOGE(TAG, "no se ha podido inicializar el ADC: sin ADC no hay ensayo");
         return;
     }
+    ESP_LOGI(TAG, "calibracion de fabrica (curve fitting): %s", s_cali ? "SI" : "NO");
 
-    ESP_LOGI(TAG, "app_main termina; el ensayo sigue en la tarea 'hb'");
+    if (xTaskCreate(adc_task, "adc", TASK_STACK, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no se ha podido crear la tarea de lectura");
+        return;
+    }
+    ESP_LOGI(TAG, "app_main termina; una linea por segundo en la tarea 'adc'");
 }
