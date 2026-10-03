@@ -1,150 +1,145 @@
 /*
  * ===========================================================================
  *  TFG: robot bipedo con ruedas (ETSISI-UPM)
- *  Ensayo de la fase 4 - divisor de bateria (GPIO1 / ADC1_CH0)
+ *  Ensayo de la fase 5 - barrido I2C de los dos buses de encoder (2x AS5600)
  * ===========================================================================
  *
- *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 3 (la ESP32 alimentada solo por
- *  el buck), que sigue recuperable en el repositorio con
- *  `git show 7e9f231:src/main.cpp`. Las cifras de la fase 3 (3,349 V / 3,323 V,
- *  34,5 mA, 142 latidos sin reinicio) las produjo ESE programa, no este.
+ *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 4 (divisor de bateria), que
+ *  sigue recuperable en el repositorio con `git show bd0dfb3:src/main.cpp`
+ *  (y el de la fase 3 con `git show 7e9f231:src/main.cpp`). Las cifras de esas
+ *  fases las produjeron ESOS programas, no este.
  *
  *  QUE HACE ESTE PROGRAMA (resumen para poder defenderlo)
  *  ---------------------------------------------------------------------------
- *  Mide la tension de la bateria 3S a traves del divisor de la placa y la
- *  imprime una vez por segundo. La bateria (hasta 12,6 V) no puede entrar tal
- *  cual en el ESP32, que solo admite 3,3 V en el pin: el divisor la reparte
- *  entre dos resistencias y al pin llega una fraccion.
+ *  Pregunta, direccion por direccion, quien contesta en cada uno de los dos
+ *  buses I2C de los encoders. Un bus I2C son dos cables, SDA (datos) y SCL
+ *  (reloj), con una resistencia de subida (pull-up) a 3V3 en cada uno. El
+ *  maestro (el ESP32) manda en el bus una direccion de 7 bits y si hay un
+ *  dispositivo con esa direccion, responde con un bit de "recibido" (ACK). El
+ *  barrido es repetir eso con las direcciones 1..126 y apuntar las que
+ *  contestan. Un AS5600 contesta en 0x36 (datasheet del AS5600, "The slave
+ *  address of the AS5600 is 0x36"). Los dos AS5600 tienen la MISMA direccion;
+ *  por eso hay dos buses, uno por encoder, y lo que contesta en un bus no dice
+ *  nada del otro.
  *
- *      VBAT --[ R10 ]--+--[ R9 ]-- GND        el punto medio (con 100 nF a GND)
- *                      |                      va al GPIO1 = ADC1_CH0
- *                      +-- GPIO1
+ *      Bus   Encoder   SDA      SCL      Puerto del ESP32   Conector
+ *      ENC1  (rueda 1) GPIO42   GPIO41   I2C_NUM_0          J7 o J8 (*)
+ *      ENC2  (rueda 2) GPIO40   GPIO39   I2C_NUM_1          J8 o J7 (*)
  *
- *      V_pin = VBAT * R9 / (R9 + R10)    ->    VBAT = V_pin * (R10 + R9) / R9
+ *      (*) el netlist no dice que conector es cual: se averigua por
+ *          continuidad (plan de pruebas, §FASE 5). Pinout:
+ *          REFERENCIA_Hardware_Pinout_y_Aclaraciones.md §2.
  *
- *  El numero (R10 + R9) / R9 es el "ratio" del divisor. Con las resistencias
- *  nominales (100 k + 33 k) sale 4,0303 (REFERENCIA_Hardware_Pinout_y_
- *  Aclaraciones.md, §4 y §7). OJO: los 4.13 y 4.128 que circulaban por el
- *  firmware antiguo son INCORRECTOS. Aqui el ratio no es el nominal sino el que
- *  sale de las resistencias que midio el alumno con el multimetro (mas abajo):
- *  el error de las resistencias entra multiplicado directamente en la lectura
- *  de la bateria, y el multimetro es la referencia del criterio.
+ *  CRITERIO DE LA FASE: 0x36 en CADA bus. El programa lo declara en una linea
+ *  por bus ("CRITERIO 0x36: OK" o "FALLA"), diciendo puerto y GPIO.
  *
- *  COMO SE LEE LA TENSION DEL PIN
+ *  POR QUE EL BARRIDO USA LA CAPA `i2c_bus` Y NO `i2c_master` A PELO
  *  ---------------------------------------------------------------------------
- *  El convertidor (ADC) da un numero entero ("crudo", de 0 a 4095 con 12 bits).
- *  Ese numero no es proporcional a la tension: la unidad de calibracion de
- *  ESP-IDF (esquema "curve fitting", que usa los datos grabados en la eFuse de
- *  fabrica) lo convierte a milivoltios. Para reducir ruido se promedian
- *  ADC_MUESTRAS lecturas por linea.
+ *  La clase AS5600 de esp_simplefoc (la de las fases 6 y 10) crea su propio bus
+ *  con `i2c_bus_create()` y lo borra con `i2c_bus_delete()`
+ *  (components/esp_simplefoc/port/angle_sensor/as5600.cpp, `init()` y
+ *  `deinit()`). El barrido usa exactamente esas mismas llamadas, de modo que
+ *  al terminar el puerto queda libre y la clase lo puede tomar: aqui NO se
+ *  llama a `i2c_new_master_bus()` ni a nada de `driver/i2c_master.h`.
  *
- *  EL TECHO DEL ADC, QUE ESTE PROGRAMA NO CALLA
+ *  Matiz leido en el codigo (no esta en el plan): en ESTA compilacion
+ *  (ESP-IDF 5.5.0) el componente `i2c_bus` se compila desde `i2c_bus_v2.c`,
+ *  que por dentro ya usa el driver nuevo (`i2c_new_master_bus`), porque su
+ *  CMakeLists solo elige `i2c_bus.c` (driver antiguo) si IDF < 5.3 o si esta
+ *  activo CONFIG_I2C_BUS_BACKWARD_CONFIG (aqui no lo esta, sdkconfig). Es
+ *  decir: "antiguo" describe la API `i2c_bus_*`, no el driver de debajo. La
+ *  regla practica no cambia: hay que pasar por `i2c_bus_*`.
+ *
+ *  OJO con las resistencias de subida internas: igual que la clase AS5600, el
+ *  barrido activa las de dentro del ESP32 (~decenas de kohm). Con ellas un bus
+ *  corto puede contestar aunque los 4,7 kohm de la placa no estuvieran. Para
+ *  ensayar SOLO con los de la placa, poner USAR_PULLUP_INTERNO a 0 y recompilar.
+ *
+ *  LECTURA INFORMATIVA DE LOS REGISTROS (no entra en el criterio)
  *  ---------------------------------------------------------------------------
- *  Con la atenuacion de 12 dB (ADC_ATTEN_DB_12) el convertidor mide de 0 a
- *  3100 mV, no hasta 3300 mV, y su error total es de +/-50 mV (ESP32-S3 Series
- *  Datasheet, tabla "ADC Calibration Results"; cifras en 16_TABLERO.md §9.1,
- *  porque el PDF pierde los digitos al extraer el texto). Espressif avisa ademas
- *  de que en algunos chips el maximo real baja a ~2900 mV.
+ *  Si un bus contesta en 0x36, el programa lee dos registros del AS5600:
+ *    STATUS (0x0B): bit 5 = MD (iman detectado), bit 4 = ML (ganancia al
+ *                   maximo, iman demasiado debil), bit 3 = MH (ganancia al
+ *                   minimo, iman demasiado fuerte).
+ *    AGC    (0x1A): ganancia automatica; el rango es 0-255 a 5 V y 0-128 a 3,3 V.
+ *  (Datasheet del AS5600, mapa de registros y descripcion de STATUS y AGC.)
+ *  Sirve para dejar escrito que encoder lleva el iman delante. Un AS5600 SIN
+ *  iman contesta el barrido igual que uno con iman (0x36): lo que cambia son
+ *  estos registros (MD = 0, ML = 1, AGC al tope de 128 a 3,3 V). Eso es la
+ *  lectura esperada de un encoder sin iman, NO una averia, y no cambia el
+ *  veredicto del barrido.
  *
- *  Consecuencias, ya decididas (el alumno acepta el techo y lo declara; no se
- *  toca el divisor ni el buck):
- *    - Techo de la lectura garantizada en la bateria = 3100 mV * ratio
- *      (12,49 V con el ratio nominal; el programa imprime el suyo al arrancar).
- *      Una bateria llena (12,6 V) queda POR ENCIMA.
- *    - +/-50 mV en el pin son +/-50 mV * ratio = +/-0,20 V en la bateria: en el
- *      peor caso el ADC se come el presupuesto entero del criterio (0,2 V).
- *    - Por encima del techo el ADC no se limita a "dar el maximo": la calibracion
- *      sigue sacando un numero que parece bueno y no lo es (la funcion de
- *      ESP-IDF solo recorta el crudo a 4095, no la tension). Por eso el programa
- *      declara la lectura SATURADA, en vez de imprimir una cifra, cuando:
- *        (a) alguna de las muestras CRUDAS toca el maximo (4095), o
- *        (b) la lectura calibrada llega a 3100 mV.
- *      Una linea saturada dice ">= X V" (cota inferior) y nada mas.
- *    - Eso NO es el limite de dano del pin. El limite de dano es 3,3 V y esta
- *      bien: 12,6 V / 4,0303 = 3,126 V. El programa tambien avisa si el pin
- *      calculado pasa de 3300 mV.
- *
- *  COMO SE USA (resumen; el procedimiento completo esta en el plan de pruebas,
- *  §FASE 4)
+ *  FORMA DEL ENSAYO
  *  ---------------------------------------------------------------------------
- *  1) Monitor abierto y escuchando; alimentar desde el buck con la bateria
- *     puesta y el divisor conectado al GPIO1.
- *  2) En cada punto de ensayo, con el nodo CARGADO (el ESP32 ya conectado al
- *     divisor y el programa corriendo: un nodo de alta impedancia no se
- *     caracteriza en circuito abierto), leer con el multimetro la tension en el
- *     extremo de R10 que va a la bateria (respecto a GND) y apuntarla junto con
- *     el numero de linea `n` de la consola de ese instante.
- *  3) Criterio: |bat - multimetro| <= 0,2 V en los DOS puntos, y los dos DENTRO
- *     del rango (por debajo del techo): un punto en la zona saturada no vale.
+ *  Un solo bloque de arranque y despues un barrido completo cada 5 s. Se
+ *  repite a proposito: si el monitor se abre tarde no se pierde el resultado, y
+ *  si se mueve un cable con el programa corriendo, el barrido siguiente lo
+ *  refleja. Cada barrido crea el bus, lo barre y lo BORRA (el puerto queda
+ *  libre antes del siguiente). El motivo del reset va en cada resumen.
  *
- *  El programa solo imprime. Las tensiones y las resistencias las mide el alumno.
+ *  El programa solo escucha y lee: no escribe en ningun registro del AS5600.
  */
 
 #include <inttypes.h>
-#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
-#include "esp_adc/adc_cali.h"
-#include "esp_adc/adc_cali_scheme.h"
-#include "esp_adc/adc_oneshot.h"
+#include "driver/gpio.h"
 #include "esp_chip_info.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "i2c_bus.h"
 
-static const char *TAG = "fase4";
+static const char *TAG = "fase5";
 
-/* ---------------------------------------------------------------------------
- * Divisor: resistencias MEDIDAS por el alumno con el multimetro el 03/10/2026,
- * EN CIRCUITO y con la bateria desconectada (R9 = 32,5 kohm entre el punto medio
- * y GND; R10 = 98,2 kohm entre el punto medio y el lado de bateria; las dos en
- * serie, 130,8 kohm). Nominales: 100 k y 33 k (ratio 4,0303). Al estar medidas
- * en circuito pueden leer algo bajo por caminos en paralelo: si el plan manda
- * repetirlas con una pata levantada, se actualizan AQUI y se recompila.
- * ------------------------------------------------------------------------- */
-#define BAT_R10_KOHM   98.2f
-#define BAT_R9_KOHM    32.5f
-#define BAT_RATIO      ((BAT_R10_KOHM + BAT_R9_KOHM) / BAT_R9_KOHM)   /* 4,0215 */
-#define BAT_RATIO_NOMINAL  ((100.0f + 33.0f) / 33.0f)                 /* 4,0303 */
+/* Direccion de 7 bits del AS5600 (datasheet: 0x36 = 0110110). */
+#define AS5600_ADDR        0x36
+#define AS5600_REG_STATUS  0x0B
+#define AS5600_REG_AGC     0x1A
+#define AS5600_MD          (1u << 5)    /* iman detectado */
+#define AS5600_ML          (1u << 4)    /* iman demasiado debil (ganancia al maximo) */
+#define AS5600_MH          (1u << 3)    /* iman demasiado fuerte (ganancia al minimo) */
 
-/* ---------------------------------------------------------------------------
- * ADC: GPIO1 = ADC1_CH0 en el ESP32-S3.
- * ------------------------------------------------------------------------- */
-#define BAT_CH         ADC_CHANNEL_0
-#define BAT_ATTEN      ADC_ATTEN_DB_12
-#define ADC_MUESTRAS   32        /* promedio por linea (reduce el ruido) */
+/* Reloj del bus: 400 kHz, el mismo que usa la clase AS5600 (as5600.cpp, init()). */
+#define I2C_HZ             (400 * 1000)
 
-/* Maximo del numero crudo con 12 bits (SOC_ADC_RTC_MAX_BITWIDTH = 12 en el S3). */
-#define ADC_RAW_MAX    4095
+/* 1 = resistencias de subida internas del ESP32 activadas (como la clase AS5600);
+ * 0 = solo las de 4,7 kohm de la placa (ver la cabecera). */
+#define USAR_PULLUP_INTERNO 1
 
-/* Datasheet ESP32-S3, tabla "ADC Calibration Results", atenuacion de 12 dB:
- * rango de medida efectivo 0-3100 mV y error total +/-50 mV (16_TABLERO.md §9.1). */
-#define ADC_TECHO_MV   3100
-#define ADC_ERROR_MV   50
+#define PERIODO_MS         5000
+#define MAX_DISP           16           /* tamano del buffer de direcciones */
+#define TASK_STACK         4096
 
-/* Limite de DANO del pin (no es el del ADC): por encima de 3,3 V se estropea. */
-#define PIN_MAX_MV     3300
-
-#define PERIODO_MS     1000
-#define TASK_STACK     4096
-
-static adc_oneshot_unit_handle_t s_adc;
-static adc_cali_handle_t         s_cali;     /* NULL = sin calibracion de fabrica */
-
-/* Resultado de una lectura, con todo lo necesario para no callar nada. */
+/* Descripcion fija de cada bus: nombre, puerto y los dos GPIO. */
 typedef struct {
-    int  n_ok;          /* muestras leidas sin error de las ADC_MUESTRAS pedidas */
-    int  raw_medio;     /* media de los crudos */
-    int  raw_min;       /* crudo minimo de la ventana */
-    int  raw_max;       /* crudo maximo de la ventana (dispersion = max - min) */
-    int  mv_pin;        /* tension en el pin, ya calibrada, en mV */
-    bool sat_raw;       /* alguna muestra cruda ha tocado el maximo (4095) */
-    bool sat_techo;     /* la lectura calibrada ha llegado al techo de 3100 mV */
-    bool error;         /* no se ha podido leer (no se da cifra) */
-} bat_lectura_t;
+    const char  *nombre;
+    i2c_port_t   puerto;
+    const char  *puerto_txt;
+    gpio_num_t   sda;
+    gpio_num_t   scl;
+} bus_t;
+
+static const bus_t BUSES[2] = {
+    { "ENC1", I2C_NUM_0, "I2C_NUM_0", GPIO_NUM_42, GPIO_NUM_41 },   /* SDA 42, SCL 41 */
+    { "ENC2", I2C_NUM_1, "I2C_NUM_1", GPIO_NUM_40, GPIO_NUM_39 },   /* SDA 40, SCL 39 */
+};
+
+/* Resultado de barrer un bus. */
+typedef struct {
+    bool     bus_ok;            /* se pudo crear el bus */
+    uint8_t  n;                 /* dispositivos que contestaron (puede pasar de MAX_DISP) */
+    uint8_t  dir[MAX_DISP];     /* sus direcciones (solo las primeras MAX_DISP) */
+    bool     hay_36;            /* 0x36 entre ellos: el criterio */
+    bool     reg_ok;            /* se pudieron leer STATUS y AGC */
+    uint8_t  status;            /* registro 0x0B */
+    uint8_t  agc;               /* registro 0x1A */
+    bool     liberado;          /* el bus se borro bien al terminar */
+} barrido_t;
 
 /* Nombre del motivo del ultimo reset (enumerado esp_reset_reason_t de ESP-IDF). */
 static const char *nombre_reset(esp_reset_reason_t r)
@@ -170,154 +165,139 @@ static const char *nombre_reset(esp_reset_reason_t r)
     }
 }
 
-/* Techo de la lectura garantizada, expresado en voltios de bateria. */
-static float bat_techo_volts(void)
+/*
+ * Lee STATUS y AGC del AS5600 que contesta en 0x36 de este bus. Crea un
+ * "dispositivo" sobre el bus, lee dos bytes y lo borra: el bus queda sin
+ * dispositivos colgando, que es lo que exige `i2c_bus_delete()` para poder
+ * liberar el puerto (cuenta de referencias a 0).
+ */
+static void leer_registros(i2c_bus_handle_t bus, barrido_t *r)
 {
-    return (ADC_TECHO_MV / 1000.0f) * BAT_RATIO;
+    r->reg_ok = false;
+    i2c_bus_device_handle_t dev = i2c_bus_device_create(bus, AS5600_ADDR, 0);   /* 0 = reloj del bus */
+    if (dev == NULL) return;
+
+    uint8_t st = 0, agc = 0;
+    const esp_err_t e1 = i2c_bus_read_byte(dev, AS5600_REG_STATUS, &st);
+    const esp_err_t e2 = i2c_bus_read_byte(dev, AS5600_REG_AGC, &agc);
+    if (e1 == ESP_OK && e2 == ESP_OK) {
+        r->status = st;
+        r->agc = agc;
+        r->reg_ok = true;
+    }
+    i2c_bus_device_delete(&dev);
 }
 
 /*
- * Configura el ADC1 y su calibracion. Devuelve true si el ADC esta listo; la
- * calibracion puede faltar (s_cali == NULL) y en ese caso cada linea lo dice.
+ * Un barrido completo de un bus: crear el bus -> barrer 1..126 -> (si contesta
+ * 0x36) leer STATUS y AGC -> BORRAR el bus. Es la secuencia del plan, §FASE 5.
  */
-static bool bat_init(void)
+static void barrer(const bus_t *b, barrido_t *r)
 {
-    adc_oneshot_unit_init_cfg_t unit = { };
-    unit.unit_id = ADC_UNIT_1;
-    esp_err_t e = adc_oneshot_new_unit(&unit, &s_adc);
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "adc_oneshot_new_unit fallo: %s", esp_err_to_name(e));
-        return false;
+    *r = barrido_t{};
+
+    i2c_config_t conf = {};
+    conf.mode = I2C_MODE_MASTER;
+    conf.sda_io_num = b->sda;
+    conf.sda_pullup_en = USAR_PULLUP_INTERNO ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+    conf.scl_io_num = b->scl;
+    conf.scl_pullup_en = USAR_PULLUP_INTERNO ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+    conf.master.clk_speed = I2C_HZ;
+    conf.clk_flags = 0;
+
+    i2c_bus_handle_t bus = i2c_bus_create(b->puerto, &conf);
+    if (bus == NULL) return;                    /* bus_ok = false: no se pudo ni crear */
+    r->bus_ok = true;
+
+    r->n = i2c_bus_scan(bus, r->dir, MAX_DISP);
+    const uint8_t guardadas = (r->n < MAX_DISP) ? r->n : MAX_DISP;
+    for (uint8_t i = 0; i < guardadas; i++) {
+        if (r->dir[i] == AS5600_ADDR) r->hay_36 = true;
     }
 
-    adc_oneshot_chan_cfg_t chan = { };
-    chan.atten    = BAT_ATTEN;
-    chan.bitwidth = ADC_BITWIDTH_DEFAULT;       /* en el S3: 12 bits */
-    e = adc_oneshot_config_channel(s_adc, BAT_CH, &chan);
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "adc_oneshot_config_channel fallo: %s", esp_err_to_name(e));
-        return false;
-    }
+    if (r->hay_36) leer_registros(bus, r);
 
-    adc_cali_curve_fitting_config_t cali = { };
-    cali.unit_id  = ADC_UNIT_1;
-    cali.chan     = BAT_CH;
-    cali.atten    = BAT_ATTEN;
-    cali.bitwidth = ADC_BITWIDTH_DEFAULT;
-    e = adc_cali_create_scheme_curve_fitting(&cali, &s_cali);
-    if (e != ESP_OK) {
-        /* El esquema usa los datos de fabrica de la eFuse. Sin ellos la
-         * tension sale de una regla de tres que NO es la calibracion: se
-         * sigue, pero cada linea lleva la marca cal=NO. */
-        s_cali = NULL;
-        ESP_LOGW(TAG, "sin calibracion de fabrica (%s): las tensiones saldran de una regla de "
-                      "tres aproximada y cada linea llevara cal=NO", esp_err_to_name(e));
-    }
-    return true;
+    /* Liberar el puerto antes de que la clase AS5600 (fase 6) lo tome. */
+    r->liberado = (i2c_bus_delete(&bus) == ESP_OK) && (bus == NULL);
 }
 
-/*
- * Lectura de la bateria. Promedia ADC_MUESTRAS crudos, los pasa a mV con la
- * calibracion y multiplica por el ratio.
- *
- * Devuelve la tension de la bateria en VOLTIOS, o NAN cuando NO hay una cifra
- * que dar: lectura saturada (crudo en el maximo o lectura en el techo de
- * 3100 mV) o error de lectura. Quien la llame no puede confundir una lectura
- * saturada con una buena: el NAN se propaga, y `l` dice por que.
- */
-static float bat_volts(bat_lectura_t *l)
+/* Imprime las lineas de un bus. La primera es la que cierra el criterio. */
+static void informar(const bus_t *b, const barrido_t *r)
 {
-    long acc = 0;
-    l->n_ok = 0;
-    l->raw_min = ADC_RAW_MAX;
-    l->raw_max = 0;
-    l->sat_raw = l->sat_techo = l->error = false;
-    l->raw_medio = l->mv_pin = 0;
-
-    for (int i = 0; i < ADC_MUESTRAS; i++) {
-        int r = 0;
-        if (adc_oneshot_read(s_adc, BAT_CH, &r) != ESP_OK) continue;
-        acc += r;
-        l->n_ok++;
-        if (r < l->raw_min) l->raw_min = r;
-        if (r > l->raw_max) l->raw_max = r;
-        if (r >= ADC_RAW_MAX) l->sat_raw = true;     /* (a) una muestra toca el maximo */
-    }
-    if (l->n_ok < ADC_MUESTRAS) {       /* cualquier fallo de lectura invalida la linea */
-        l->error = true;
-        return NAN;
+    char lista[MAX_DISP * 6 + 8] = "";
+    size_t k = 0;
+    const uint8_t guardadas = (r->n < MAX_DISP) ? r->n : MAX_DISP;
+    for (uint8_t i = 0; i < guardadas && k + 6 < sizeof(lista); i++) {
+        k += snprintf(lista + k, sizeof(lista) - k, "%s0x%02X", i ? " " : "", r->dir[i]);
     }
 
-    l->raw_medio = (int)((acc + l->n_ok / 2) / l->n_ok);
+    if (!r->bus_ok) {
+        ESP_LOGE(TAG, "%s | %s | SDA GPIO%d | SCL GPIO%d | NO SE PUDO CREAR EL BUS (i2c_bus_create devolvio NULL) | "
+                      "CRITERIO 0x36: FALLA",
+                 b->nombre, b->puerto_txt, (int)b->sda, (int)b->scl);
+        return;
+    }
 
-    int mv = 0;
-    if (s_cali) {
-        if (adc_cali_raw_to_voltage(s_cali, l->raw_medio, &mv) != ESP_OK) {
-            l->error = true;
-            return NAN;
+    if (r->hay_36) {
+        ESP_LOGI(TAG, "%s | %s | SDA GPIO%d | SCL GPIO%d | %u dispositivo(s): %s | CRITERIO 0x36: OK",
+                 b->nombre, b->puerto_txt, (int)b->sda, (int)b->scl, (unsigned)r->n, lista);
+        if (r->reg_ok) {
+            const bool md = (r->status & AS5600_MD) != 0;
+            const bool ml = (r->status & AS5600_ML) != 0;
+            const bool mh = (r->status & AS5600_MH) != 0;
+            ESP_LOGI(TAG, "%s |   registros (informativo): STATUS 0x%02X -> MD=%d ML=%d MH=%d | AGC=%u | %s",
+                     b->nombre, r->status, md, ml, mh, (unsigned)r->agc,
+                     md ? "iman detectado"
+                        : (ml ? "SIN IMAN delante (MD=0, ML=1): lectura esperada de un AS5600 sin iman, no es averia"
+                              : "MD=0 sin ML: ni detecta iman ni marca ganancia al maximo; mirar con calma"));
+        } else {
+            ESP_LOGW(TAG, "%s |   contesta en 0x36 pero no se pudieron leer STATUS/AGC (no afecta al criterio)",
+                     b->nombre);
         }
+    } else if (r->n == 0) {
+        ESP_LOGW(TAG, "%s | %s | SDA GPIO%d | SCL GPIO%d | 0 dispositivo(s): BUS VACIO | CRITERIO 0x36: FALLA "
+                      "(comprobar con el multimetro: 3V3 en el encoder, 4,7 kohm a 3V3 en SDA y SCL, "
+                      "SDA/SCL no cruzados; ver plan §FASE 5)",
+                 b->nombre, b->puerto_txt, (int)b->sda, (int)b->scl);
     } else {
-        mv = l->raw_medio * ADC_TECHO_MV / ADC_RAW_MAX;     /* aproximacion SIN calibrar */
+        ESP_LOGW(TAG, "%s | %s | SDA GPIO%d | SCL GPIO%d | %u dispositivo(s): %s | CRITERIO 0x36: FALLA "
+                      "(contesta algo, pero no el 0x36)",
+                 b->nombre, b->puerto_txt, (int)b->sda, (int)b->scl, (unsigned)r->n, lista);
     }
-    l->mv_pin = mv;
-    if (mv >= ADC_TECHO_MV) l->sat_techo = true;            /* (b) la lectura llega al techo */
 
-    if (l->sat_raw || l->sat_techo) return NAN;             /* saturada: no se da cifra */
-    return (mv / 1000.0f) * BAT_RATIO;
+    if (!r->liberado) {
+        ESP_LOGW(TAG, "%s |   el bus NO se libero bien al terminar (i2c_bus_delete): la clase AS5600 no podria tomarlo",
+                 b->nombre);
+    }
 }
 
 /*
- * Una linea por segundo. Campos:
- *   n          numero de linea (para casar con las notas del banco).
- *   crudo      media de las 32 muestras y entre parentesis el minimo y el maximo
- *              de la ventana; el 4095 es el tope del convertidor.
- *   pin        tension calibrada en el GPIO1, en mV (lo que ve el chip).
- *   bat        tension de la bateria = pin * ratio, o SATURADA (">= X V": solo
- *              una cota inferior, NO una medida).
- *   sat        cuantas lineas llevan saturadas desde el arranque.
- *   pin_max    maximo del pin visto desde el arranque; el limite de dano es 3300.
- *   cal        curve = calibracion de fabrica; NO = regla de tres aproximada.
- *   reset      motivo del ultimo reset (si es 9 BROWNOUT, la bateria con carga
- *              ha hundido el riel de 3,3 V y la medida de ese punto no vale).
+ * Una pasada cada PERIODO_MS. Campos del resumen de cada pasada:
+ *   barrido  numero de pasada (para casar con las notas del banco).
+ *   ENC1/ENC2  OK si ese bus contesto en 0x36 en ESTA pasada, FALLA si no.
+ *   aciertos  en cuantas de las pasadas hechas contesto el 0x36 (n/total): lo
+ *            que importa para decir "estable" y no "salio una vez".
+ *   reset    motivo del ultimo reset (1 = POWERON es el arranque limpio).
  */
-static void adc_task(void *arg)
+static void barrido_task(void *arg)
 {
     (void)arg;
     const esp_reset_reason_t motivo = esp_reset_reason();
-    uint32_t n = 0, n_sat = 0;
-    int pin_max = 0;
+    uint32_t n = 0;
+    uint32_t aciertos[2] = {0, 0};
 
     for (;;) {
-        bat_lectura_t l;
-        const float v = bat_volts(&l);
         n++;
-
-        if (l.mv_pin > pin_max) pin_max = l.mv_pin;
-        const bool saturada = l.sat_raw || l.sat_techo;
-        if (saturada) n_sat++;
-
-        if (l.error) {
-            ESP_LOGE(TAG, "n=%" PRIu32 " | ERROR de lectura del ADC (%d de %d muestras): sin cifra",
-                     n, l.n_ok, ADC_MUESTRAS);
-        } else if (saturada) {
-            ESP_LOGW(TAG, "n=%" PRIu32 " | crudo %d (min %d, max %d) | pin %d mV | bat SATURADA: >= %.2f V, "
-                          "FUERA DE RANGO, no es una medida (%s%s%s) | sat %" PRIu32 " | pin_max %d mV | cal=%s | reset %d (%s)",
-                     n, l.raw_medio, l.raw_min, l.raw_max, l.mv_pin, bat_techo_volts(),
-                     l.sat_raw ? "crudo en el maximo" : "",
-                     (l.sat_raw && l.sat_techo) ? " y " : "",
-                     l.sat_techo ? "lectura en el techo de 3100 mV" : "",
-                     n_sat, pin_max, s_cali ? "curve" : "NO", (int)motivo, nombre_reset(motivo));
-        } else {
-            ESP_LOGI(TAG, "n=%" PRIu32 " | crudo %d (min %d, max %d) | pin %d mV | bat %.2f V | sat %" PRIu32
-                          " | pin_max %d mV | cal=%s | reset %d (%s)",
-                     n, l.raw_medio, l.raw_min, l.raw_max, l.mv_pin, v,
-                     n_sat, pin_max, s_cali ? "curve" : "NO", (int)motivo, nombre_reset(motivo));
+        barrido_t r[2];
+        for (int i = 0; i < 2; i++) {
+            barrer(&BUSES[i], &r[i]);
+            informar(&BUSES[i], &r[i]);
+            if (r[i].hay_36) aciertos[i]++;
         }
-
-        /* Limite de dano del pin: independiente del techo del ADC. */
-        if (l.mv_pin > PIN_MAX_MV) {
-            ESP_LOGE(TAG, "!!! PIN POR ENCIMA DE 3,3 V (%d mV): desconectar la bateria", l.mv_pin);
-        }
+        ESP_LOGI(TAG, "barrido %" PRIu32 " | ENC1 %s | ENC2 %s | aciertos ENC1 %" PRIu32 "/%" PRIu32
+                      ", ENC2 %" PRIu32 "/%" PRIu32 " | reset %d (%s)",
+                 n, r[0].hay_36 ? "OK" : "FALLA", r[1].hay_36 ? "OK" : "FALLA",
+                 aciertos[0], n, aciertos[1], n, (int)motivo, nombre_reset(motivo));
 
         vTaskDelay(pdMS_TO_TICKS(PERIODO_MS));
     }
@@ -329,37 +309,25 @@ extern "C" void app_main(void)
     esp_chip_info(&chip);
     const esp_reset_reason_t motivo = esp_reset_reason();
 
-    ESP_LOGI(TAG, "=== FASE 4: divisor de bateria (GPIO1 / ADC1_CH0) ===");
+    ESP_LOGI(TAG, "=== FASE 5: barrido I2C de los dos buses de encoder (AS5600, 0x36) ===");
     ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)",
              esp_get_idf_version(),
              (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100),
              (unsigned)chip.cores);
     ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s", (int)motivo, nombre_reset(motivo));
-    ESP_LOGI(TAG, "divisor: R10 = %.1f kohm, R9 = %.1f kohm (multimetro, en circuito, 03/10/2026) -> "
-                  "ratio %.4f (nominal 100k+33k = %.4f)",
-             BAT_R10_KOHM, BAT_R9_KOHM, BAT_RATIO, BAT_RATIO_NOMINAL);
-    ESP_LOGI(TAG, "ADC1_CH0, atenuacion 12 dB, %d muestras por linea; rango garantizado 0-%d mV, "
-                  "error total +/-%d mV", ADC_MUESTRAS, ADC_TECHO_MV, ADC_ERROR_MV);
-    ESP_LOGI(TAG, "TECHO de la bateria: %d mV * %.4f = %.2f V (por encima la lectura sale SATURADA); "
-                  "error del ADC en la bateria: +/-%.2f V",
-             ADC_TECHO_MV, BAT_RATIO, bat_techo_volts(), (ADC_ERROR_MV / 1000.0f) * BAT_RATIO);
-    ESP_LOGI(TAG, "limite de dano del pin: %d mV (a 12,6 V de bateria entran %.3f V)",
-             PIN_MAX_MV, 12.6f / BAT_RATIO);
-
-    if (motivo == ESP_RST_BROWNOUT) {
-        ESP_LOGW(TAG, "el ultimo reset fue BROWNOUT: el riel de 3,3 V se ha caido (carga de la "
-                      "bateria?). Se sigue midiendo, pero la medida de ese punto no vale.");
+    for (int i = 0; i < 2; i++) {
+        ESP_LOGI(TAG, "%s: %s, SDA GPIO%d, SCL GPIO%d, %d kHz",
+                 BUSES[i].nombre, BUSES[i].puerto_txt, (int)BUSES[i].sda, (int)BUSES[i].scl, I2C_HZ / 1000);
     }
+    ESP_LOGI(TAG, "resistencias de subida internas del ESP32: %s",
+             USAR_PULLUP_INTERNO ? "ACTIVADAS (como la clase AS5600)"
+                                 : "DESACTIVADAS (solo las de 4,7 kohm de la placa)");
+    ESP_LOGI(TAG, "criterio: 0x36 en cada bus; un barrido cada %d s y cada bus se crea y se BORRA en cada pasada",
+             PERIODO_MS / 1000);
 
-    if (!bat_init()) {
-        ESP_LOGE(TAG, "no se ha podido inicializar el ADC: sin ADC no hay ensayo");
+    if (xTaskCreate(barrido_task, "scan", TASK_STACK, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no se ha podido crear la tarea del barrido");
         return;
     }
-    ESP_LOGI(TAG, "calibracion de fabrica (curve fitting): %s", s_cali ? "SI" : "NO");
-
-    if (xTaskCreate(adc_task, "adc", TASK_STACK, NULL, 2, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "no se ha podido crear la tarea de lectura");
-        return;
-    }
-    ESP_LOGI(TAG, "app_main termina; una linea por segundo en la tarea 'adc'");
+    ESP_LOGI(TAG, "app_main termina; los barridos salen de la tarea 'scan'");
 }
