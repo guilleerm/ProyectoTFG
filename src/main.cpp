@@ -67,10 +67,20 @@
  *                   interrupcion del detector DE ESP-IDF (no este programa,
  *                   components/esp_hw_support/power_supply/brownout.c) en el
  *                   mismo instante en que la tension cae por debajo del umbral,
- *                   y acto seguido reinicia el chip. Coincide con que en pantalla
- *                   no aparecen mas latidos: el contador se queda ahi. El arranque
- *                   siguiente sale con motivo de reset 9 (el manejador deja
- *                   puesto el aviso antes de reiniciar).
+ *                   y acto seguido reinicia el chip.
+ *                   OJO CON ESTE AVISO: sale TAMBIEN al apagar la placa a
+ *                   proposito. La tension no cae a cero de golpe (los 2 x 10 uF
+ *                   del riel 3V3 y los condensadores del propio modulo buck la
+ *                   sostienen unos milisegundos), asi que al cortar la
+ *                   alimentacion el chip atraviesa el umbral mientras todavia
+ *                   corre e imprime el aviso. Un BOD en el instante de apagar
+ *                   NO es un fallo del riel: es el apagado.
+ *                   Para distinguirlos: el BOD que importa aparece con el ensayo
+ *                   EN MARCHA y la bateria puesta, y va seguido de un arranque
+ *                   nuevo (el bloque de arranque se repite, el latido vuelve a 1
+ *                   y el motivo del reset pasa a 9). Si el volcado se acaba ahi y
+ *                   despues no hay bloque de arranque, lo que ha pasado es que se
+ *                   ha quitado la alimentacion.
  *    9  BROWNOUT  - la alimentacion ha bajado por debajo del umbral del detector
  *                   (nivel 7 = 2,80 V +/- 0,05 V, tabla del detector en la
  *                   documentacion de ESP-IDF). Es EL fallo que busca esta fase:
