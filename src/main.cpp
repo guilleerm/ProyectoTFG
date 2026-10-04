@@ -108,8 +108,12 @@ static const char *TAG = "fase5";
 #define I2C_HZ             (400 * 1000)
 
 /* 1 = resistencias de subida internas del ESP32 activadas (como la clase AS5600);
- * 0 = solo las de 4,7 kohm de la placa (ver la cabecera). */
-#define USAR_PULLUP_INTERNO 1
+ * 0 = solo las de 4,7 kohm de la placa (ver la cabecera).
+ * 04/10/2026: puesto a 0 para la prueba de 10 minutos de la fase 5. La ejecucion
+ * que cierra la fase (commit feb9113) se hizo con 1. Cada resumen de barrido
+ * imprime el valor en uso (campo `pullup_interno`) para que el volcado lo diga
+ * aunque se pierda el bloque de arranque. */
+#define USAR_PULLUP_INTERNO 0
 
 #define PERIODO_MS         5000
 #define MAX_DISP           16           /* tamano del buffer de direcciones */
@@ -277,6 +281,8 @@ static void informar(const bus_t *b, const barrido_t *r)
  *   ENC1/ENC2  OK si ese bus contesto en 0x36 en ESTA pasada, FALLA si no.
  *   aciertos  en cuantas de las pasadas hechas contesto el 0x36 (n/total): lo
  *            que importa para decir "estable" y no "salio una vez".
+ *   pullup_interno  1 = resistencias de subida internas del ESP32 activadas, 0 = solo
+ *            las de 4,7 kohm de la placa (campo anadido el 04/10/2026).
  *   reset    motivo del ultimo reset (1 = POWERON es el arranque limpio).
  */
 static void barrido_task(void *arg)
@@ -295,9 +301,9 @@ static void barrido_task(void *arg)
             if (r[i].hay_36) aciertos[i]++;
         }
         ESP_LOGI(TAG, "barrido %" PRIu32 " | ENC1 %s | ENC2 %s | aciertos ENC1 %" PRIu32 "/%" PRIu32
-                      ", ENC2 %" PRIu32 "/%" PRIu32 " | reset %d (%s)",
+                      ", ENC2 %" PRIu32 "/%" PRIu32 " | pullup_interno %d | reset %d (%s)",
                  n, r[0].hay_36 ? "OK" : "FALLA", r[1].hay_36 ? "OK" : "FALLA",
-                 aciertos[0], n, aciertos[1], n, (int)motivo, nombre_reset(motivo));
+                 aciertos[0], n, aciertos[1], n, USAR_PULLUP_INTERNO, (int)motivo, nombre_reset(motivo));
 
         vTaskDelay(pdMS_TO_TICKS(PERIODO_MS));
     }
