@@ -116,6 +116,10 @@
  *                 numero; el alumno apunta junto a ese numero la raya leida
  *     h / ?       ayuda
  *
+ *  Las teclas de los 3 primeros segundos tras el arranque se tiran, y una
+ *  lectura de 10 ms con mas de 2 bytes tambien (es una rafaga de eco del PC,
+ *  no una persona tecleando): ver el FILTRO DE TECLAS en control_task().
+ *
  *  COMO LLEGA EL TECLADO (leido en el codigo de ESP-IDF 5.5)
  *  ---------------------------------------------------------------------------
  *  El sdkconfig tiene la UART0 como consola principal y el USB nativo
@@ -175,6 +179,8 @@ static const char *TAG = "fase8";
 #define VAIVEN_CICLOS      5
 #define VAIVEN_PAUSA_TICKS 300                      /* 3 s quieto en cada extremo (para escuchar) */
 #define TASK_STACK         6144
+#define IGNORAR_TECLAS_MS  3000                     /* lo que llegue antes se tira (eco del arranque) */
+#define MAX_TECLAS_TICK    2                        /* mas bytes en una lectura de 10 ms = rafaga, no teclas */
 
 typedef struct {
     const char     *nombre;
@@ -204,6 +210,7 @@ static int      g_sel = 0;            /* 0 = S1, 1 = S2, 2 = los dos */
 static bool     g_rapido = false;
 static uint32_t g_marcas = 0, g_teclas = 0;
 static bool     g_teclado_ok = false;
+static uint32_t g_descartados = 0;    /* bytes tirados por el filtro de teclas */
 
 /* Vaiven A <-> B */
 static bool     g_vaiven = false;
@@ -506,12 +513,16 @@ static void informar(uint32_t n, esp_reset_reason_t motivo)
                  !e->activo ? "SUELTO" : (e->actual_us == e->objetivo_us ? "QUIETO" : "MOVIENDO"),
                  ab, e->err_ledc, elegido(i) ? " | <- elegido" : "");
     }
+    /* La frecuencia del LEDC y el estado del teclado van en CADA resumen y no
+     * solo en el arranque: el bloque de arranque se pierde a menudo (fases 3-6
+     * y el intento 1 de esta). */
     ESP_LOGI(TAG, "n %" PRIu32 " | resumen | t %.1f s | elegido %s | modo %s | vaiven %s | marcas %" PRIu32
-                  " | teclas %" PRIu32 "%s | heap min %" PRIu32 " | reset %d (%s)",
+                  " | teclas %" PRIu32 " descartados %" PRIu32 " | teclado %s | f_LEDC %" PRIu32 " Hz | heap min %" PRIu32
+                  " | reset %d (%s)",
              n, esp_timer_get_time() / 1e6, nombre_sel(), g_rapido ? "RAPIDO" : "LENTO",
-             g_vaiven ? (g_vaiven_hacia_b ? "->B" : "->A") : "NO", g_marcas, g_teclas,
-             g_teclado_ok ? "" : " (SIN TECLADO)", esp_get_minimum_free_heap_size(), (int)motivo,
-             nombre_reset(motivo));
+             g_vaiven ? (g_vaiven_hacia_b ? "->B" : "->A") : "NO", g_marcas, g_teclas, g_descartados,
+             g_teclado_ok ? "OK" : "NO", ledc_get_freq(SERVO_MODO, SERVO_TIMER), esp_get_minimum_free_heap_size(),
+             (int)motivo, nombre_reset(motivo));
 }
 
 static void control_task(void *arg)
@@ -526,9 +537,28 @@ static void control_task(void *arg)
         vTaskDelayUntil(&ultimo, TICKS_CONTROL);
 
         if (g_teclado_ok) {
-            uint8_t buf[16];
+            /* FILTRO DE TECLAS (anadido tras el intento 1 del 05/10/2026, volcado
+             * device-monitor-261005-164416.log): al abrir el puerto, el PC
+             * devolvio al ESP32 un trozo de su propio texto de arranque (eco
+             * del terminal antes de que el monitor lo pusiera en modo crudo), y
+             * el programa lo tomo por 24 teclas: entre ellas una `p` que
+             * engancho los dos servos y una `f` que paso a RAPIDO. Dos defensas:
+             *  (1) lo que llegue en los primeros IGNORAR_TECLAS_MS se tira;
+             *  (2) una persona no teclea mas de MAX_TECLAS_TICK teclas en 10 ms;
+             *      un eco llega a rafagas (paquetes USB de hasta 64 bytes), asi
+             *      que una lectura con mas bytes se tira entera y se avisa. */
+            uint8_t buf[64];
             const int r = usb_serial_jtag_read_bytes(buf, sizeof(buf), 0);   /* 0 = no espera */
-            for (int j = 0; j < r; j++) tecla((char)buf[j], n);
+            if (r > 0) {
+                const bool arranque = esp_timer_get_time() < (int64_t)IGNORAR_TECLAS_MS * 1000;
+                if (arranque || r > MAX_TECLAS_TICK) {
+                    g_descartados += (uint32_t)r;
+                    ESP_LOGW(TAG, "DESCARTADOS %d bytes %s: no son teclas (eco del PC); total descartados %" PRIu32,
+                             r, arranque ? "en el arranque" : "de golpe en 10 ms", g_descartados);
+                } else {
+                    for (int j = 0; j < r; j++) tecla((char)buf[j], n);
+                }
+            }
         }
         paso_control();
 
