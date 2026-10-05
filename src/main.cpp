@@ -1,97 +1,141 @@
 /*
  * ===========================================================================
  *  TFG: robot bipedo con ruedas (ETSISI-UPM)
- *  Ensayo de la fase 6 - lectura de angulo de los dos encoders (2x AS5600)
+ *  Ensayo de la fase 8 - servos de cadera (2x DS3218MG) SIN carga mecanica
  * ===========================================================================
  *
- *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 5 (barrido I2C), que sigue
- *  recuperable con `git show feb9113:src/main.cpp` (ejecucion que cerro la
- *  fase 5) y `git show 88a1623:src/main.cpp` (prueba de 10 min sin pull-ups
- *  internos). Los de las fases anteriores: fase 4 `git show bd0dfb3:src/main.cpp`,
- *  fase 3 `git show 7e9f231:src/main.cpp`. Las cifras de esas fases las
- *  produjeron ESOS programas, no este.
+ *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 6 (lectura de los AS5600), que
+ *  sigue recuperable con `git show 2c40776:src/main.cpp`. Los de las fases
+ *  anteriores: fase 5 `git show feb9113:src/main.cpp` (y `88a1623`, prueba de
+ *  10 min), fase 4 `git show bd0dfb3:src/main.cpp`, fase 3
+ *  `git show 7e9f231:src/main.cpp`. Las cifras de esas fases las produjeron
+ *  ESOS programas, no este.
  *
  *  QUE HACE ESTE PROGRAMA (resumen para poder defenderlo)
  *  ---------------------------------------------------------------------------
- *  Lee, cada 10 ms y A LA VEZ, el angulo de los dos AS5600 con la clase
- *  `AS5600` de esp_simplefoc (la misma que usara el lazo cerrado de la fase
- *  10) y, junto a cada angulo, el registro STATUS del sensor, que dice si ve
- *  el iman. Cada segundo imprime una linea por encoder y una de resumen, todas
- *  con el mismo numero de linea `n`, para que el alumno apunte en que `n`
- *  empieza y acaba cada mitad del ensayo.
+ *  Genera la senal de los dos servos de cadera con el periferico LEDC del
+ *  ESP32-S3 (un generador de PWM por hardware: una vez configurado, el pulso
+ *  sale solo, sin que la CPU intervenga en cada periodo) y deja moverlos
+ *  DESDE EL TECLADO del monitor serie, para buscar a mano los dos puntos de la
+ *  calibracion theta -> microsegundos. Cada segundo imprime una linea por servo
+ *  y una de resumen (con el motivo del reset), todas con el mismo numero `n`.
  *
- *      Bus   SDA      SCL      Puerto      Constructor (OJO: SCL antes que SDA)
- *      ENC1  GPIO42   GPIO41   I2C_NUM_0   AS5600(I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42)
- *      ENC2  GPIO40   GPIO39   I2C_NUM_1   AS5600(I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40)
+ *      Servo  GPIO    Canal LEDC       Temporizador LEDC
+ *      S1     47      LEDC_CHANNEL_2   LEDC_TIMER_2
+ *      S2     48      LEDC_CHANNEL_3   LEDC_TIMER_2
  *
- *  TRAMPA DEL CONSTRUCTOR: la firma es AS5600(i2c_port_t, gpio_num_t scl_io,
- *  gpio_num_t sda_io) (components/esp_simplefoc/port/angle_sensor/as5600.h,
- *  linea 22). Escribirlo "natural" (SDA primero) cruza las lineas del bus: el
- *  encoder se queda mudo y la clase NO da error (su getSensorAngle() devuelve
- *  -1 y ya). Por eso el arranque imprime los dos GPIO tal como se los pasamos.
- *
- *  QUE SE COMPRUEBA (criterios del plan, §FASE 6)
+ *  QUE ES EL "MAPEO theta -> us" (lo que esta fase tiene que medir)
  *  ---------------------------------------------------------------------------
- *   1) 0-360 grados continuos al girar a mano: el programa reparte la vuelta
- *      en 36 sectores de 10 grados y cuenta cuantos ha visitado el angulo
- *      (`cob k/36`) y cuantas vueltas acumula (`vueltas`). Una vuelta completa
- *      sin huecos da `cob 36/36` y |vueltas| >= 1.
- *   2) Sin saltos ni valores congelados: `dmax` es el mayor cambio entre dos
- *      lecturas seguidas (10 ms) y `saltos` cuenta los que pasan de
- *      UMBRAL_SALTO_DEG; `rep_max` es el rato mas largo que el angulo ha
- *      repetido exactamente el mismo valor (si se esta girando y sale grande,
- *      el valor esta congelado).
- *   3) MD = 1, ML = 0, MH = 0 en STATUS: impreso en cada linea.
- *   4) Iman centrado y a 0,5-3 mm (datasheet del AS5600, "Magnetic
- *      Requirements"): la distancia la mide el alumno; el programa da la
- *      senal electrica que la acompana, el AGC (0-128 a 3,3 V; datasheet: en
- *      el centro del rango es lo mas robusto) y la MAGNITUDE del CORDIC.
- *      AGC al tope (128) o ML = 1 -> demasiado lejos o debil; MH = 1 ->
- *      demasiado cerca.
+ *  Un servo de modelismo no recibe un angulo: recibe un pulso cada periodo, y
+ *  la ANCHURA del pulso (en microsegundos) le dice a que posicion ir. Para que
+ *  el firmware pueda pedir "pon la cadera a 10 grados" hace falta la recta que
+ *  convierte grados en microsegundos. El datasheet del DS3218MG da esa recta
+ *  para la variante de 180 grados (500-2500 us = 180 grados, su apartado 4-4);
+ *  el servo montado es la variante de 270 grados, asi que la recta se MIDE:
+ *  se lleva el brazo del servo a dos rayas conocidas de un transportador y se
+ *  apunta el pulso que hace falta para cada una. Dos puntos -> una recta.
+ *  Este programa NO calcula la recta: la calcula quien analiza el volcado, con
+ *  las marcas (`MARCA k`) que deja el alumno y la raya que lee en cada una.
  *
- *  "TRAMO VALIDO": racha de lecturas seguidas, todas leidas sin error y con
- *  MD = 1, ML = 0, MH = 0. Los criterios 1 y 2 se cuentan DENTRO del tramo
- *  (cobertura, vueltas, saltos) y empiezan de cero cada vez que empieza un
- *  tramo nuevo; asi, cuando el iman pasa de ENC1 a ENC2, la cuenta de ENC2
- *  arranca limpia. Al cerrarse un tramo se imprime su resumen con los `n`
- *  de inicio y fin.
- *
- *  POR QUE SE LEEN LOS DOS A LA VEZ (el control de la prueba)
+ *  POR QUE 300 Hz (y no 333)
  *  ---------------------------------------------------------------------------
- *  Solo hay un iman. Primera mitad: iman en ENC1 (ENC1 MD = 1; ENC2 sin iman,
- *  MD = 0, ML = 1). Segunda mitad: el mismo iman en ENC2 (ENC2 MD = 1; ENC1
- *  pasa a MD = 0, ML = 1). Mismo codigo, mismo sensor, y el bit cambia segun
- *  donde este el iman: eso demuestra que el bit MD lo pone el iman y no un
- *  fallo de lectura, en los dos sentidos.
+ *  Datasheet DS3218MG (Datasheets/DS3218MG_Servo_20KG_Datasheet.pdf.pdf,
+ *  leido con `pdftotext -layout`), apartado 4-6: frecuencia de trabajo
+ *  50-330 Hz. 333 Hz queda FUERA de ese rango; 300 Hz deja margen. El periodo
+ *  es 1/300 s = 3333,3 us, y el pulso mas ancho del datasheet (2500 us,
+ *  apartado 4-2) cabe dentro con 833 us de sobra.
  *
- *  COMO SE LEE STATUS SI LA CLASE NO LO EXPONE
+ *  POR QUE 14 BITS
  *  ---------------------------------------------------------------------------
- *  La clase solo lee RAW ANGLE (0x0C-0x0D) y guarda su bus y su dispositivo
- *  como miembros privados (as5600.h, lineas 50-51). Para leer STATUS (0x0B),
- *  AGC (0x1A) y MAGNITUDE (0x1B-0x1C) el programa abre, DESPUES de
- *  `init()`, un dispositivo propio en 0x36 sobre el MISMO puerto con el API
- *  de `i2c_bus`. Leido en managed_components/espressif__i2c_bus/i2c_bus_v2.c
- *  (lineas 104-113): si el puerto ya esta abierto, `i2c_bus_create()`
- *  devuelve el MISMO bus que creo la clase e imprime "I2C Bus V2 uses the
- *  externally initialized bus handle". Esa linea en el arranque es, de paso,
- *  la prueba de que la clase tomo el bus (limite 4 de la fase 5).
- *  Efectos secundarios de esa rama (leidos en el mismo codigo, no afectan al
- *  ensayo): crea un mutex nuevo para el bus y pone su cuenta de dispositivos a
- *  0. Como este programa NUNCA llama a `deinit()` ni a `i2c_bus_delete()`, la
- *  cuenta no se usa. Todas las lecturas salen de una sola tarea, una detras de
- *  otra, asi que no hay dos transacciones a la vez en el mismo bus.
+ *  El LEDC reparte cada periodo en 2^14 = 16384 cuentas: 3333,3 us / 16384 =
+ *  0,20 us por cuenta. La banda muerta del servo es 3 us (apartado 4-5): el
+ *  servo no distingue cambios menores que eso, asi que 0,2 us de paso sobra
+ *  (unas 15 cuentas por banda muerta). Con 80 MHz de APB el divisor del
+ *  temporizador sale 80e6 / (300 * 16384) = 16,3, que el LEDC admite; si no
+ *  cupiera, ledc_timer_config() devolveria error y el arranque lo diria.
+ *  El pulso se convierte a cuentas con 2^14 (no 2^14 - 1): una cuenta mas o
+ *  menos son 0,2 us, pero 2^14 cuentas son exactamente un periodo.
  *
- *  POR QUE CADA 10 ms Y NO MAS RAPIDO
+ *  POR QUE LEDC_TIMER_2 (y por que el motor no lo pisa)
  *  ---------------------------------------------------------------------------
- *  El sdkconfig del proyecto tiene CONFIG_FREERTOS_HZ=100 (1 tick = 10 ms) y
- *  NO se cambia aqui: las medidas de la fase 7 (IMU) se hicieron con ese
- *  valor. El plan lo exige a 1000 para el motor (fase 9); se cambiara alli.
- *  Para un giro a mano sobra: una vuelta por segundo son 3,6 grados por
- *  lectura, y el umbral de salto (60 grados en 10 ms = 6000 grados/s, unas
- *  16,7 vueltas/s) queda muy por encima de cualquier giro a mano.
+ *  Leido en el codigo del componente, no en su documentacion
+ *  (components/esp_simplefoc/port/esp/esp_hal_bldc_3pwm.cpp):
+ *   - lineas 14-26: tabla de recursos con DOS grupos MCPWM (0 y 1) y canales
+ *     LEDC 0..8;
+ *   - lineas 153-169 (checkAvailableDriver): busca PRIMERO un grupo MCPWM
+ *     libre y solo si no queda ninguno pasa a LEDC (lineas 173-187);
+ *   - lineas 346-371: la ruta LEDC usa SIEMPRE `LEDC_TIMER_0`.
+ *  El ESP32-S3 tiene 2 grupos MCPWM (sdkconfig: CONFIG_SOC_MCPWM_GROUPS=2),
+ *  asi que los dos motores (dos BLDCDriver3PWM) se quedan uno con cada grupo
+ *  MCPWM y la ruta LEDC no se usa. Y el `arduino-foc` gestionado no compila
+ *  su fichero de LEDC (esp32_ledc_mcu.cpp no esta en su CMakeLists.txt).
+ *  Aun asi los servos van al temporizador 2 y a los canales 2 y 3: si algun
+ *  dia un tercer driver cayera en la ruta LEDC, usaria el temporizador 0 (no
+ *  el nuestro), aunque sus canales automaticos serian el 0, 1 y 2 y el 2
+ *  CHOCARIA con S1: no se puede crear un tercer driver sin cambiar esto.
+ *  Reloj: en el S3 todos los temporizadores LEDC comparten fuente de reloj
+ *  (comentario de `clk_cfg` en driver/ledc.h); se usa APB, la misma que usa
+ *  la ruta LEDC del componente, para que nunca choquen.
  *
- *  El programa solo lee: no escribe en ningun registro del AS5600, no alimenta
- *  ningun driver y no mueve ningun motor.
+ *  SEGURIDAD (lo que hace el programa para no enclavar un servo)
+ *  ---------------------------------------------------------------------------
+ *   - Arranca SIN PULSOS: la salida LEDC se queda a 0 y los servos no reciben
+ *     ninguna orden hasta que el alumno pulsa `p`. Asi el monitor recoge el
+ *     bloque de arranque antes de que se mueva nada.
+ *   - Al enganchar (`p`) va al neutro, 1500 us (apartado 4-3 del datasheet).
+ *     Desde donde este el brazo hasta el neutro va a la velocidad del propio
+ *     servo, porque el programa no sabe donde estaba: por eso SIN carga.
+ *   - VENTANA DE SOFTWARE 1000-2000 us: ninguna tecla lleva el pulso fuera de
+ *     ella. Es un parametro de este programa (no una medida) y esta muy dentro
+ *     de los 500-2500 us del datasheet: no hace falta llegar a los topes
+ *     electricos para calibrar, y lejos de ellos no hay riesgo de que el
+ *     servo se quede empujando contra su tope interno (bloqueo = 1,5 A a 5 V
+ *     y 1,8 A a 6,8 V, apartado 3-4 del datasheet).
+ *   - RAMPA: en modo LENTO (el de arranque) el pulso cambia como mucho 5 us
+ *     cada 10 ms (500 us/s), mas despacio de lo que el servo puede seguir, asi
+ *     que el movimiento es suave y la corriente no pega tirones. El modo
+ *     RAPIDO (`f`) quita la rampa: el servo va a su maxima velocidad. Sirve
+ *     para ver el peor caso de la tension del buck, no para trabajar.
+ *   - `espacio` suelta los dos servos (pulso a 0). OJO: quitar el pulso NO
+ *     quita la alimentacion del servo. Si algo zumba o se calienta, lo que
+ *     manda es QUITAR LA BATERIA.
+ *
+ *  TECLADO (en `pio device monitor`, cada tecla se envia al pulsarla)
+ *  ---------------------------------------------------------------------------
+ *     1 / 2 / 3   elegir servo: S1 / S2 / los dos
+ *     p           enganchar el elegido al neutro (1500 us)
+ *     s           soltar el elegido (sin pulsos)       espacio: soltar los dos
+ *     + / -       +10 / -10 us     . / ,  +1 / -1 us     > / <  +100 / -100 us
+ *     n           ir al neutro (1500 us)
+ *     a / b       guardar la posicion actual como punto A / punto B
+ *     A / B       ir al punto A / al punto B (mayusculas)
+ *     v           vaiven A <-> B, 5 ciclos con 3 s de pausa en cada extremo
+ *                 (cualquier tecla lo para)
+ *     f           cambiar modo LENTO (rampa) / RAPIDO (sin rampa)
+ *     m           MARCA: imprime el pulso exacto de los dos servos con un
+ *                 numero; el alumno apunta junto a ese numero la raya leida
+ *     h / ?       ayuda
+ *
+ *  COMO LLEGA EL TECLADO (leido en el codigo de ESP-IDF 5.5)
+ *  ---------------------------------------------------------------------------
+ *  El sdkconfig tiene la UART0 como consola principal y el USB nativo
+ *  (USB-Serial-JTAG) como SECUNDARIA, y la secundaria solo sirve para SALIDA
+ *  (components/esp_vfs_console/vfs_console.c, lineas 28-29). Para leer
+ *  teclas por el USB nativo el programa instala el driver del USB-Serial-JTAG
+ *  y le dice a su VFS que escriba tambien a traves del driver
+ *  (usb_serial_jtag_vfs_use_driver(), usb_serial_jtag_vfs.c lineas 727-736):
+ *  asi la salida de los logs y la entrada de teclas pasan por el mismo driver
+ *  y no se pisan. Si no hay nadie escuchando, la escritura descarta texto tras
+ *  50 ms en vez de bloquear (lineas 691-707): el programa no se cuelga con el
+ *  monitor cerrado. No se cambia el sdkconfig.
+ *
+ *  POR QUE CADA 10 ms
+ *  ---------------------------------------------------------------------------
+ *  CONFIG_FREERTOS_HZ=100 (1 tick = 10 ms) y NO se cambia aqui (la fase 7 se
+ *  midio con ese valor; el cambio a 1000 es de la fase 9). La rampa se
+ *  actualiza cada tick; el LEDC sigue emitiendo a 300 Hz por su cuenta.
+ *
+ *  El programa no toca los drivers de motor, ni los encoders, ni la IMU.
  */
 
 #include <inttypes.h>
@@ -100,9 +144,9 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "as5600.h"                 /* clase AS5600 de esp_simplefoc */
-#include "driver/gpio.h"
-#include "driver/i2c_master.h"      /* solo para i2c_master_get_bus_handle(): consulta, no abre nada */
+#include "driver/ledc.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_chip_info.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -110,96 +154,62 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "i2c_bus.h"
 
-static const char *TAG = "fase6";
+static const char *TAG = "fase8";
 
-/* ---- Registros del AS5600 (datasheet, mapa de registros) ---- */
-#define AS5600_ADDR        0x36
-#define AS5600_REG_STATUS  0x0B
-#define AS5600_REG_AGC     0x1A
-#define AS5600_REG_MAG_H   0x1B         /* MAGNITUDE(11:8) en 0x1B, (7:0) en 0x1C */
-#define AS5600_MD          (1u << 5)    /* iman detectado */
-#define AS5600_ML          (1u << 4)    /* ganancia al maximo: iman demasiado debil */
-#define AS5600_MH          (1u << 3)    /* ganancia al minimo: iman demasiado fuerte */
-#define AGC_TOPE_3V3       128          /* tope del AGC en modo 3,3 V (datasheet, "AGC Register") */
-
-/* Mismo PI que usa la clase (as5600.cpp, linea 10), para deshacer su conversion
- * a radianes y recuperar la cuenta de 12 bits exacta. */
-#define PI_CLASE           3.14159265358979f
+/* ---- Senal del servo (datasheet DS3218MG, apartado 4, y plan §FASE 8) ---- */
+#define SERVO_FREQ_HZ      300                      /* 4-6: 50-330 Hz -> 300 */
+#define SERVO_RES          LEDC_TIMER_14_BIT
+#define SERVO_CUENTAS      16384.0f                 /* 2^14 cuentas = un periodo */
+#define SERVO_TIMER        LEDC_TIMER_2             /* NO el 0: es el de la ruta LEDC de esp_simplefoc */
+#define SERVO_MODO         LEDC_LOW_SPEED_MODE      /* el S3 solo tiene modo de baja velocidad */
+#define PERIODO_US         (1000000.0f / SERVO_FREQ_HZ)
+#define NEUTRO_US          1500                     /* 4-3: neutro 1500 us */
 
 /* ---- Parametros del ensayo (definidos por este programa, no son medidas) ---- */
-#define MUESTREO_TICKS     1            /* 1 tick = 10 ms con CONFIG_FREERTOS_HZ=100 */
-#define MUESTRAS_POR_LINEA 100          /* una linea por encoder cada 100 lecturas = 1 s */
-#define AGC_CADA           10           /* AGC y MAGNITUDE cada 10 lecturas (100 ms) */
-#define UMBRAL_SALTO_DEG   60.0f        /* cambio entre dos lecturas seguidas que se cuenta como salto */
-#define N_SECTORES         36           /* sectores de 10 grados para la cobertura de la vuelta */
-#define MAX_AVISOS_SALTO   5            /* avisos de salto impresos por encoder y linea (el resto solo se cuenta) */
+#define LIM_MIN_US         1000                     /* ventana de software: ninguna tecla sale de aqui */
+#define LIM_MAX_US         2000
+#define RAMPA_US_TICK      5                        /* modo LENTO: 5 us cada 10 ms = 500 us/s */
+#define TICKS_CONTROL      1                        /* 1 tick = 10 ms con CONFIG_FREERTOS_HZ=100 */
+#define TICKS_POR_LINEA    100                      /* una linea por servo cada segundo */
+#define VAIVEN_CICLOS      5
+#define VAIVEN_PAUSA_TICKS 300                      /* 3 s quieto en cada extremo (para escuchar) */
 #define TASK_STACK         6144
 
-/* Descripcion fija de cada encoder. El constructor recibe (puerto, SCL, SDA). */
-static AS5600 enc1(I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42);   /* ENC1: SCL 41, SDA 42 */
-static AS5600 enc2(I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40);   /* ENC2: SCL 39, SDA 40 */
-/* Nota: son objetos globales, asi que sus miembros empiezan a cero antes de que
- * corra el constructor (inicializacion estatica de C++). Si `init()` fallara
- * antes de crear su dispositivo, este quedaria a NULL y getSensorAngle()
- * devolveria -1 (i2c_bus_read_bytes rechaza un dispositivo NULL) en vez de
- * colgarse. El programa cuenta ese -1 como error. */
-
 typedef struct {
-    const char  *nombre;
-    AS5600      *sensor;
-    i2c_port_t   puerto;
-    const char  *puerto_txt;
-    gpio_num_t   scl;
-    gpio_num_t   sda;
-} enc_def_t;
+    const char     *nombre;
+    int             gpio;
+    ledc_channel_t  canal;
+} servo_def_t;
 
-static const enc_def_t ENC[2] = {
-    { "ENC1", &enc1, I2C_NUM_0, "I2C_NUM_0", GPIO_NUM_41, GPIO_NUM_42 },
-    { "ENC2", &enc2, I2C_NUM_1, "I2C_NUM_1", GPIO_NUM_39, GPIO_NUM_40 },
+static const servo_def_t SERVO[2] = {
+    { "S1", 47, LEDC_CHANNEL_2 },
+    { "S2", 48, LEDC_CHANNEL_3 },
 };
 
-/* Estado de cada encoder a lo largo del ensayo. */
 typedef struct {
-    i2c_bus_device_handle_t dev;     /* dispositivo propio para STATUS/AGC/MAGNITUDE */
-    bool     clase_tiene_bus;        /* el puerto quedo abierto tras init() de la clase */
+    bool     activo;          /* recibe pulsos */
+    int      objetivo_us;     /* a donde se le ha mandado ir */
+    int      actual_us;       /* lo que esta saliendo ahora (avanza con la rampa) */
+    uint32_t duty;            /* cuentas LEDC que estan saliendo (0 = sin pulso) */
+    int      punto_a, punto_b;/* puntos guardados, 0 = sin guardar */
+    uint32_t ticks_mov;       /* ticks que lleva moviendose el movimiento en curso */
+    /* acumulados de la linea en curso */
+    int      l_min_us, l_max_us;
+    uint32_t err_ledc;        /* llamadas al LEDC que han devuelto error (desde el arranque) */
+} servo_est_t;
 
-    /* lectura anterior (para el cambio entre lecturas seguidas) */
-    bool     ant_leida;              /* angulo y STATUS leidos sin error */
-    bool     ant_valida;             /* leida y con MD=1 ML=0 MH=0 */
-    float    ant_deg;
-    uint32_t rep_ms;                 /* cuanto lleva el angulo repitiendo el mismo valor */
+static servo_est_t EST[2];
+static int      g_sel = 0;            /* 0 = S1, 1 = S2, 2 = los dos */
+static bool     g_rapido = false;
+static uint32_t g_marcas = 0, g_teclas = 0;
+static bool     g_teclado_ok = false;
 
-    /* acumulados de la linea en curso (se ponen a cero cada segundo) */
-    uint32_t l_muestras, l_md, l_err;
-    float    l_dmax, l_barrido;
-    uint32_t l_rep_max_ms;
-    uint8_t  l_st_primero, l_st_ultimo, l_st_cambia;
-    bool     l_st_hay;
-    int      l_agc_min, l_agc_max, l_mag_min, l_mag_max;
-    float    l_deg_ultimo;
-    bool     l_deg_hay;
-    uint32_t l_avisos;
+/* Vaiven A <-> B */
+static bool     g_vaiven = false;
+static bool     g_vaiven_hacia_b = false;
+static uint32_t g_vaiven_ciclo = 0, g_vaiven_pausa = 0;
 
-    /* tramo valido en curso */
-    bool     t_activo;
-    uint32_t t_n_inicio;
-    uint64_t t_sectores;             /* bit k = sector k visitado (k = 0..35) */
-    float    t_giro_deg;             /* giro acumulado con signo */
-    uint32_t t_saltos;
-    uint32_t t_muestras;
-
-    /* acumulados desde el arranque */
-    uint32_t err_ang, err_st;        /* lecturas fallidas: angulo (-1 de la clase) y STATUS */
-    uint32_t saltos_tramo_total;     /* saltos dentro de tramos validos (los que cuentan) */
-    uint32_t saltos_fuera;           /* cambios grandes sin iman valido (ruido esperado, informativo) */
-    uint32_t tramos;                 /* tramos validos empezados */
-} enc_est_t;
-
-static enc_est_t EST[2];
-
-/* Nombre del motivo del ultimo reset (enumerado esp_reset_reason_t de ESP-IDF). */
 static const char *nombre_reset(esp_reset_reason_t r)
 {
     switch (r) {
@@ -223,241 +233,363 @@ static const char *nombre_reset(esp_reset_reason_t r)
     }
 }
 
-/* Lleva una diferencia de angulos a (-180, 180]: asi el paso 359,9 -> 0,1
- * cuenta como +0,2 grados (la vuelta es continua) y no como -359,8. */
-static float envolver(float d)
+static const char *nombre_sel(void)
 {
-    while (d > 180.0f)   d -= 360.0f;
-    while (d <= -180.0f) d += 360.0f;
-    return d;
+    return g_sel == 0 ? "S1" : (g_sel == 1 ? "S2" : "S1+S2");
 }
 
-static int sectores_visitados(uint64_t m)
+static bool elegido(int i)
 {
-    int k = 0;
-    for (int i = 0; i < N_SECTORES; i++) if (m & (1ULL << i)) k++;
-    return k;
+    return g_sel == 2 || g_sel == i;
 }
 
-/* Resultado de un tramo: vuelta completa = 36/36 sectores, al menos una
- * vuelta acumulada y ningun salto dentro del tramo. */
-static bool giro_completo(const enc_est_t *e)
+/* Microsegundos -> cuentas LEDC. 2^14 cuentas son un periodo de 3333,3 us. */
+static uint32_t us_a_duty(int us)
 {
-    return sectores_visitados(e->t_sectores) == N_SECTORES &&
-           fabsf(e->t_giro_deg) >= 360.0f && e->t_saltos == 0;
+    return (uint32_t)lroundf((float)us * SERVO_CUENTAS / PERIODO_US);
 }
 
-static void reset_linea(enc_est_t *e)
+/* Cuentas LEDC -> microsegundos que salen de verdad (lo que se cita). */
+static float duty_a_us(uint32_t duty)
 {
-    e->l_muestras = e->l_md = e->l_err = 0;
-    e->l_dmax = e->l_barrido = 0.0f;
-    e->l_rep_max_ms = 0;
-    e->l_st_hay = false;
-    e->l_st_cambia = 0;
-    e->l_agc_min = e->l_mag_min = 100000;
-    e->l_agc_max = e->l_mag_max = -1;
-    e->l_deg_hay = false;
-    e->l_avisos = 0;
+    return (float)duty * PERIODO_US / SERVO_CUENTAS;
 }
 
-static void cerrar_tramo(int i, uint32_t n)
+/* Escribe en el LEDC lo que toca: el pulso actual si esta activo, 0 si no. */
+static void aplicar(int i)
 {
-    enc_est_t *e = &EST[i];
-    if (!e->t_activo) return;
-    e->t_activo = false;
-    ESP_LOGI(TAG, "%s | FIN DE TRAMO VALIDO (n %" PRIu32 " a %" PRIu32 ", %" PRIu32 " lecturas) | cob %d/%d | "
-                  "vueltas %+.2f | saltos %" PRIu32 " | giro completo %s",
-             ENC[i].nombre, e->t_n_inicio, n, e->t_muestras, sectores_visitados(e->t_sectores), N_SECTORES,
-             e->t_giro_deg / 360.0f, e->t_saltos, giro_completo(e) ? "SI" : "NO");
-}
-
-/* Una lectura de un encoder: angulo por la clase, STATUS por el dispositivo
- * propio y, cada AGC_CADA lecturas, AGC y MAGNITUDE. */
-static void leer(int i, uint32_t k, uint32_t n)
-{
-    enc_est_t *e = &EST[i];
-    const float periodo_ms = (float)(MUESTREO_TICKS * portTICK_PERIOD_MS);
-
-    const float rad = ENC[i].sensor->getSensorAngle();   /* la clase lee RAW ANGLE 0x0C-0x0D */
-    const bool ang_ok = (rad >= 0.0f);                    /* la clase devuelve -1 si falla el I2C */
-    uint8_t st = 0;
-    const bool st_ok = (e->dev != NULL) && (i2c_bus_read_byte(e->dev, AS5600_REG_STATUS, &st) == ESP_OK);
-
-    if (!ang_ok) e->err_ang++;
-    if (!st_ok)  e->err_st++;
-
-    if ((k % AGC_CADA) == 0 && e->dev != NULL) {
-        uint8_t agc = 0, mag[2] = {0, 0};
-        if (i2c_bus_read_byte(e->dev, AS5600_REG_AGC, &agc) == ESP_OK &&
-            i2c_bus_read_bytes(e->dev, AS5600_REG_MAG_H, 2, mag) == ESP_OK) {
-            const int m = ((mag[0] & 0x0F) << 8) | mag[1];
-            if (agc < e->l_agc_min) e->l_agc_min = agc;
-            if (agc > e->l_agc_max) e->l_agc_max = agc;
-            if (m < e->l_mag_min) e->l_mag_min = m;
-            if (m > e->l_mag_max) e->l_mag_max = m;
-        }
-    }
-
-    e->l_muestras++;
-    const bool leida = ang_ok && st_ok;
-    if (!leida) {
-        e->l_err++;
-        e->ant_leida = false;
-        e->ant_valida = false;
-        e->rep_ms = 0;
-        cerrar_tramo(i, n);
+    servo_est_t *e = &EST[i];
+    const uint32_t d = e->activo ? us_a_duty(e->actual_us) : 0;
+    if (ledc_set_duty(SERVO_MODO, SERVO[i].canal, d) != ESP_OK ||
+        ledc_update_duty(SERVO_MODO, SERVO[i].canal) != ESP_OK) {
+        e->err_ledc++;
+        ESP_LOGE(TAG, "%s: el LEDC ha devuelto error al cambiar el pulso (errores %" PRIu32 ")",
+                 SERVO[i].nombre, e->err_ledc);
         return;
     }
+    e->duty = d;
+}
 
-    /* STATUS de esta linea: primero, ultimo y bits que han cambiado */
-    if (!e->l_st_hay) { e->l_st_primero = st; e->l_st_hay = true; }
-    e->l_st_cambia |= (uint8_t)(st ^ e->l_st_primero);
-    e->l_st_ultimo = st;
-    const bool md = st & AS5600_MD, ml = st & AS5600_ML, mh = st & AS5600_MH;
-    if (md) e->l_md++;
-    const bool valida = md && !ml && !mh;
+/* Fija un objetivo nuevo dentro de la ventana de software. */
+static void ir_a(int i, int us, const char *motivo)
+{
+    servo_est_t *e = &EST[i];
+    if (!e->activo) {
+        ESP_LOGW(TAG, "%s esta SUELTO (sin pulsos): pulsa p para engancharlo primero", SERVO[i].nombre);
+        return;
+    }
+    int r = us;
+    if (r < LIM_MIN_US) r = LIM_MIN_US;
+    if (r > LIM_MAX_US) r = LIM_MAX_US;
+    e->objetivo_us = r;
+    if (r != us) {
+        ESP_LOGW(TAG, "%s: LIMITE DE SOFTWARE, se queda en %d us (ventana %d-%d us, parametro del programa)",
+                 SERVO[i].nombre, r, LIM_MIN_US, LIM_MAX_US);
+    }
+    ESP_LOGI(TAG, "%s: objetivo %d us (%s)%s", SERVO[i].nombre, r, motivo,
+             g_rapido ? " | RAPIDO, sin rampa" : "");
+}
 
-    const float deg = rad * 180.0f / PI_CLASE;
-    e->l_deg_ultimo = deg;
-    e->l_deg_hay = true;
+static void mover_elegidos(int delta)
+{
+    char m[16];
+    snprintf(m, sizeof(m), "%+d us", delta);
+    for (int i = 0; i < 2; i++) if (elegido(i)) ir_a(i, EST[i].objetivo_us + delta, m);
+}
 
-    /* Cambio respecto a la lectura anterior */
-    if (e->ant_leida) {
-        const float d = envolver(deg - e->ant_deg);
-        const float ad = fabsf(d);
-        /* Valor repetido EXACTAMENTE: misma cuenta de 12 bits -> mismo float */
-        if (deg == e->ant_deg) e->rep_ms += (uint32_t)periodo_ms;
-        else                   e->rep_ms = 0;
-        if (e->rep_ms > e->l_rep_max_ms) e->l_rep_max_ms = e->rep_ms;
+static void enganchar(int i)
+{
+    servo_est_t *e = &EST[i];
+    if (e->activo) {
+        ESP_LOGI(TAG, "%s ya estaba enganchado (%d us)", SERVO[i].nombre, e->actual_us);
+        return;
+    }
+    e->activo = true;
+    e->objetivo_us = e->actual_us = NEUTRO_US;   /* sin rampa: no se sabe donde estaba el brazo */
+    e->ticks_mov = 0;
+    aplicar(i);
+    ESP_LOGW(TAG, "%s ENGANCHADO al neutro %d us (pulso %.1f us, duty %" PRIu32 "): va a su velocidad "
+                  "desde donde estuviera", SERVO[i].nombre, NEUTRO_US, duty_a_us(e->duty), e->duty);
+}
 
-        if (valida && e->ant_valida) {
-            if (ad > e->l_dmax) e->l_dmax = ad;
-            e->l_barrido += ad;
-            e->t_giro_deg += d;
-            if (ad > UMBRAL_SALTO_DEG) {
-                e->t_saltos++;
-                e->saltos_tramo_total++;
-                if (e->l_avisos++ < MAX_AVISOS_SALTO) {
-                    ESP_LOGW(TAG, "%s | SALTO con iman valido: %.1f -> %.1f grados (%+.1f en %.0f ms, umbral %.0f)",
-                             ENC[i].nombre, e->ant_deg, deg, d, periodo_ms, UMBRAL_SALTO_DEG);
-                }
+static void soltar(int i)
+{
+    servo_est_t *e = &EST[i];
+    e->activo = false;
+    aplicar(i);
+    ESP_LOGW(TAG, "%s SUELTO: sin pulsos (la alimentacion del servo sigue puesta)", SERVO[i].nombre);
+}
+
+static void parar_vaiven(const char *por)
+{
+    if (!g_vaiven) return;
+    g_vaiven = false;
+    ESP_LOGW(TAG, "VAIVEN PARADO (%s) en el ciclo %" PRIu32 " de %d", por, g_vaiven_ciclo, VAIVEN_CICLOS);
+    /* Cada servo se queda donde le pille la rampa: se fija el objetivo ahi. */
+    for (int i = 0; i < 2; i++) EST[i].objetivo_us = EST[i].actual_us;
+}
+
+static void marca(uint32_t n)
+{
+    g_marcas++;
+    char t[2][96];
+    for (int i = 0; i < 2; i++) {
+        const servo_est_t *e = &EST[i];
+        if (!e->activo) {
+            snprintf(t[i], sizeof(t[i]), "%s SUELTO", SERVO[i].nombre);
+        } else {
+            snprintf(t[i], sizeof(t[i]), "%s %d us (pulso %.1f us, duty %" PRIu32 ") %s", SERVO[i].nombre,
+                     e->actual_us, duty_a_us(e->duty), e->duty,
+                     e->actual_us == e->objetivo_us ? "QUIETO" : "SE ESTA MOVIENDO: esta marca no vale");
+        }
+    }
+    ESP_LOGI(TAG, "MARCA %" PRIu32 " | n %" PRIu32 " | %s | %s | elegido %s | -> apunta la raya del "
+                  "transportador junto a MARCA %" PRIu32, g_marcas, n, t[0], t[1], nombre_sel(), g_marcas);
+}
+
+static void ayuda(void)
+{
+    ESP_LOGI(TAG, "TECLAS: 1/2/3 elegir S1/S2/los dos | p enganchar al neutro (%d us) | s soltar el elegido | "
+                  "ESPACIO soltar los dos", NEUTRO_US);
+    ESP_LOGI(TAG, "TECLAS: +/- 10 us | ./, 1 us | >/< 100 us | n neutro | a/b guardar punto A/B | "
+                  "A/B ir al punto | v vaiven A<->B | f lento/rapido | m MARCA | h ayuda");
+}
+
+static void empezar_vaiven(void)
+{
+    for (int i = 0; i < 2; i++) {
+        if (!elegido(i)) continue;
+        const servo_est_t *e = &EST[i];
+        if (!e->activo || e->punto_a == 0 || e->punto_b == 0 || e->punto_a == e->punto_b) {
+            ESP_LOGW(TAG, "VAIVEN no empieza: %s tiene que estar enganchado y con A y B guardados y distintos "
+                          "(A %d, B %d)", SERVO[i].nombre, e->punto_a, e->punto_b);
+            return;
+        }
+    }
+    g_vaiven = true;
+    g_vaiven_hacia_b = false;
+    g_vaiven_ciclo = 0;
+    g_vaiven_pausa = 0;
+    for (int i = 0; i < 2; i++) if (elegido(i)) EST[i].objetivo_us = EST[i].punto_a;
+    ESP_LOGW(TAG, "VAIVEN EMPIEZA: %s, %d ciclos A->B->A, %d s de pausa en cada extremo, modo %s",
+             nombre_sel(), VAIVEN_CICLOS, VAIVEN_PAUSA_TICKS / 100, g_rapido ? "RAPIDO" : "LENTO");
+}
+
+static void tecla(char c, uint32_t n)
+{
+    g_teclas++;
+    /* Durante el vaiven, cualquier tecla lo para (salvo la marca y la ayuda);
+     * el espacio y la s ademas sueltan. */
+    if (g_vaiven && c != 'm' && c != 'h' && c != '?') {
+        parar_vaiven("tecla");
+        if (c != ' ' && c != 's') return;
+    }
+    switch (c) {
+    case '1': g_sel = 0; ESP_LOGI(TAG, "elegido S1 (GPIO%d)", SERVO[0].gpio); break;
+    case '2': g_sel = 1; ESP_LOGI(TAG, "elegido S2 (GPIO%d)", SERVO[1].gpio); break;
+    case '3': g_sel = 2; ESP_LOGI(TAG, "elegidos los dos"); break;
+    case 'p': for (int i = 0; i < 2; i++) if (elegido(i)) enganchar(i); break;
+    case 's': for (int i = 0; i < 2; i++) if (elegido(i)) soltar(i); break;
+    case ' ': for (int i = 0; i < 2; i++) soltar(i); break;
+    case '+': mover_elegidos(+10); break;
+    case '-': mover_elegidos(-10); break;
+    case '.': mover_elegidos(+1); break;
+    case ',': mover_elegidos(-1); break;
+    case '>': mover_elegidos(+100); break;
+    case '<': mover_elegidos(-100); break;
+    case 'n': for (int i = 0; i < 2; i++) if (elegido(i)) ir_a(i, NEUTRO_US, "neutro"); break;
+    case 'a':
+    case 'b':
+        for (int i = 0; i < 2; i++) {
+            if (!elegido(i)) continue;
+            servo_est_t *e = &EST[i];
+            if (!e->activo || e->actual_us != e->objetivo_us) {
+                ESP_LOGW(TAG, "%s: no se guarda el punto %c (suelto o moviendose)", SERVO[i].nombre, c - 32);
+                continue;
             }
-        } else if (ad > UMBRAL_SALTO_DEG) {
-            e->saltos_fuera++;          /* sin iman el angulo es ruido: se cuenta, no es criterio */
+            if (c == 'a') e->punto_a = e->actual_us; else e->punto_b = e->actual_us;
+            ESP_LOGI(TAG, "%s: punto %c = %d us guardado", SERVO[i].nombre, c - 32, e->actual_us);
+        }
+        break;
+    case 'A':
+    case 'B':
+        for (int i = 0; i < 2; i++) {
+            if (!elegido(i)) continue;
+            const int p = (c == 'A') ? EST[i].punto_a : EST[i].punto_b;
+            if (p == 0) ESP_LOGW(TAG, "%s: el punto %c no esta guardado", SERVO[i].nombre, c);
+            else        ir_a(i, p, c == 'A' ? "punto A" : "punto B");
+        }
+        break;
+    case 'v': empezar_vaiven(); break;
+    case 'f':
+        g_rapido = !g_rapido;
+        ESP_LOGW(TAG, "modo %s", g_rapido ? "RAPIDO: sin rampa, el servo va a su maxima velocidad"
+                                          : "LENTO: rampa de 5 us cada 10 ms");
+        break;
+    case 'm': marca(n); break;
+    case 'h':
+    case '?': ayuda(); break;
+    case '\r':
+    case '\n': g_teclas--; break;           /* el Intro no cuenta */
+    default:
+        ESP_LOGI(TAG, "tecla '%c' (0x%02X) sin uso; h = ayuda", (c >= 32 && c < 127) ? c : '?', (unsigned)(uint8_t)c);
+        break;
+    }
+}
+
+/* Un paso de control (cada 10 ms): rampa de cada servo y vaiven. */
+static void paso_control(void)
+{
+    bool todos_llegaron = true;
+    for (int i = 0; i < 2; i++) {
+        servo_est_t *e = &EST[i];
+        if (!e->activo) continue;
+        const int dif = e->objetivo_us - e->actual_us;
+        if (dif != 0) {
+            const int paso = g_rapido ? dif : (dif > RAMPA_US_TICK ? RAMPA_US_TICK
+                                            : (dif < -RAMPA_US_TICK ? -RAMPA_US_TICK : dif));
+            e->actual_us += paso;
+            e->ticks_mov++;
+            aplicar(i);
+            if (e->actual_us == e->objetivo_us && e->ticks_mov > 1) {
+                ESP_LOGI(TAG, "%s LLEGA a %d us (pulso %.1f us) en %" PRIu32 " ms", SERVO[i].nombre,
+                         e->actual_us, duty_a_us(e->duty), e->ticks_mov * (uint32_t)portTICK_PERIOD_MS);
+            }
+        }
+        if (e->actual_us == e->objetivo_us) e->ticks_mov = 0;
+        if (e->actual_us < e->l_min_us) e->l_min_us = e->actual_us;
+        if (e->actual_us > e->l_max_us) e->l_max_us = e->actual_us;
+        if (elegido(i) && e->actual_us != e->objetivo_us) todos_llegaron = false;
+    }
+
+    if (!g_vaiven) return;
+    /* En modo RAPIDO el pulso llega en un tick pero el brazo tarda mas: la
+     * pausa de 3 s en cada extremo le da tiempo de sobra a llegar. */
+    if (!todos_llegaron) return;
+    if (++g_vaiven_pausa < VAIVEN_PAUSA_TICKS) return;
+    g_vaiven_pausa = 0;
+    if (g_vaiven_hacia_b) {
+        g_vaiven_ciclo++;
+        ESP_LOGI(TAG, "VAIVEN ciclo %" PRIu32 "/%d completo (A->B->A)", g_vaiven_ciclo, VAIVEN_CICLOS);
+        if (g_vaiven_ciclo >= VAIVEN_CICLOS) {
+            g_vaiven = false;
+            ESP_LOGW(TAG, "VAIVEN TERMINADO: %d ciclos; los servos se quedan en A", VAIVEN_CICLOS);
+            return;
         }
     }
-
-    /* Tramo valido: empieza en la primera lectura valida tras una no valida */
-    if (valida) {
-        if (!e->t_activo) {
-            e->t_activo = true;
-            e->t_n_inicio = n;
-            e->t_sectores = 0;
-            e->t_giro_deg = 0.0f;
-            e->t_saltos = 0;
-            e->t_muestras = 0;
-            e->tramos++;
-            ESP_LOGI(TAG, "%s | EMPIEZA TRAMO VALIDO %" PRIu32 " en n %" PRIu32 " (MD=1 ML=0 MH=0)",
-                     ENC[i].nombre, e->tramos, n);
-        }
-        int s = (int)(deg / (360.0f / N_SECTORES));
-        if (s < 0) s = 0;
-        if (s >= N_SECTORES) s = N_SECTORES - 1;
-        e->t_sectores |= (1ULL << s);
-        e->t_muestras++;
-    } else {
-        cerrar_tramo(i, n);
+    g_vaiven_hacia_b = !g_vaiven_hacia_b;
+    for (int i = 0; i < 2; i++) {
+        if (elegido(i)) EST[i].objetivo_us = g_vaiven_hacia_b ? EST[i].punto_b : EST[i].punto_a;
     }
-
-    e->ant_leida = true;
-    e->ant_valida = valida;
-    e->ant_deg = deg;
 }
 
-/* Frase final de la linea de cada encoder (de mas grave a menos). */
-static const char *lectura(const enc_est_t *e)
+static void reset_linea(void)
 {
-    if (!e->clase_tiene_bus)  return "LA CLASE NO TIENE EL BUS (ver arranque)";
-    if (!e->l_st_hay)         return "SIN LECTURAS VALIDAS EN ESTA LINEA (errores I2C)";
-    const uint8_t st = e->l_st_ultimo;
-    const bool md = st & AS5600_MD, ml = st & AS5600_ML, mh = st & AS5600_MH;
-    if (!md && ml)            return "SIN IMAN (MD=0, ML=1): angulo NO valido; lectura esperada sin iman, no es averia";
-    if (!md)                  return "MD=0 sin ML: ni ve iman ni marca ganancia al maximo; mirar con calma";
-    if (ml)                   return "IMAN DEBIL (ML=1): demasiado lejos o descentrado";
-    if (mh)                   return "IMAN FUERTE (MH=1): demasiado cerca";
-    if (e->l_agc_max >= AGC_TOPE_3V3) return "AGC AL TOPE (128): demasiado lejos o debil";
-    if (e->l_agc_max >= 0 && e->l_agc_min == 0) return "AGC A CERO: demasiado cerca o fuerte";
-    if (e->l_err)             return "IMAN OK pero hubo errores I2C en esta linea";
-    return "IMAN OK (MD=1 ML=0 MH=0)";
+    for (int i = 0; i < 2; i++) {
+        EST[i].l_min_us = 100000;
+        EST[i].l_max_us = -1;
+    }
 }
 
-static void informar(int i, uint32_t n)
+static void informar(uint32_t n, esp_reset_reason_t motivo)
 {
-    const enc_est_t *e = &EST[i];
-    const uint8_t st = e->l_st_ultimo;
-    char ang[24], agc[24], mag[24], tramo[96];
-
-    if (e->l_deg_hay) {
-        snprintf(ang, sizeof(ang), "%6.1f (raw %4d)", e->l_deg_ultimo,
-                 (int)lroundf(e->l_deg_ultimo * 4096.0f / 360.0f) & 0x0FFF);
-    } else {
-        snprintf(ang, sizeof(ang), "  ERR");
+    for (int i = 0; i < 2; i++) {
+        const servo_est_t *e = &EST[i];
+        char rango[32], ab[32];
+        if (e->activo && e->l_max_us >= 0) snprintf(rango, sizeof(rango), "%d..%d", e->l_min_us, e->l_max_us);
+        else                                snprintf(rango, sizeof(rango), "--");
+        snprintf(ab, sizeof(ab), "A %d B %d", e->punto_a, e->punto_b);
+        ESP_LOGI(TAG, "n %" PRIu32 " | %s GPIO%d | %s | obj %4d us | pulso %6.1f us (duty %5" PRIu32 ") | "
+                      "rango linea %s us | %s | %s | err LEDC %" PRIu32 "%s",
+                 n, SERVO[i].nombre, SERVO[i].gpio, e->activo ? "ON " : "OFF", e->objetivo_us,
+                 duty_a_us(e->duty), e->duty, rango,
+                 !e->activo ? "SUELTO" : (e->actual_us == e->objetivo_us ? "QUIETO" : "MOVIENDO"),
+                 ab, e->err_ledc, elegido(i) ? " | <- elegido" : "");
     }
-    if (e->l_agc_max >= 0) {
-        snprintf(agc, sizeof(agc), "%d..%d", e->l_agc_min, e->l_agc_max);
-        snprintf(mag, sizeof(mag), "%d..%d", e->l_mag_min, e->l_mag_max);
-    } else {
-        snprintf(agc, sizeof(agc), "ERR");
-        snprintf(mag, sizeof(mag), "ERR");
-    }
-    if (e->t_activo) {
-        snprintf(tramo, sizeof(tramo), "tramo %" PRIu32 ": cob %2d/%d vueltas %+6.2f saltos %" PRIu32 " giro_completo %s",
-                 e->tramos, sectores_visitados(e->t_sectores), N_SECTORES, e->t_giro_deg / 360.0f,
-                 e->t_saltos, giro_completo(e) ? "SI" : "NO");
-    } else {
-        snprintf(tramo, sizeof(tramo), "tramo --");
-    }
-
-    ESP_LOGI(TAG, "n %" PRIu32 " | %s | ang %s | STATUS 0x%02X MD=%d ML=%d MH=%d cambia 0x%02X | MD %" PRIu32 "/%" PRIu32
-                  " | AGC %s | MAG %s | barrido %6.1f dmax %5.1f rep_max %" PRIu32 " ms | %s | %s",
-             n, ENC[i].nombre, ang, st, (st & AS5600_MD) != 0, (st & AS5600_ML) != 0, (st & AS5600_MH) != 0,
-             e->l_st_cambia, e->l_md, e->l_muestras, agc, mag, e->l_barrido, e->l_dmax, e->l_rep_max_ms,
-             tramo, lectura(e));
+    ESP_LOGI(TAG, "n %" PRIu32 " | resumen | t %.1f s | elegido %s | modo %s | vaiven %s | marcas %" PRIu32
+                  " | teclas %" PRIu32 "%s | heap min %" PRIu32 " | reset %d (%s)",
+             n, esp_timer_get_time() / 1e6, nombre_sel(), g_rapido ? "RAPIDO" : "LENTO",
+             g_vaiven ? (g_vaiven_hacia_b ? "->B" : "->A") : "NO", g_marcas, g_teclas,
+             g_teclado_ok ? "" : " (SIN TECLADO)", esp_get_minimum_free_heap_size(), (int)motivo,
+             nombre_reset(motivo));
 }
 
-/*
- * Tarea de lectura: una lectura de cada encoder cada MUESTREO_TICKS (10 ms) y,
- * cada MUESTRAS_POR_LINEA (1 s), dos lineas (ENC1, ENC2) y un resumen, las
- * tres con el mismo `n`.
- */
-static void lectura_task(void *arg)
+static void control_task(void *arg)
 {
     (void)arg;
     const esp_reset_reason_t motivo = esp_reset_reason();
     uint32_t n = 1, k = 0;
-    for (int i = 0; i < 2; i++) reset_linea(&EST[i]);
+    reset_linea();
 
     TickType_t ultimo = xTaskGetTickCount();
     for (;;) {
-        vTaskDelayUntil(&ultimo, MUESTREO_TICKS);
-        for (int i = 0; i < 2; i++) leer(i, k, n);
-        k++;
+        vTaskDelayUntil(&ultimo, TICKS_CONTROL);
 
-        if ((k % MUESTRAS_POR_LINEA) == 0) {
-            for (int i = 0; i < 2; i++) informar(i, n);
-            ESP_LOGI(TAG, "n %" PRIu32 " | resumen | t %.1f s | saltos con iman ENC1 %" PRIu32 " ENC2 %" PRIu32
-                          " | saltos sin iman (info) ENC1 %" PRIu32 " ENC2 %" PRIu32
-                          " | err ang/STATUS ENC1 %" PRIu32 "/%" PRIu32 " ENC2 %" PRIu32 "/%" PRIu32
-                          " | tramos ENC1 %" PRIu32 " ENC2 %" PRIu32 " | reset %d (%s)",
-                     n, esp_timer_get_time() / 1e6,
-                     EST[0].saltos_tramo_total, EST[1].saltos_tramo_total,
-                     EST[0].saltos_fuera, EST[1].saltos_fuera,
-                     EST[0].err_ang, EST[0].err_st, EST[1].err_ang, EST[1].err_st,
-                     EST[0].tramos, EST[1].tramos, (int)motivo, nombre_reset(motivo));
-            for (int i = 0; i < 2; i++) reset_linea(&EST[i]);
+        if (g_teclado_ok) {
+            uint8_t buf[16];
+            const int r = usb_serial_jtag_read_bytes(buf, sizeof(buf), 0);   /* 0 = no espera */
+            for (int j = 0; j < r; j++) tecla((char)buf[j], n);
+        }
+        paso_control();
+
+        if ((++k % TICKS_POR_LINEA) == 0) {
+            informar(n, motivo);
+            reset_linea();
             n++;
         }
     }
+}
+
+static bool teclado_init(void)
+{
+    if (!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t cfg = {};
+        cfg.tx_buffer_size = 1024;
+        cfg.rx_buffer_size = 256;
+        const esp_err_t r = usb_serial_jtag_driver_install(&cfg);
+        if (r != ESP_OK) {
+            ESP_LOGE(TAG, "no se ha podido instalar el driver del USB nativo (%s): SIN TECLADO, los servos "
+                          "se quedan sin pulsos", esp_err_to_name(r));
+            return false;
+        }
+    }
+    usb_serial_jtag_vfs_use_driver();   /* logs y teclas por el mismo driver */
+    return true;
+}
+
+static bool servos_init(void)
+{
+    ledc_timer_config_t t = {};
+    t.speed_mode      = SERVO_MODO;
+    t.duty_resolution = SERVO_RES;
+    t.timer_num       = SERVO_TIMER;
+    t.freq_hz         = SERVO_FREQ_HZ;
+    t.clk_cfg         = LEDC_USE_APB_CLK;
+    esp_err_t r = ledc_timer_config(&t);
+    if (r != ESP_OK) {
+        ESP_LOGE(TAG, "ledc_timer_config ha fallado (%s): 300 Hz con 14 bits no caben en el temporizador",
+                 esp_err_to_name(r));
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        ledc_channel_config_t c = {};
+        c.gpio_num   = SERVO[i].gpio;
+        c.speed_mode = SERVO_MODO;
+        c.channel    = SERVO[i].canal;
+        c.intr_type  = LEDC_INTR_DISABLE;
+        c.timer_sel  = SERVO_TIMER;
+        c.duty       = 0;                 /* arranca SIN pulsos */
+        c.hpoint     = 0;
+        r = ledc_channel_config(&c);
+        if (r != ESP_OK) {
+            ESP_LOGE(TAG, "ledc_channel_config de %s ha fallado (%s)", SERVO[i].nombre, esp_err_to_name(r));
+            return false;
+        }
+        EST[i].activo = false;
+        EST[i].objetivo_us = EST[i].actual_us = NEUTRO_US;
+        EST[i].duty = 0;
+    }
+    return true;
 }
 
 extern "C" void app_main(void)
@@ -466,72 +598,35 @@ extern "C" void app_main(void)
     esp_chip_info(&chip);
     const esp_reset_reason_t motivo = esp_reset_reason();
 
-    ESP_LOGI(TAG, "=== FASE 6: lectura de angulo de los dos encoders (clase AS5600 + STATUS a mano) ===");
+    ESP_LOGI(TAG, "=== FASE 8: servos de cadera (2x DS3218MG) sin carga, LEDC a %d Hz ===", SERVO_FREQ_HZ);
     ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)", esp_get_idf_version(),
              (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100), (unsigned)chip.cores);
     ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s", (int)motivo, nombre_reset(motivo));
 
-    for (int i = 0; i < 2; i++) {
-        const enc_def_t *d = &ENC[i];
-        enc_est_t *e = &EST[i];
-
-        ESP_LOGI(TAG, "%s: AS5600(%s, SCL GPIO%d, SDA GPIO%d) -> init() de la clase", d->nombre, d->puerto_txt,
-                 (int)d->scl, (int)d->sda);
-        d->sensor->init();   /* crea el bus con i2c_bus_create() y el dispositivo 0x36 (as5600.cpp, 28-46) */
-
-        /* La clase no dice si init() ha ido bien (es void y sus miembros son
-         * privados). Se comprueba desde fuera: si tomo el bus, el puerto esta
-         * abierto en el driver i2c_master. Es una consulta: no abre nada. */
-        i2c_master_bus_handle_t h = NULL;
-        e->clase_tiene_bus = (i2c_master_get_bus_handle(d->puerto, &h) == ESP_OK);
-        const float rad = d->sensor->getSensorAngle();
-        if (e->clase_tiene_bus) {
-            ESP_LOGI(TAG, "%s: la clase AS5600 HA TOMADO el bus %s | primera lectura: %s %.1f grados", d->nombre,
-                     d->puerto_txt, rad >= 0.0f ? "OK" : "FALLA (-1)", rad >= 0.0f ? rad * 180.0f / PI_CLASE : -1.0f);
-        } else {
-            ESP_LOGE(TAG, "%s: la clase AS5600 NO ha tomado el bus %s (ver la linea de error de la etiqueta AS5600 "
-                          "justo encima)", d->nombre, d->puerto_txt);
-        }
-
-        /* Dispositivo propio para STATUS/AGC/MAGNITUDE, sobre el bus de la clase.
-         * Se espera la linea del componente "I2C Bus V2 uses the externally
-         * initialized bus handle": i2c_bus_create() devuelve el bus que ya
-         * abrio la clase (i2c_bus_v2.c, lineas 104-113). Mismos parametros que
-         * la clase (400 kHz, resistencias de subida internas). */
-        e->dev = NULL;
-        if (e->clase_tiene_bus) {
-            i2c_config_t conf = {};
-            conf.mode = I2C_MODE_MASTER;
-            conf.sda_io_num = d->sda;
-            conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
-            conf.scl_io_num = d->scl;
-            conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-            conf.master.clk_speed = 400 * 1000;
-            conf.clk_flags = 0;
-            i2c_bus_handle_t bus = i2c_bus_create(d->puerto, &conf);
-            if (bus != NULL) e->dev = i2c_bus_device_create(bus, AS5600_ADDR, 0);
-            if (e->dev != NULL) {
-                uint8_t st = 0;
-                const bool ok = (i2c_bus_read_byte(e->dev, AS5600_REG_STATUS, &st) == ESP_OK);
-                ESP_LOGI(TAG, "%s: dispositivo propio para STATUS creado sobre el mismo bus | STATUS inicial %s0x%02X",
-                         d->nombre, ok ? "" : "(lectura FALLA) ", st);
-            } else {
-                ESP_LOGE(TAG, "%s: no se ha podido crear el dispositivo para STATUS (el angulo se lee igual, "
-                              "pero sin STATUS la fase no se puede cerrar)", d->nombre);
-            }
-        }
-    }
-
-    ESP_LOGI(TAG, "lectura cada %u ms (CONFIG_FREERTOS_HZ=%d, sin cambiar), una linea por encoder cada %d lecturas",
-             (unsigned)(MUESTREO_TICKS * portTICK_PERIOD_MS), (int)configTICK_RATE_HZ, MUESTRAS_POR_LINEA);
-    ESP_LOGI(TAG, "salto = cambio > %.0f grados entre dos lecturas seguidas con iman valido; cobertura en %d sectores de %d grados",
-             UMBRAL_SALTO_DEG, N_SECTORES, 360 / N_SECTORES);
-    ESP_LOGI(TAG, "criterio: 0-360 continuos a mano (cob 36/36, |vueltas| >= 1, saltos 0), sin valores congelados, "
-                  "MD=1 ML=0 MH=0, iman centrado a 0,5-3 mm (distancia: la mide el alumno)");
-
-    if (xTaskCreate(lectura_task, "enc", TASK_STACK, NULL, 2, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "no se ha podido crear la tarea de lectura");
+    if (!servos_init()) {
+        ESP_LOGE(TAG, "LEDC sin configurar: el programa no da pulsos. Traer este volcado.");
         return;
     }
-    ESP_LOGI(TAG, "app_main termina; las lecturas salen de la tarea 'enc'");
+    ESP_LOGI(TAG, "LEDC: temporizador %d, %d bits, frecuencia que da el driver %" PRIu32 " Hz (pedidos %d), "
+                  "periodo %.1f us, %.3f us por cuenta", (int)SERVO_TIMER, 14,
+             ledc_get_freq(SERVO_MODO, SERVO_TIMER), SERVO_FREQ_HZ, PERIODO_US, PERIODO_US / SERVO_CUENTAS);
+    for (int i = 0; i < 2; i++) {
+        ESP_LOGI(TAG, "%s: GPIO%d, canal LEDC %d, SIN PULSOS hasta pulsar p (neutro %d us = duty %" PRIu32 ")",
+                 SERVO[i].nombre, SERVO[i].gpio, (int)SERVO[i].canal, NEUTRO_US, us_a_duty(NEUTRO_US));
+    }
+    ESP_LOGI(TAG, "ventana de software %d-%d us | rampa LENTA %d us cada %u ms | vaiven %d ciclos, pausa %d s",
+             LIM_MIN_US, LIM_MAX_US, RAMPA_US_TICK, (unsigned)(TICKS_CONTROL * portTICK_PERIOD_MS),
+             VAIVEN_CICLOS, VAIVEN_PAUSA_TICKS / 100);
+
+    g_teclado_ok = teclado_init();
+    ESP_LOGI(TAG, "teclado por el USB nativo: %s", g_teclado_ok ? "OK" : "NO");
+    ayuda();
+    ESP_LOGW(TAG, "SEGURIDAD: si un servo zumba parado o se calienta, QUITA LA BATERIA (soltar el pulso no "
+                  "quita la alimentacion)");
+
+    if (xTaskCreate(control_task, "servos", TASK_STACK, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no se ha podido crear la tarea de control");
+        return;
+    }
+    ESP_LOGI(TAG, "app_main termina; el control sale de la tarea 'servos'");
 }
