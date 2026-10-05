@@ -11,3 +11,36 @@
 # conectada). Para confirmarlo: `pio run -t upload` imprime "Flash size: X MB" al
 # flashear, o con `esptool.py -p /dev/ttyACM0 flash_id`.
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+
+# ---------------------------------------------------------------------------------------
+# Tick de FreeRTOS a 1000 Hz (1 tick = 1 ms). Antes: 100 Hz (1 tick = 10 ms).
+# Cambio del 05/10/2026 al entrar la fase 9 (driver FOC), decidido por el alumno
+# (_NOTAS_ASISTENTE/16_TABLERO.md, seccion 9, decision 3). El valor que manda en la
+# compilacion es el de sdkconfig.esp32-s3-devkitm-1 (cambiado en el mismo commit); este
+# fichero solo hace que un sdkconfig regenerado no vuelva a 100.
+#
+# POR QUE (no es una preferencia): esp_simplefoc lo exige. Su README ("Usage
+# Considerations") dice que configTICK_RATE_HZ tiene que ser 1000 y su propio
+# test_apps/sdkconfig.defaults trae CONFIG_FREERTOS_HZ=1000. El mecanismo, leido en el
+# codigo que compila este proyecto (ESP-IDF 5.5.0, esp_simplefoc 1.2.3, arduino-foc 2.3.0):
+#  - pdMS_TO_TICKS(ms) = ms * configTICK_RATE_HZ / 1000, en division ENTERA
+#    (freertos/FreeRTOS-Kernel/include/freertos/projdefs.h:46). Con 100 Hz,
+#    pdMS_TO_TICKS(1) = 0, y vTaskDelay(0) no duerme: solo cede la CPU a otra tarea de
+#    su misma prioridad (FreeRTOS-Kernel/tasks.c:1583). El bucle del FOC del plan
+#    (move + loopFOC + vTaskDelay(pdMS_TO_TICKS(1))) giraria sin pausa y no dejaria
+#    correr a la tarea IDLE de su nucleo; escrito como vTaskDelay(1), dormiria 10 ms y el
+#    lazo no pasaria de 100 Hz. Con 1000 Hz: 1 tick = 1 ms y el lazo va a 1 kHz.
+#  - delay(ms) del puerto es vTaskDelay(ms / portTICK_PERIOD_MS)
+#    (components/esp_simplefoc/port/esp/esp_hal_misc.cpp:42). Con 10 ms por tick,
+#    delay(2) = vTaskDelay(0). initFOC() (fase 10) alinea el sensor con dos barridos de
+#    500 pasos de _delay(2) (arduino-foc, BLDCMotor.cpp:222 y 232): a 100 Hz cada barrido,
+#    que deberia durar ~1 s, no espera nada y el rotor no puede seguirlo.
+#
+# LO QUE TOCA DE LO YA MEDIDO: las fases 6, 7 y 8 se midieron con 100 Hz y sus cifras
+# siguen valiendo con esa declaracion. Los ensayos de las fases 6 y 8 cuentan su periodo
+# en ticks (MUESTREO_TICKS = 1 y TICKS_CONTROL = 1, "10 ms"; git show 2c40776 / 73b74b4):
+# vueltos a compilar con este valor irian 10 veces mas deprisa, asi que no se reutilizan
+# tal cual. El ensayo de la fase 7 (git show 40b0763) y el hal SPI de la IMU solo usan un
+# vTaskDelay(1) para esperar sin gastar CPU (ahora espera 1 ms en vez de 10); el texto
+# "tick=10 ms" del log de hal_open() queda desfasado (bno08x_hal_spi.c:283).
+CONFIG_FREERTOS_HZ=1000
