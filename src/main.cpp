@@ -25,11 +25,17 @@
  *  de la fase (las EN a 0 V en reposo) mide lo que hace la PLACA al encender
  *  (la resistencia de 10 k a GND de cada EN), no lo que hace el programa.
  *
- *  PINES (confirmados por continuidad el 17/09/2026; plan, correcciones 2 y 3)
+ *  PINES (CORREGIDOS el 06/10/2026 por la continuidad del paso A3 de la fase 9,
+ *  medida por el alumno pin a pin del ESP32 al pin del Mini con ese nombre)
  *  ---------------------------------------------------------------------------
  *      Driver   IN1  IN2  IN3  EN    Grupo MCPWM
- *      FOC1      5    6    7    4    0
- *      FOC2     16   17   18   15    1     (la EN del driver 2 es la 15, no la 18)
+ *      FOC1      7    6    5    4    0
+ *      FOC2     18   17   16   15    1     (la EN del driver 2 es la 15, no la 18)
+ *  Hasta el commit 6c299d1 este programa (y el plan) decian IN1/IN2/IN3 =
+ *  5/6/7 y 16/17/18: en la placa IN1 e IN3 estan intercambiados. Efecto de
+ *  haberlo dejado asi: el campo giraria al reves (intercambiar dos fases
+ *  invierte el sentido), sin dano; pero el sentido medido no coincidiria con
+ *  el ordenado y la fase 10 calibraria con el orden equivocado.
  *      ENC1  I2C_NUM_0  SCL 41  SDA 42      ENC2  I2C_NUM_1  SCL 39  SDA 40
  *  Cada driver se ata a un grupo MCPWM concreto con init(grupo) en vez de
  *  dejar que la clase elija: si un grupo no estuviera libre, init() devuelve 0
@@ -216,12 +222,12 @@ typedef struct {
 } foc_def_t;
 
 static const foc_def_t FOC[2] = {
-    { "FOC1",  5,  6,  7,  4, 0 },
-    { "FOC2", 16, 17, 18, 15, 1 },
+    { "FOC1",  7,  6,  5,  4, 0 },   /* IN1 7, IN2 6, IN3 5, EN 4 (continuidad 06/10/2026) */
+    { "FOC2", 18, 17, 16, 15, 1 },   /* IN1 18, IN2 17, IN3 16, EN 15 */
 };
 
-static BLDCDriver3PWM driver1(5, 6, 7, 4);      /* (IN1, IN2, IN3, EN) */
-static BLDCDriver3PWM driver2(16, 17, 18, 15);
+static BLDCDriver3PWM driver1(7, 6, 5, 4);      /* (IN1, IN2, IN3, EN) */
+static BLDCDriver3PWM driver2(18, 17, 16, 15);
 static BLDCMotor      motor1(PARES_POLOS);       /* sin R de fase: Uq = voltage_limit */
 static BLDCMotor      motor2(PARES_POLOS);
 static BLDCDriver3PWM *const DRV[2] = { &driver1, &driver2 };
