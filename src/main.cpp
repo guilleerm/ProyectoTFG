@@ -1,168 +1,64 @@
 /*
  * ===========================================================================
  *  TFG: robot bipedo con ruedas (ETSISI-UPM)
- *  Ensayo de la fase 9 - driver FOC EN VACIO (SimpleFOC Mini + GM3506)
- *  Lazo abierto (velocity_openloop), un motor cada vez, sin carga mecanica
+ *  Ensayo de la fase 7 - IMU BNO085 por SPI
+ *  REPETIDO A 3 MHz el 05/10/2026 (1afcb20) Y, AL FALLAR, A 1 MHz el 09/10/2026
  * ===========================================================================
  *
- *  ESTE FICHERO SUSTITUYE A LA REPETICION A 3 MHz DEL ENSAYO DE LA FASE 7
- *  (`git show 1afcb20:src/main.cpp`), que a su vez sustituyo al de la fase 8
- *  (`git show 73b74b4:src/main.cpp`). Los de las fases anteriores: fase 7
- *  `40b0763`, fase 6 `2c40776`, fase 5 `feb9113` / `88a1623`, fase 4 `bd0dfb3`,
- *  fase 3 `7e9f231`. Las cifras de esas fases las produjeron ESOS programas.
+ *  ESTE FICHERO ES EL ENSAYO DE LA FASE 7 (git show 40b0763:src/main.cpp) CON
+ *  UN SOLO CAMBIO DE CONFIGURACION: el reloj del SPI de la IMU pasa de 1 MHz a
+ *  3 MHz (IMU_SPI_CLOCK_HZ, mas abajo). Lo demas son cuatro campos nuevos en el
+ *  resumen de cada 5 s, para que cualquier linea del volcado diga con que
+ *  configuracion se produjo: reloj del SPI, tick de FreeRTOS (desde el commit
+ *  anterior, 1000 Hz), cuenta de eventos de transporte SHTP (el aviso suelto
+ *  puede perderse en el volcado; la cuenta no) y motivo del ultimo reset, mas
+ *  una linea de arranque con el reloj REAL que da el driver (el divisor no
+ *  siempre clava el pedido). `git diff 40b0763 -- src/main.cpp` ensena eso, el
+ *  titulo del arranque y estos comentarios, y nada mas.
+ *  Sustituye al ensayo de la fase 8, que sigue recuperable con
+ *  `git show 73b74b4:src/main.cpp`.
+ *
+ *  CRITERIO DEL CAMBIO A 3 MHz (16_TABLERO.md, seccion 9, decision 4): con el
+ *  ensayo corriendo, que sigan en 0 las tramas descartadas y que no aparezca el
+ *  evento SHTP_BAD_SN (6). Si aparece cualquiera de los dos, se vuelve a 1 MHz,
+ *  se anota y se sigue con la fase 9. Las cifras de la fase 7 (100 Hz, 0 tramas
+ *  descartadas, latencia 22-23 us) siguen valiendo, declaradas como medidas a
+ *  1 MHz y con el tick a 100 Hz.
  *
  *  QUE HACE ESTE PROGRAMA (resumen para poder defenderlo)
  *  ---------------------------------------------------------------------------
- *  Mueve UN motor GM3506 cada vez, en lazo abierto, con el codigo del plan
- *  (motor.move(5 rad/s) + motor.loopFOC() + vTaskDelay de 1 ms), y deja que el
- *  alumno decida desde el teclado cuando se habilita el driver, que motor gira,
- *  en que sentido y con que tension. Cada segundo imprime una linea de resumen
- *  con todo lo que hace falta para citar el ensayo: estado, motor, tension,
- *  sentido, lo que se manda a las dos lineas EN, a que ritmo va el lazo y la
- *  velocidad que leen los dos encoders.
+ *  1) Abre el hal SPI del BNO085 (componente sh2_bno08x, bno08x_hal_spi.c): crea
+ *     el bus SPI en modo 3, configura H_INTN como interrupcion, NRST como salida
+ *     y hace el pulso de reset.
+ *  2) sh2_open() arranca la pila SH-2 y espera (hasta 200 ms, tope interno de la
+ *     libreria) el anuncio de reset del modulo: "reset complete" por el canal 1.
+ *     Ese anuncio es la primera prueba de que el enlace SPI funciona.
+ *  3) sh2_getProdIds() pide la version de firmware del sensor hub: queda en el
+ *     registro del ensayo (numero de parte, version, causa del ultimo reset).
+ *  4) Activa el vector de rotacion (SH2_ROTATION_VECTOR = 0x05) a 100 Hz. Eso es
+ *     un "Set Feature" (0xFD) por el canal de control de SH-2 con
+ *     reportInterval_us = 10000.
+ *  5) Una tarea de servicio se despierta con LA INTERRUPCION de H_INTN (GPIO 14),
+ *     no con sondeo a ciegas: el ISR del hal apunta el instante del flanco y
+ *     despierta la tarea; la tarea vacia todas las tramas pendientes y cada
+ *     200 ms imprime el cuaternion y los angulos de Euler en grados.
+ *  6) Cada 5 s imprime un resumen con los numeros que hay que anotar en el plan de
+ *     pruebas: tasa real de informes, huecos de secuencia (informes perdidos),
+ *     latencia maxima de atencion de H_INTN y estado del transporte SPI.
  *
- *  Arranca en REPOSO: no toca ni un pin de los drivers. Asi la primera medida
- *  de la fase (las EN a 0 V en reposo) mide lo que hace la PLACA al encender
- *  (la resistencia de 10 k a GND de cada EN), no lo que hace el programa.
- *
- *  PINES (CORREGIDOS el 06/10/2026 por la continuidad del paso A3 de la fase 9,
- *  medida por el alumno pin a pin del ESP32 al pin del Mini con ese nombre)
+ *  PINOUT (continuidad verificada el 2/10/2026) Y COLORES DEL ARNES
  *  ---------------------------------------------------------------------------
- *      Driver   IN1  IN2  IN3  EN    Grupo MCPWM
- *      FOC1      7    6    5    4    0
- *      FOC2     18   17   16   15    1     (la EN del driver 2 es la 15, no la 18)
- *  Hasta el commit 6c299d1 este programa (y el plan) decian IN1/IN2/IN3 =
- *  5/6/7 y 16/17/18: en la placa IN1 e IN3 estan intercambiados. Efecto de
- *  haberlo dejado asi: el campo giraria al reves (intercambiar dos fases
- *  invierte el sentido), sin dano; pero el sentido medido no coincidiria con
- *  el ordenado y la fase 10 calibraria con el orden equivocado.
- *      ENC1  I2C_NUM_0  SCL 41  SDA 42      ENC2  I2C_NUM_1  SCL 39  SDA 40
- *  Cada driver se ata a un grupo MCPWM concreto con init(grupo) en vez de
- *  dejar que la clase elija: si un grupo no estuviera libre, init() devuelve 0
- *  y el programa lo dice, en vez de caer en silencio a la ruta LEDC
- *  (esp_hal_bldc_3pwm.cpp, lineas 388-415).
+ *    SCK=GPIO12 amarillo | MISO=GPIO11 verde | MOSI=GPIO13 azul
+ *    CS =GPIO10 blanco   | INT =GPIO14 negro | RST =GPIO9 rojo
+ *    OJO: en este arnes el ROJO y el NEGRO son SENALES, no alimentacion
+ *    (VCC y GND van por otro cableado). PS0 y PS1 van unidos a 3,3 V (modo SPI);
+ *    los pull-up de 10k de la placa estan en CS y en RST.
  *
- *  QUE ES "LAZO ABIERTO" Y QUE ES Uq
- *  ---------------------------------------------------------------------------
- *  Sin encoder en el lazo, el programa no sabe donde esta el rotor: impone un
- *  campo magnetico que gira a 5 rad/s y el rotor (sin carga) lo sigue. En cada
- *  paso, velocityOpenloop() (arduino-foc, BLDCMotor.cpp:668-695) avanza el
- *  angulo ordenado w*Ts y aplica una tension de amplitud Uq en ese angulo.
- *  Como aqui NO se le da la resistencia de fase al BLDCMotor, Uq es
- *  exactamente motor.voltage_limit (BLDCMotor.cpp:682: `float Uq =
- *  voltage_limit;`). Uq es la AMPLITUD de la tension de cada fase, y a 5 rad/s
- *  la corriente de fase es casi Uq / R_fase (la fuerza contraelectromotriz y la
- *  inductancia apenas cuentan a esa velocidad).
- *
- *  LA ESCALERA DE TENSION: 2,0 -> 2,8 -> 4,2 V (y por que no 6 V)
- *  ---------------------------------------------------------------------------
- *  El texto del plan dice "2 -> 4 -> 6 V", pero es anterior a la medida de la
- *  resistencia de fase del 23/09/2026: 5,6 ohm entre fases -> 2,8 ohm por fase
- *  (plan, [DATO PENDIENTE] n. 5). Con ella, los limites del motor que ya usa el
- *  proyecto son 1,0 A continuos = 2,8 V y 1,5 A de pico = 4,2 V; 6 V serian
- *  ~2,1 A, un 43 % por encima del pico. Por eso:
- *    - escalon 1: 2,0 V (la tension del criterio del plan, "< 1 A con 2 V");
- *    - escalon 2: 2,8 V (limite continuo);
- *    - escalon 3: 4,2 V (limite de PICO): el programa lo mantiene solo
- *      T_PICO_MS y vuelve solo a 2,8 V. Los 10 s son una eleccion del
- *      procedimiento (lo justo para leer el multimetro), NO un dato del motor.
- *  Ninguna tecla pasa de 4,2 V. Y 'g' arranca SIEMPRE en el escalon 1.
- *  OJO: el SimpleFOC Mini no mide corriente, asi que Uq NO es un limite de
- *  corriente: lo real se vigila con el multimetro en serie y con la mano.
- *
- *  POR QUE voltage_power_supply = 12,6 V Y driver.voltage_limit = 8,4 V
- *  (el codigo del plan pone 11,1 V y 2 V; aqui no se copia, y este es el motivo)
- *  ---------------------------------------------------------------------------
- *  1) El driver convierte cada tension en ciclo de trabajo dividiendo por
- *     voltage_power_supply (esp_hal_bldc_3pwm.cpp:102-104), y lo que sale de
- *     verdad es ese ciclo por la tension REAL de la bateria. Con 11,1 V
- *     declarados y una bateria a 12,3 V, la tension real seria un 11 % MAYOR que
- *     la ordenada (4,2 V -> 4,65 V, por encima del pico). Declarando 12,6 V
- *     (bateria 3S llena, el umbral "lleno" del firmware en
- *     REFERENCIA_Hardware_Pinout_y_Aclaraciones.md, seccion 3), la real es
- *     Uq * V_bat / 12,6: nunca MAYOR que la ordenada. Por eso se anota V_bat.
- *  2) La modulacion senoidal (SinePWM, la de defecto) centra las tres fases en
- *     driver.voltage_limit / 2 y despues recorta cada fase a [0,
- *     driver.voltage_limit] (BLDCMotor.cpp:556-560 y esp_hal_bldc_3pwm.cpp:97-99).
- *     Con los DOS limites iguales, como en el codigo del plan (2 y 2), una
- *     senoide de amplitud 2 V alrededor de 1 V se recorta a +-1 V: al motor le
- *     llega una onda recortada de la mitad de amplitud, no 2 V. Para que no
- *     haya recorte hasta Uq = 4,2 V, driver.voltage_limit = 2 x 4,2 = 8,4 V.
- *     Ademas acota el peor caso de un fallo del programa: el driver no puede
- *     poner mas de 8,4 V entre fases; con una fase arriba y dos abajo son
- *     8,4 / (2,8 + 1,4) ohm = 2,0 A, por debajo de los 2,5 A continuos del
- *     DRV8313 (Datasheets/documentacionMarkDown/simplefocmini_reference.md, 4.1).
- *
- *  POR QUE EL TICK TIENE QUE SER 1000 Hz (commit f2fc35f)
- *  ---------------------------------------------------------------------------
- *  El lazo duerme vTaskDelay(pdMS_TO_TICKS(1)). pdMS_TO_TICKS es una division
- *  entera (projdefs.h:46): con 100 Hz da 0 ticks, y vTaskDelay(0) no duerme
- *  (tasks.c:1583), asi que el lazo no dejaria correr a la tarea IDLE de su
- *  nucleo. Con 1000 Hz es 1 tick = 1 ms: el lazo va a 1 kHz y en cada paso el
- *  angulo ordenado avanza 5 mrad de eje (3,2 grados electricos), un campo que
- *  gira suave. El static_assert de mas abajo impide compilar con menos.
- *
- *  POR QUE NO SE LLAMA A motor.init()
- *  ---------------------------------------------------------------------------
- *  En lazo abierto, motor.init() solo ajusta limites y HABILITA el driver
- *  medio segundo despues, sin preguntar (BLDCMotor.cpp:64-99). Aqui la
- *  habilitacion la decide el alumno con 'g', y los limites se ponen a mano:
- *  motor.voltage_limit = escalon (<= driver.voltage_limit, que es lo unico que
- *  motor.init() comprobaria). motor.enable()/disable() son los de la libreria
- *  (BLDCMotor.cpp:103-121): EN arriba + PWM a 0 / PWM a 0 + EN abajo.
- *  No se llama a initFOC(): no hay sensor enlazado (es la fase 10), asi que
- *  el [DATO PENDIENTE] n. 6 del plan (sentido y cero electrico) sigue abierto.
- *
- *  SEGURIDAD (lo que hace el programa)
- *  ---------------------------------------------------------------------------
- *   - REPOSO al arrancar: EN1 (GPIO4) y EN2 (GPIO15) no se tocan; las mantiene
- *     a 0 V la resistencia de 10 k a GND de la placa. Con EN a 0 el DRV8313
- *     deja las tres fases en alta impedancia (motor libre: gira a mano),
- *     tabla de verdad en simplefocmini_reference.md, seccion 5.1.
- *   - 'i' (ARMAR) pone el latch de salida de cada EN a 0 ANTES de convertir el
- *     pin en salida, inicia los dos drivers y los deja DESHABILITADOS.
- *   - Solo un motor habilitado a la vez: elegir motor solo se puede parado, y
- *     'g' deshabilita el otro antes de habilitar el elegido.
- *   - Escalera con techo en 4,2 V y vuelta automatica de 4,2 a 2,8 V.
- *   - ESPACIO deshabilita los dos (EN a 0). OJO: eso NO quita la tension del
- *     driver. Si algo huele, se calienta de verdad o hace ruido raro: QUITAR LA
- *     BATERIA.
- *   - El lazo NO imprime nunca: escribir por la consola puede bloquear decenas
- *     de ms, y en lazo abierto un paso de 30 ms es un salto de angulo (un
- *     tiron). Las ordenes van al lazo por una cola y los avisos vuelven por
- *     otra; imprime la tarea de informe, en el otro nucleo.
- *   - Filtro de teclas (el de la fase 8): lo que llegue en los 3 primeros
- *     segundos se tira, y una lectura de 10 ms con mas de 2 bytes tambien (es
- *     eco del PC, no una persona). Ademas, para que algo gire hacen falta tres
- *     teclas en orden (i, 1 o 2, g).
- *
- *  LOS ENCODERS COMO INSTRUMENTO (no estan en el lazo)
- *  ---------------------------------------------------------------------------
- *  Una tarea aparte lee los dos AS5600 cada 10 ms con la clase de esp_simplefoc
- *  (la misma de la fase 6), desenrolla el angulo y calcula la velocidad de eje
- *  en ventanas de 50 ms. Cada linea de resumen da, por encoder, la media, la
- *  minima y la maxima de esas ventanas. Sirve para tres cosas: (1) poner un
- *  numero a "gira suave, sin tirones" (un tiron es una ventana muy por debajo
- *  o por encima de la media); (2) comprobar que el eje gira a la velocidad
- *  ordenada y que al invertir cambia el signo; (3) que los encoders esten
- *  trabajando mientras se mide la corriente del riel 3V3 ([DATO PENDIENTE]
- *  n. 9). Solo vale el encoder que tenga el iman delante: el otro da angulos
- *  sin sentido (fase 6: sin iman, AGC 128).
- *
- *  TECLADO (en `pio device monitor`, cada tecla se envia al pulsarla)
- *  ---------------------------------------------------------------------------
- *     i        ARMAR: iniciar los dos drivers y dejarlos deshabilitados (EN a 0)
- *     1 / 2    elegir FOC1 / FOC2 (solo parado)
- *     g        GIRAR el elegido: lazo abierto a 5 rad/s, Uq 2,0 V
- *     + / -    subir / bajar un escalon de Uq (2,0 / 2,8 / 4,2 V)
- *     r        invertir el sentido (tambien girando)
- *     espacio  PARAR: deshabilitar los dos (EN a 0)
- *     m        MARCA: linea numerada con el estado; se apunta junto a ella la
- *              lectura del multimetro
- *     h / ?    ayuda
- *
- *  Lo que no toca: los servos (sin pulsos: el LEDC no se configura), la IMU
- *  (alimentada pero sin abrir) y el divisor de bateria.
+ *  Nota sobre los pines del ESP32-S3: el IO_MUX asigna por defecto FSPID/MOSI a
+ *  GPIO11 y FSPIQ/MISO a GPIO13, es decir, al reves que este arnes. Por eso los
+ *  pines se dan siempre de forma explicita y nunca se deja que el driver los
+ *  elija: con el driver de SPI master los dos van por la matriz de GPIO y no hay
+ *  ninguna pega, pero confiar en los valores por defecto si la tendria.
  */
 
 #include <inttypes.h>
@@ -170,131 +66,117 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/usb_serial_jtag.h"
-#include "driver/usb_serial_jtag_vfs.h"
-#include "esp_chip_info.h"
-#include "esp_err.h"
 #include "esp_log.h"
-#include "esp_system.h"
+#include "esp_system.h"   /* esp_reset_reason(), para el campo reset del resumen */
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
 #include "freertos/task.h"
 
-#include "esp_simplefoc.h"   /* BLDCMotor, BLDCDriver3PWM y la clase AS5600 */
+#include "bno08x_hal_spi.h"
+#include "sh2.h"
+#include "sh2_err.h"   /* SH2_OK y los codigos de error */
 
-/* Con menos de 1000 Hz, pdMS_TO_TICKS(1) = 0 y el lazo no dormiria (ver la
- * cabecera). Mejor que no compile a que gire mal. */
-static_assert(configTICK_RATE_HZ >= 1000,
-              "fase 9: CONFIG_FREERTOS_HZ tiene que ser 1000 (sdkconfig, commit f2fc35f)");
+/*
+ * euler.h y sh2_SensorValue.h NO llevan guardas extern "C" y sus .c se compilan
+ * como C: incluidas sin mas desde este fichero C++, el compilador buscaria
+ * simbolos con nombre C++ ("mangled") y el enlazado fallaria al no encontrarlos.
+ */
+extern "C" {
+#include "euler.h"
+#include "sh2_SensorValue.h"
+}
 
-static const char *TAG = "fase9";
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
-/* ---- Motor y lazo (plan, seccion FASE 9) ---- */
-#define PARES_POLOS        11          /* GM3506: 22 polos = 11 pares */
-#define W_ORDEN_RAD_S      5.0f        /* velocidad del lazo abierto del plan */
-#define PERIODO_LAZO_MS    1           /* vTaskDelay(pdMS_TO_TICKS(1)), como el plan */
+static const char *TAG = "ENSAYO";
 
-/* ---- Tensiones (ver la cabecera: de donde sale cada una) ---- */
-#define V_ALIM_DECLARADA   12.6f       /* bateria 3S llena: la real nunca supera la ordenada */
-#define UQ_MAX_V           4.2f        /* 1,5 A de pico x 2,8 ohm */
-#define V_LIMITE_DRIVER    (2.0f * UQ_MAX_V)   /* 8,4 V: SinePWM sin recorte hasta 4,2 V */
-static const float UQ_ESCALON[] = { 2.0f, 2.8f, 4.2f };
-#define N_ESCALONES        3
-#define ESCALON_CONTINUO   1           /* 2,8 V: a donde se vuelve tras el pico */
-#define T_PICO_MS          10000       /* eleccion del procedimiento, no dato del motor */
+/* ---------------------------- Pinout de la placa ------------------------- */
+#define IMU_SPI_HOST     SPI2_HOST
+#define IMU_SCK_GPIO     GPIO_NUM_12   /* amarillo */
+#define IMU_MISO_GPIO    GPIO_NUM_11   /* verde  (= H_MISO del BNO085) */
+#define IMU_MOSI_GPIO    GPIO_NUM_13   /* azul   (= H_MOSI del BNO085) */
+#define IMU_CS_GPIO      GPIO_NUM_10   /* blanco */
+#define IMU_INT_GPIO     GPIO_NUM_14   /* negro  (H_INTN, activo en bajo) */
+#define IMU_RST_GPIO     GPIO_NUM_9    /* rojo   (NRST) */
 
-/* ---- Ritmos del ensayo (parametros de este programa, no medidas) ---- */
-#define PERIODO_TECLADO_MS 10
-#define PERIODO_INFORME_MS 1000
-#define PERIODO_ENC_MS     10
-#define VENTANA_VEL_MS     50
-#define IGNORAR_TECLAS_MS  3000        /* lo que llegue antes se tira (eco del arranque) */
-#define MAX_BYTES_LECTURA  2           /* mas bytes en una lectura de 10 ms = rafaga de eco */
+/*
+ * Reloj del bus. La fase 7 arranco a 1 MHz para el primer encendido: el
+ * datasheet permite hasta 3 MHz (6.5.2) y el hal avisa si se pasa. Subirlo es
+ * cambiar este numero cuando la trama llegue entera, no tocar el hal.
+ *
+ * 05/10/2026: 1 MHz -> 3 MHz, el techo del propio componente
+ * (BNO08X_SPI_MAX_CLOCK_HZ, bno08x_hal_spi.h:33). Por que ahora: con el FOC en
+ * marcha, cada trama de la IMU ocupa el bus y la tarea un tercio del tiempo
+ * (una trama del vector de rotacion son 23 B, medidos en la fase 7: 184 us de
+ * reloj a 1 MHz, 61 us a 3 MHz).
+ * Si sale alguna trama descartada o un SHTP_BAD_SN, se vuelve a (1000 * 1000).
+ *
+ * 09/10/2026: VUELTA A 1 MHz por el criterio. A 3 MHz (commit 1afcb20) el
+ * enlace no llego a levantarse en dos arranques seguidos
+ * (logs/device-monitor-261009-113509.log y ...113538.log): la cabecera SHTP
+ * llega como 32767 B (los dos bytes de longitud a 0xFF: MISO leido siempre en
+ * alto), la trama se descarta y el modulo no anuncia su reset en 200 ms. El
+ * modulo SI respondio al reset (hal_open no dio error: H_INTN bajo tras NRST),
+ * asi que alimentacion, RST e INT funcionan. Esta repeticion a 1 MHz, con el
+ * tick ya a 1000 Hz, separa las dos causas posibles: si aqui va, falla el
+ * reloj de 3 MHz con este arnes; si aqui tampoco va, es otra cosa (cableado o
+ * el cambio de tick) y no se sigue.
+ */
+#define IMU_SPI_CLOCK_HZ (1000 * 1000)
 
-/* ---- Drivers y motores ---- */
-typedef struct {
-    const char *nombre;
-    int in1, in2, in3, en;
-    int grupo_mcpwm;
-} foc_def_t;
+/* Vector de rotacion a 100 Hz: 10 000 us entre informes (maximo del RV: 400 Hz). */
+#define IMU_RV_PERIOD_US (10000)
+#define IMU_RV_RATE_HZ   (1000000 / IMU_RV_PERIOD_US)
 
-static const foc_def_t FOC[2] = {
-    { "FOC1",  7,  6,  5,  4, 0 },   /* IN1 7, IN2 6, IN3 5, EN 4 (continuidad 06/10/2026) */
-    { "FOC2", 18, 17, 16, 15, 1 },   /* IN1 18, IN2 17, IN3 16, EN 15 */
-};
+/* Tope de espera del primer informe tras activar el sensor. */
+#define IMU_FIRST_REPORT_TIMEOUT_US (5000000)   /* 5 s */
 
-static BLDCDriver3PWM driver1(7, 6, 5, 4);      /* (IN1, IN2, IN3, EN) */
-static BLDCDriver3PWM driver2(18, 17, 16, 15);
-static BLDCMotor      motor1(PARES_POLOS);       /* sin R de fase: Uq = voltage_limit */
-static BLDCMotor      motor2(PARES_POLOS);
-static BLDCDriver3PWM *const DRV[2] = { &driver1, &driver2 };
-static BLDCMotor      *const MOT[2] = { &motor1, &motor2 };
+/* Ritmos de impresion. Un cuaternion+angulos son unos 150 caracteres: a 115200
+ * baudios (11520 B/s) son 13 ms por linea, o sea ~77 lineas/s. Si se imprimiera
+ * cada informe (100 Hz) la consola se saturaria y el retraso se comeria la
+ * atencion de H_INTN; por eso se imprime 1 de cada 20 (5 Hz). */
+#define IMU_PRINT_PERIOD_US   (200000)
+#define IMU_SUMMARY_PERIOD_US (5000000)
 
-/* ---- Encoders (solo instrumento). OJO: el constructor es (puerto, SCL, SDA) ---- */
-static AS5600 enc1(I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42);
-static AS5600 enc2(I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40);
+/* ------------------------------ Estado global ---------------------------- */
+/* Lo escribe el callback de sensores y lo lee la tarea de servicio. Es el mismo
+ * contexto de tarea (ambos se ejecutan dentro de sh2_service()), asi que no hace
+ * falta proteccion: el ISR no toca nada de esto. */
+static sh2_SensorValue_t last_value;
+static bool     have_rv = false;
+static uint32_t rv_count = 0;
+static uint32_t rv_gaps = 0;
+static uint8_t  last_seq = 0;
+static bool     seq_valid = false;
 
-/* ---- Estado del ensayo ----
- * Solo lo ESCRIBE la tarea del lazo; la de informe lo lee. Son palabras de
- * 32 bits: en el Xtensa su lectura y escritura son atomicas. */
-typedef enum { EST_REPOSO = 0, EST_ARMADO, EST_GIRANDO } estado_t;
-static const char *const NOMBRE_ESTADO[] = { "REPOSO", "ARMADO", "GIRANDO" };
+/* Latencia de atencion de H_INTN: de flanco a bus vacio. Son los us que se
+ * anotan en el plan de pruebas (el datasheet pide atenderlo en ~10 ms). */
+static uint32_t int_lat_max_us = 0;
+static uint32_t int_lat_sum_us = 0;
+static uint32_t int_lat_n = 0;
 
-static volatile int g_estado = EST_REPOSO;
-static volatile int g_sel = -1;              /* -1 ninguno, 0 FOC1, 1 FOC2 */
-static volatile int g_escalon = 0;
-static volatile int g_sentido = +1;          /* +1 / -1 */
-static volatile int g_pico_queda_s = 0;      /* segundos que le quedan al pico */
+static volatile bool reset_seen = false;
 
-/* ---- Ordenes (teclado -> lazo) y avisos (lazo -> informe) ---- */
-typedef enum {
-    ORD_ARMAR, ORD_SEL1, ORD_SEL2, ORD_GIRAR, ORD_PARAR, ORD_SUBIR, ORD_BAJAR, ORD_INVERTIR
-} orden_t;
+/* Eventos de transporte SHTP (anadido para la repeticion a 3 MHz): el aviso
+ * suelto de sh2_event_cb se puede perder en un volcado largo; la cuenta va en
+ * cada resumen. BAD_SN (6) es el que pide el criterio del cambio de reloj. */
+static uint32_t shtp_eventos = 0;
+static uint32_t shtp_bad_sn = 0;
 
-typedef enum {
-    AV_ARMADO, AV_ARMADO_FALLO, AV_SEL, AV_GIRA, AV_PARA, AV_UQ, AV_SENTIDO, AV_PICO_FIN, AV_RECHAZO
-} aviso_cod_t;
+/* Reloj REAL del SPI en kHz, el que ha podido sacar el driver (lo pide
+ * spi_device_get_actual_freq() en el arranque). El driver elige el divisor mas
+ * cercano al pedido, por arriba o por abajo (hal/esp32s3/include/hal/spi_ll.h,
+ * spi_ll_master_cal_clock), asi que el numero que se cita es este, no el
+ * pedido. 0 = no se ha podido leer. */
+static int spi_khz_real = 0;
 
-typedef enum {
-    RZ_NO_ARMADO, RZ_SIN_MOTOR, RZ_GIRANDO, RZ_YA_ARMADO, RZ_NO_GIRA, RZ_TECHO, RZ_SUELO
-} rechazo_t;
-
-typedef struct {
-    uint8_t cod;      /* aviso_cod_t */
-    int8_t  motor;    /* 0 / 1, -1 si no aplica */
-    int8_t  escalon;
-    int8_t  sentido;
-    uint8_t motivo;   /* rechazo_t, o resultado de init en AV_ARMADO_FALLO */
-} aviso_t;
-
-static QueueHandle_t q_orden = NULL;
-static QueueHandle_t q_aviso = NULL;
-
-/* ---- Estadisticas del lazo (las escribe el lazo, las recoge el informe) ---- */
-static portMUX_TYPE mux_lazo = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t lz_n = 0;            /* pasadas del lazo en la ventana */
-static uint32_t lz_dt_max_us = 0;    /* mayor separacion entre dos pasadas */
-static uint32_t lz_calc_max_us = 0;  /* mayor tiempo de move() + loopFOC() */
-
-/* ---- Estadisticas de los encoders ---- */
-typedef struct {
-    uint32_t n;          /* ventanas de 50 ms con velocidad */
-    float    suma, min, max;
-} enc_vent_t;
-
-static portMUX_TYPE mux_enc = portMUX_INITIALIZER_UNLOCKED;
-static enc_vent_t   ENC_V[2];
-static uint32_t     enc_err[2] = { 0, 0 };   /* lecturas I2C fallidas desde el arranque */
-
-/* ---- Teclado ---- */
-static bool     g_teclado_ok = false;
-static uint32_t g_teclas = 0, g_descartados = 0, g_marcas = 0;
-
-/* ------------------------------------------------------------------------- */
-
+/* Nombre del motivo de reset (enumerado esp_reset_reason_t de ESP-IDF 5.5,
+ * components/esp_system/include/esp_system.h). */
 static const char *nombre_reset(esp_reset_reason_t r)
 {
     switch (r) {
@@ -318,511 +200,354 @@ static const char *nombre_reset(esp_reset_reason_t r)
     }
 }
 
-static void avisar(aviso_cod_t cod, int motor, uint8_t motivo)
+/* --------------------------- Callbacks de SH-2 --------------------------- */
+
+/* Eventos asincronos: reset del modulo y eventos del transporte. */
+static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
 {
-    aviso_t a;
-    a.cod     = (uint8_t)cod;
-    a.motor   = (int8_t)motor;
-    a.escalon = (int8_t)g_escalon;
-    a.sentido = (int8_t)g_sentido;
-    a.motivo  = motivo;
-    (void)xQueueSend(q_aviso, &a, 0);   /* sin esperar: el lazo no se bloquea nunca */
-}
+    (void)cookie;
 
-/* ===================== TAREA DEL LAZO (nucleo 0) ========================= */
-
-/* Aplica una orden. Es lo UNICO que toca drivers y motores, y corre siempre en
- * la tarea del lazo: un solo dueno, sin carreras entre nucleos. */
-static void aplicar_orden(orden_t o, int64_t *t_pico_us)
-{
-    const int est = g_estado;
-    const int sel = g_sel;
-
-    switch (o) {
-    case ORD_ARMAR: {
-        if (est != EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_YA_ARMADO); break; }
-        uint8_t fallos = 0;
-        for (int i = 0; i < 2; i++) {
-            /* 1) latch de salida de EN a 0 ANTES de que el pin sea salida:
-             *    al convertirlo (pinMode -> gpio_config) sale ya a 0. */
-            gpio_set_level((gpio_num_t)FOC[i].en, 0);
-            DRV[i]->voltage_power_supply = V_ALIM_DECLARADA;
-            DRV[i]->voltage_limit        = V_LIMITE_DRIVER;
-            /* 2) MCPWM en su grupo (20 kHz, esp_hal_bldc_3pwm.h:20). */
-            if (DRV[i]->init(FOC[i].grupo_mcpwm) != 1 || !DRV[i]->initialized) {
-                fallos |= (uint8_t)(1u << i);
-            }
-            /* 3) deshabilitado: PWM a 0 y EN a 0. */
-            DRV[i]->disable();
-            MOT[i]->linkDriver(DRV[i]);
-            MOT[i]->controller    = MotionControlType::velocity_openloop;
-            MOT[i]->voltage_limit = UQ_ESCALON[0];
-        }
-        if (fallos == 0) {
-            g_estado = EST_ARMADO;
-            avisar(AV_ARMADO, -1, 0);
-        } else {
-            avisar(AV_ARMADO_FALLO, -1, fallos);
-        }
-        break;
-    }
-    case ORD_SEL1:
-    case ORD_SEL2:
-        if (est == EST_REPOSO)  { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO); break; }
-        if (est == EST_GIRANDO) { avisar(AV_RECHAZO, sel, RZ_GIRANDO); break; }
-        g_sel = (o == ORD_SEL1) ? 0 : 1;
-        avisar(AV_SEL, g_sel, 0);
+    switch (pEvent->eventId) {
+    case SH2_RESET:
+        reset_seen = true;
+        ESP_LOGI(TAG, "SH-2: el modulo ha anunciado su reset ('reset complete', canal 1)");
         break;
 
-    case ORD_GIRAR:
-        if (est == EST_REPOSO)  { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO); break; }
-        if (sel < 0)            { avisar(AV_RECHAZO, -1, RZ_SIN_MOTOR); break; }
-        if (est == EST_GIRANDO) { avisar(AV_RECHAZO, sel, RZ_GIRANDO); break; }
-        MOT[1 - sel]->disable();                 /* el otro, seguro que sin par */
-        g_escalon = 0;                           /* siempre se arranca en 2,0 V */
-        MOT[sel]->voltage_limit = UQ_ESCALON[0];
-        MOT[sel]->enable();                      /* EN arriba, PWM a 0 */
-        g_estado = EST_GIRANDO;
-        avisar(AV_GIRA, sel, 0);
+    case SH2_SHTP_EVENT:
+        /* Si aparecen SHTP_BAD_SN (6) o SHTP_BAD_FRAGMENT (5) de forma repetida,
+         * la lectura SPI no esta reconstruyendo bien las tramas. */
+        shtp_eventos++;
+        if (pEvent->shtpEvent == SH2_SHTP_BAD_SN) {
+            shtp_bad_sn++;
+        }
+        ESP_LOGW(TAG, "SH-2: evento de transporte SHTP %u", (unsigned)pEvent->shtpEvent);
         break;
 
-    case ORD_PARAR:
-        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO); break; }
-        motor1.disable();
-        motor2.disable();
-        g_estado = EST_ARMADO;
-        g_pico_queda_s = 0;
-        avisar(AV_PARA, sel, 0);
+    case SH2_GET_FEATURE_RESP:
+        ESP_LOGI(TAG, "SH-2: configuracion leida del sensor 0x%02X (intervalo %" PRIu32 " us)",
+                 (unsigned)pEvent->sh2SensorConfigResp.sensorId,
+                 pEvent->sh2SensorConfigResp.sensorConfig.reportInterval_us);
         break;
 
-    case ORD_SUBIR:
-    case ORD_BAJAR: {
-        if (est != EST_GIRANDO) { avisar(AV_RECHAZO, sel, RZ_NO_GIRA); break; }
-        int e = g_escalon + (o == ORD_SUBIR ? 1 : -1);
-        if (e >= N_ESCALONES) { avisar(AV_RECHAZO, sel, RZ_TECHO); break; }
-        if (e < 0)            { avisar(AV_RECHAZO, sel, RZ_SUELO); break; }
-        g_escalon = e;
-        MOT[sel]->voltage_limit = UQ_ESCALON[e];
-        if (e == N_ESCALONES - 1) *t_pico_us = esp_timer_get_time();
-        else                      g_pico_queda_s = 0;
-        avisar(AV_UQ, sel, 0);
-        break;
-    }
-    case ORD_INVERTIR:
-        /* Tambien girando: el angulo ordenado no salta, solo cambia de sentido
-         * de avance, asi que no hay escalon de tension. */
-        g_sentido = -g_sentido;
-        avisar(AV_SENTIDO, est == EST_GIRANDO ? sel : -1, 0);   /* -1: vale para el proximo g */
-        break;
-    }
-}
-
-static void tarea_lazo(void *arg)
-{
-    (void)arg;
-    int64_t t_prev = esp_timer_get_time();
-    int64_t t_pico_us = 0;
-
-    for (;;) {
-        orden_t o;
-        while (xQueueReceive(q_orden, &o, 0) == pdTRUE) {
-            aplicar_orden(o, &t_pico_us);
-        }
-
-        const int64_t t0 = esp_timer_get_time();
-        if (g_estado == EST_GIRANDO) {
-            BLDCMotor *m = MOT[g_sel];
-            /* El nucleo del ensayo, igual que el codigo del plan. */
-            m->move((float)g_sentido * W_ORDEN_RAD_S);
-            m->loopFOC();   /* sin sensor y en lazo abierto no hace nada; se deja como en el plan */
-
-            /* Pico: como mucho T_PICO_MS en 4,2 V; despues, a 2,8 V. */
-            if (g_escalon == N_ESCALONES - 1) {
-                const int64_t queda_us = (int64_t)T_PICO_MS * 1000 - (t0 - t_pico_us);
-                if (queda_us <= 0) {
-                    g_escalon = ESCALON_CONTINUO;
-                    m->voltage_limit = UQ_ESCALON[ESCALON_CONTINUO];
-                    g_pico_queda_s = 0;
-                    avisar(AV_PICO_FIN, g_sel, 0);
-                } else {
-                    g_pico_queda_s = (int)((queda_us + 999999) / 1000000);
-                }
-            }
-        }
-        const int64_t t1 = esp_timer_get_time();
-
-        const uint32_t dt   = (uint32_t)(t0 - t_prev);
-        const uint32_t calc = (uint32_t)(t1 - t0);
-        t_prev = t0;
-        portENTER_CRITICAL(&mux_lazo);
-        lz_n++;
-        if (dt > lz_dt_max_us)     lz_dt_max_us = dt;
-        if (calc > lz_calc_max_us) lz_calc_max_us = calc;
-        portEXIT_CRITICAL(&mux_lazo);
-
-        vTaskDelay(pdMS_TO_TICKS(PERIODO_LAZO_MS));
-    }
-}
-
-/* ==================== TAREA DE ENCODERS (nucleo 1) ======================= */
-
-static void tarea_encoders(void *arg)
-{
-    (void)arg;
-    AS5600 *const S[2] = { &enc1, &enc2 };
-    float   prev[2]     = { 0.0f, 0.0f };
-    bool    hay_prev[2] = { false, false };
-    double  acum[2]     = { 0.0, 0.0 };   /* angulo desenrollado (rad) */
-    double  acum_ini[2] = { 0.0, 0.0 };   /* al empezar la ventana de 50 ms */
-    int64_t t_ini[2]    = { 0, 0 };
-    int64_t t_ult[2]    = { 0, 0 };       /* instante de la ultima lectura buena */
-    int64_t t_vent      = esp_timer_get_time();
-
-    TickType_t ultimo = xTaskGetTickCount();
-    for (;;) {
-        vTaskDelayUntil(&ultimo, pdMS_TO_TICKS(PERIODO_ENC_MS));
-        const int64_t ahora = esp_timer_get_time();
-
-        for (int i = 0; i < 2; i++) {
-            const float a = S[i]->getSensorAngle();   /* RAW ANGLE en rad; -1 = error I2C */
-            if (a < 0.0f) {
-                portENTER_CRITICAL(&mux_enc);
-                enc_err[i]++;
-                portEXIT_CRITICAL(&mux_enc);
-                continue;
-            }
-            if (hay_prev[i]) {
-                /* Desenrollar: entre dos lecturas de 10 ms el eje gira 0,05 rad a
-                 * 5 rad/s; un salto de mas de media vuelta es el paso por 0/2pi. */
-                float d = a - prev[i];
-                if (d > _PI)       d -= _2PI;
-                else if (d < -_PI) d += _2PI;
-                acum[i] += d;
-            } else {
-                hay_prev[i] = true;
-                acum_ini[i] = acum[i];
-                t_ini[i]    = ahora;
-            }
-            prev[i]  = a;
-            t_ult[i] = ahora;
-        }
-
-        if (ahora - t_vent >= (int64_t)VENTANA_VEL_MS * 1000) {
-            t_vent = ahora;
-            for (int i = 0; i < 2; i++) {
-                if (!hay_prev[i] || t_ult[i] <= t_ini[i]) continue;
-                const float w = (float)((acum[i] - acum_ini[i]) / ((double)(t_ult[i] - t_ini[i]) / 1e6));
-                acum_ini[i] = acum[i];
-                t_ini[i]    = t_ult[i];
-                portENTER_CRITICAL(&mux_enc);
-                enc_vent_t *v = &ENC_V[i];
-                if (v->n == 0) { v->min = w; v->max = w; v->suma = 0.0f; }
-                v->suma += w;
-                if (w < v->min) v->min = w;
-                if (w > v->max) v->max = w;
-                v->n++;
-                portEXIT_CRITICAL(&mux_enc);
-            }
-        }
-    }
-}
-
-/* =================== TAREA DE INFORME Y TECLADO (nucleo 1) =============== */
-
-static void ayuda(void)
-{
-    ESP_LOGI(TAG, "TECLAS: i ARMAR (iniciar drivers, EN a 0) | 1/2 elegir FOC1/FOC2 (parado) | g GIRAR (2,0 V) | "
-                  "+/- escalon de Uq (2,0/2,8/4,2 V) | r invertir sentido | ESPACIO parar | m MARCA | h ayuda");
-}
-
-static const char *texto_rechazo(uint8_t m)
-{
-    switch (m) {
-    case RZ_NO_ARMADO: return "no esta armado: pulsa i primero";
-    case RZ_SIN_MOTOR: return "no hay motor elegido: pulsa 1 o 2";
-    case RZ_GIRANDO:   return "esta girando: para primero con ESPACIO";
-    case RZ_YA_ARMADO: return "ya estaba armado";
-    case RZ_NO_GIRA:   return "no esta girando: pulsa g";
-    case RZ_TECHO:     return "ya esta en el escalon mas alto (4,2 V, limite de pico)";
-    case RZ_SUELO:     return "ya esta en el escalon mas bajo (2,0 V)";
-    default:           return "?";
-    }
-}
-
-static void imprimir_avisos(void)
-{
-    aviso_t a;
-    while (xQueueReceive(q_aviso, &a, 0) == pdTRUE) {
-        const char *mot = (a.motor >= 0 && a.motor < 2) ? FOC[a.motor].nombre : "-";
-        switch (a.cod) {
-        case AV_ARMADO:
-            ESP_LOGW(TAG, "ARMADO: FOC1 en MCPWM grupo 0, FOC2 en grupo 1, los dos DESHABILITADOS (EN mandadas a 0, "
-                          "sin par). V_alim declarada %.1f V, limite del driver %.1f V. Elige motor con 1 o 2",
-                     (double)V_ALIM_DECLARADA, (double)V_LIMITE_DRIVER);
-            break;
-        case AV_ARMADO_FALLO:
-            ESP_LOGE(TAG, "ARMADO FALLIDO: init() del driver ha devuelto error en %s%s. EN a 0. Trae este volcado",
-                     (a.motivo & 1) ? "FOC1 " : "", (a.motivo & 2) ? "FOC2" : "");
-            break;
-        case AV_SEL:
-            ESP_LOGI(TAG, "elegido %s (IN %d/%d/%d, EN GPIO%d). El multimetro en serie va en la alimentacion de ESTE driver",
-                     mot, FOC[a.motor].in1, FOC[a.motor].in2, FOC[a.motor].in3, FOC[a.motor].en);
-            break;
-        case AV_GIRA:
-            ESP_LOGW(TAG, "GIRANDO %s: lazo abierto a %+.1f rad/s, Uq %.1f V (escalon 1/%d), EN GPIO%d a 1",
-                     mot, (double)(a.sentido * W_ORDEN_RAD_S), (double)UQ_ESCALON[0], N_ESCALONES, FOC[a.motor].en);
-            break;
-        case AV_PARA:
-            ESP_LOGW(TAG, "PARADO: EN de los dos a 0, motores sin par (giran a mano). La bateria SIGUE en el driver");
-            break;
-        case AV_UQ:
-            if (a.escalon == N_ESCALONES - 1) {
-                ESP_LOGW(TAG, "%s: Uq -> %.1f V (escalon %d/%d) = LIMITE DE PICO: vuelve solo a %.1f V en %d s",
-                         mot, (double)UQ_ESCALON[a.escalon], a.escalon + 1, N_ESCALONES,
-                         (double)UQ_ESCALON[ESCALON_CONTINUO], T_PICO_MS / 1000);
-            } else {
-                ESP_LOGW(TAG, "%s: Uq -> %.1f V (escalon %d/%d)", mot, (double)UQ_ESCALON[a.escalon],
-                         a.escalon + 1, N_ESCALONES);
-            }
-            break;
-        case AV_SENTIDO:
-            ESP_LOGW(TAG, "sentido %s: w ordenada %+.1f rad/s%s", a.sentido > 0 ? "DIRECTO" : "INVERTIDO",
-                     (double)(a.sentido * W_ORDEN_RAD_S), a.motor >= 0 ? "" : " (para el proximo g)");
-            break;
-        case AV_PICO_FIN:
-            ESP_LOGW(TAG, "%s: FIN DEL PICO (%d s): Uq vuelve a %.1f V", mot, T_PICO_MS / 1000,
-                     (double)UQ_ESCALON[ESCALON_CONTINUO]);
-            break;
-        case AV_RECHAZO:
-            ESP_LOGW(TAG, "orden rechazada: %s", texto_rechazo(a.motivo));
-            break;
-        default:
-            break;
-        }
-    }
-}
-
-/* Lo que el programa MANDA a cada EN: '-' = no se toca (la sujeta la
- * resistencia de 10 k a GND), '0' o '1' = salida del ESP32. */
-static char en_mandada(int i)
-{
-    if (g_estado == EST_REPOSO) return '-';
-    if (g_estado == EST_GIRANDO && g_sel == i) return '1';
-    return '0';
-}
-
-static void texto_enc(char *buf, size_t n, int i, const enc_vent_t *v, uint32_t err)
-{
-    if (v->n == 0) {
-        snprintf(buf, n, "ENC%d sin lecturas err %" PRIu32, i + 1, err);
-    } else {
-        snprintf(buf, n, "ENC%d w %+6.2f [%+6.2f %+6.2f] rad/s (%" PRIu32 " x 50 ms) err %" PRIu32,
-                 i + 1, (double)(v->suma / (float)v->n), (double)v->min, (double)v->max, v->n, err);
-    }
-}
-
-static void texto_uq(char *buf, size_t n)
-{
-    if (g_estado != EST_GIRANDO) {
-        snprintf(buf, n, "Uq - (parado)");
-    } else if (g_pico_queda_s > 0) {
-        snprintf(buf, n, "Uq %.1f V (escalon %d/%d, PICO quedan %d s)", (double)UQ_ESCALON[g_escalon],
-                 g_escalon + 1, N_ESCALONES, g_pico_queda_s);
-    } else {
-        snprintf(buf, n, "Uq %.1f V (escalon %d/%d)", (double)UQ_ESCALON[g_escalon], g_escalon + 1, N_ESCALONES);
-    }
-}
-
-static void marca(uint32_t n)
-{
-    g_marcas++;
-    char uq[64];
-    texto_uq(uq, sizeof(uq));
-    ESP_LOGI(TAG, "MARCA %" PRIu32 " | n %" PRIu32 " | %s | motor %s | %s | sentido %s | EN1 %c EN2 %c | "
-                  "-> apunta junto a MARCA %" PRIu32 " la lectura del multimetro (con su unidad)",
-             g_marcas, n, NOMBRE_ESTADO[g_estado], g_sel >= 0 ? FOC[g_sel].nombre : "-", uq,
-             g_sentido > 0 ? "DIRECTO" : "INVERTIDO", en_mandada(0), en_mandada(1), g_marcas);
-}
-
-static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo)
-{
-    uint32_t ln, ldt, lcalc;
-    portENTER_CRITICAL(&mux_lazo);
-    ln = lz_n; ldt = lz_dt_max_us; lcalc = lz_calc_max_us;
-    lz_n = 0; lz_dt_max_us = 0; lz_calc_max_us = 0;
-    portEXIT_CRITICAL(&mux_lazo);
-
-    enc_vent_t v[2];
-    uint32_t err[2];
-    portENTER_CRITICAL(&mux_enc);
-    for (int i = 0; i < 2; i++) {
-        v[i] = ENC_V[i];
-        err[i] = enc_err[i];
-        ENC_V[i].n = 0;
-    }
-    portEXIT_CRITICAL(&mux_enc);
-
-    char uq[64], e1[96], e2[96];
-    texto_uq(uq, sizeof(uq));
-    texto_enc(e1, sizeof(e1), 0, &v[0], err[0]);
-    texto_enc(e2, sizeof(e2), 1, &v[1], err[1]);
-    const float hz = (ventana_us > 0) ? (float)ln * 1e6f / (float)ventana_us : 0.0f;
-    const bool gira = (g_estado == EST_GIRANDO);
-
-    /* Cada linea lleva TODO lo que hace falta para citarla sola (estado,
-     * tension, sentido, tick y motivo del reset): el bloque de arranque se
-     * pierde a menudo (fases 3-8). */
-    ESP_LOGI(TAG, "n %" PRIu32 " | t %.1f s | %s | motor %s | %s | w orden %+.2f rad/s | EN1 %c EN2 %c | "
-                  "lazo %.0f Hz dt max %" PRIu32 " us calc max %" PRIu32 " us | %s | %s | marcas %" PRIu32
-                  " teclas %" PRIu32 " descartados %" PRIu32 " | tick %d Hz | reset %d (%s)",
-             n, (double)(esp_timer_get_time() / 1e6), NOMBRE_ESTADO[g_estado],
-             g_sel >= 0 ? FOC[g_sel].nombre : "-", uq,
-             gira ? (double)(g_sentido * W_ORDEN_RAD_S) : 0.0, en_mandada(0), en_mandada(1),
-             (double)hz, ldt, lcalc, e1, e2, g_marcas, g_teclas, g_descartados,
-             (int)configTICK_RATE_HZ, (int)motivo, nombre_reset(motivo));
-}
-
-static void enviar(orden_t o)
-{
-    if (xQueueSend(q_orden, &o, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "cola de ordenes llena: tecla perdida, repitela");
-    }
-}
-
-static void tecla(char c, uint32_t n)
-{
-    g_teclas++;
-    switch (c) {
-    case 'i': enviar(ORD_ARMAR); break;
-    case '1': enviar(ORD_SEL1); break;
-    case '2': enviar(ORD_SEL2); break;
-    case 'g': enviar(ORD_GIRAR); break;
-    case ' ': enviar(ORD_PARAR); break;
-    case '+': enviar(ORD_SUBIR); break;
-    case '-': enviar(ORD_BAJAR); break;
-    case 'r': enviar(ORD_INVERTIR); break;
-    case 'm': marca(n); break;
-    case 'h':
-    case '?': ayuda(); break;
-    case '\r':
-    case '\n': g_teclas--; break;     /* el Intro no cuenta */
     default:
-        ESP_LOGI(TAG, "tecla '%c' (0x%02X) sin uso; h = ayuda", (c >= 32 && c < 127) ? c : '?',
-                 (unsigned)(uint8_t)c);
         break;
     }
 }
 
-static void leer_teclado(uint32_t n)
+/* Callback de informes de sensor. Aqui llega la trama ya despiezada por SH-2. */
+static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
 {
-    if (!g_teclado_ok) return;
-    /* FILTRO DE TECLAS (el de la fase 8, commit 73b74b4): el PC devuelve un
-     * trozo del texto de arranque como si fueran teclas al abrir el puerto.
-     *  (1) lo que llegue en los primeros IGNORAR_TECLAS_MS se tira;
-     *  (2) una persona no teclea mas de MAX_BYTES_LECTURA teclas en 10 ms; un
-     *      eco llega a rafagas, asi que una lectura con mas bytes se tira. */
-    uint8_t buf[64];
-    const int r = usb_serial_jtag_read_bytes(buf, sizeof(buf), 0);   /* 0 = no espera */
-    if (r <= 0) return;
-    const bool arranque = esp_timer_get_time() < (int64_t)IGNORAR_TECLAS_MS * 1000;
-    if (arranque || r > MAX_BYTES_LECTURA) {
-        g_descartados += (uint32_t)r;
-        ESP_LOGW(TAG, "DESCARTADOS %d bytes %s: no son teclas (eco del PC); total descartados %" PRIu32,
-                 r, arranque ? "en el arranque" : "de golpe en 10 ms", g_descartados);
+    (void)cookie;
+
+    sh2_SensorValue_t value;
+    if (sh2_decodeSensorEvent(&value, pEvent) != SH2_OK) {
         return;
     }
-    for (int j = 0; j < r; j++) tecla((char)buf[j], n);
+    if (value.sensorId != SH2_ROTATION_VECTOR) {
+        return;
+    }
+
+    /* Control de continuidad: el numero de secuencia sube de uno en uno; cada
+     * salto es un informe que se ha perdido (o que no se ha leido a tiempo). */
+    if (seq_valid && (uint8_t)(value.sequence - last_seq) != 1) {
+        rv_gaps++;
+    }
+    last_seq = value.sequence;
+    seq_valid = true;
+
+    last_value = value;
+    have_rv = true;
+    rv_count++;
 }
 
-static void tarea_informe(void *arg)
+/* ------------------------------ Impresion -------------------------------- */
+
+static void print_quaternion(void)
+{
+    const sh2_RotationVectorWAcc_t *q = &last_value.un.rotationVector;
+    const float R2D = 180.0f / (float)M_PI;
+
+    /*
+     * Se usan las tres funciones sueltas de euler.c y NO q_to_ypr(): en euler.h
+     * el prototipo nombra los parametros al reves que la implementacion (el 5o
+     * argumento recibe el yaw, no el roll). Con q_to_yaw/q_to_pitch/q_to_roll no
+     * hay lugar a confusion.
+     */
+    float roll  = q_to_roll(q->real, q->i, q->j, q->k) * R2D;
+    float pitch = q_to_pitch(q->real, q->i, q->j, q->k) * R2D;
+    float yaw   = q_to_yaw(q->real, q->i, q->j, q->k) * R2D;
+
+    /* Marco de referencia: el Android del datasheet (2), X a la derecha, Y hacia
+     * arriba en la cara del modulo, Z hacia fuera. El roll gira sobre X, el pitch
+     * sobre Y y el yaw sobre Z; el yaw es relativo al norte magnetico. */
+    ESP_LOGI(TAG, "RV #%" PRIu32 " q(w,i,j,k)=(%+.4f %+.4f %+.4f %+.4f) | R=%+7.2f P=%+7.2f Y=%+7.2f deg | calidad=%u/3 prec=%+.2f deg",
+             rv_count, q->real, q->i, q->j, q->k,
+             roll, pitch, yaw,
+             (unsigned)(last_value.status & 0x03), q->accuracy * R2D);
+}
+
+static void print_summary(uint32_t window_us, uint32_t reports_in_window)
+{
+    const bno08x_hal_spi_stats_t *st = bno08x_hal_spi_stats();
+
+    float hz_real = (window_us > 0) ? (reports_in_window * 1000000.0f / (float)window_us) : 0.0f;
+    uint32_t lat_med = (int_lat_n > 0) ? (int_lat_sum_us / int_lat_n) : 0;
+
+    /* int_lat_max_us es global (no se reinicia nunca): interesa el peor caso de
+     * toda la sesion. La media, en cambio, es de esta ventana de 5 s.
+     * Los cuatro ultimos campos (SPI, tick, SHTP, reset) se anaden en la
+     * repeticion a 3 MHz: dicen con que configuracion salio ESTA linea aunque se
+     * pierda el bloque de arranque. */
+    const esp_reset_reason_t motivo = esp_reset_reason();
+    ESP_LOGI(TAG, "--- %" PRIu32 " ms: %" PRIu32 " informes (pedidos %.1f Hz, medidos %.1f Hz) | huecos de secuencia %" PRIu32
+                  " | flancos H_INTN %" PRIu32 " | latencia H_INTN max %" PRIu32 " us (media %" PRIu32 " us)"
+                  " | tramas SPI %" PRIu32 " ok / %" PRIu32 " descartadas | escrituras %" PRIu32 " (aplazadas %" PRIu32
+                  ", resets %" PRIu32 ") | ultima trama %u B cabecera %02X %02X %02X %02X"
+                  " | SPI %d Hz (real %d kHz) | tick %d Hz | eventos SHTP %" PRIu32 " (BAD_SN %" PRIu32 ") | reset %d (%s)",
+             window_us / 1000, reports_in_window, (double)IMU_RV_RATE_HZ, (double)hz_real,
+             rv_gaps, st->irq_edges, int_lat_max_us, lat_med,
+             st->frames_ok, st->frames_dropped,
+             st->writes_ok, st->writes_deferred, st->resets_for_write,
+             (unsigned)st->last_len, st->last_hdr[0], st->last_hdr[1],
+             st->last_hdr[2], st->last_hdr[3],
+             (int)IMU_SPI_CLOCK_HZ, spi_khz_real, (int)configTICK_RATE_HZ, shtp_eventos, shtp_bad_sn,
+             (int)motivo, nombre_reset(motivo));
+
+    int_lat_sum_us = 0;
+    int_lat_n = 0;
+}
+
+/* ------------------------ Tarea de servicio (INT) ------------------------ */
+
+/*
+ * Vacia SHTP mientras el modulo siga pidiendo atencion.
+ * H_INTN se libera en cuanto el BNO085 ve CS, asi que tras una lectura puede
+ * volver a bajar en ~1 us si le queda algo por entregar: de ahi el bucle.
+ */
+static void drain_pending_reports(void)
+{
+    /* Latencia de atencion de H_INTN: del flanco de bajada al momento de empezar
+     * a atenderlo. Es la medida que se compara con el limite de ~10 ms del
+     * datasheet (1.2.4.1) y la que hay que anotar en el plan de pruebas. */
+    uint32_t lat = (uint32_t)esp_timer_get_time() - bno08x_hal_spi_last_edge_us();
+    if (lat < 0x7FFFFFFF) {
+        if (lat > int_lat_max_us) {
+            int_lat_max_us = lat;
+        }
+        int_lat_sum_us += lat;
+        int_lat_n++;
+    }
+
+    int guard = 0;
+    while (gpio_get_level(IMU_INT_GPIO) == 0 && guard++ < 32) {
+        sh2_service();
+    }
+    /* Un servicio mas: cubre el caso de haber terminado justo en el flanco. Si no
+     * hay nada, read() devuelve 0 sin tocar el bus. */
+    sh2_service();
+}
+
+static void imu_task(void *arg)
 {
     (void)arg;
-    const esp_reset_reason_t motivo = esp_reset_reason();
-    uint32_t n = 1;
-    int64_t t_inf = esp_timer_get_time();
 
-    TickType_t ultimo = xTaskGetTickCount();
-    for (;;) {
-        vTaskDelayUntil(&ultimo, pdMS_TO_TICKS(PERIODO_TECLADO_MS));
-        leer_teclado(n);
-        imprimir_avisos();
-        const int64_t ahora = esp_timer_get_time();
-        if (ahora - t_inf >= (int64_t)PERIODO_INFORME_MS * 1000) {
-            informar(n, ahora - t_inf, motivo);
-            t_inf = ahora;
-            n++;
+    /* La tarea entrega su handle al hal: desde este momento el ISR de H_INTN la
+     * despierta con vTaskNotifyGiveFromISR. */
+    bno08x_hal_spi_set_int_task(xTaskGetCurrentTaskHandle());
+    ESP_LOGI(TAG, "tarea de servicio lista; esperando avisos de H_INTN (GPIO%d)", (int)IMU_INT_GPIO);
+
+    /* Vaciar lo que pudiera haber llegado entre la configuracion del sensor y el
+     * registro del handle: si H_INTN ya esta en bajo, no habra flanco nuevo que
+     * esperar. */
+    drain_pending_reports();
+
+    int64_t  t_print      = esp_timer_get_time();
+    int64_t  t_summary    = t_print;
+    uint32_t summary_base = rv_count;
+
+    while (true) {
+        /*
+         * Espera REAL a la interrupcion. El tope de 1 s no es un sondeo: es una
+         * red de seguridad para que, si el modulo deja de avisar, se vea por
+         * consola en vez de quedarse el programa callado.
+         */
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
+            ESP_LOGW(TAG, "1 s sin flanco en H_INTN: no llegan informes (sensor parado o "
+                          "interrupcion perdida)");
+        }
+
+        drain_pending_reports();
+
+        int64_t now = esp_timer_get_time();
+
+        if (have_rv && (now - t_print) >= IMU_PRINT_PERIOD_US) {
+            print_quaternion();
+            t_print = now;
+        }
+        if ((now - t_summary) >= IMU_SUMMARY_PERIOD_US) {
+            uint32_t window_us = (uint32_t)(now - t_summary);
+            print_summary(window_us, rv_count - summary_base);
+            t_summary = now;
+            summary_base = rv_count;
         }
     }
 }
 
-static bool teclado_init(void)
-{
-    if (!usb_serial_jtag_is_driver_installed()) {
-        usb_serial_jtag_driver_config_t cfg = {};
-        cfg.tx_buffer_size = 1024;
-        cfg.rx_buffer_size = 256;
-        const esp_err_t r = usb_serial_jtag_driver_install(&cfg);
-        if (r != ESP_OK) {
-            ESP_LOGE(TAG, "no se ha podido instalar el driver del USB nativo (%s): SIN TECLADO, los motores "
-                          "no se pueden armar", esp_err_to_name(r));
-            return false;
-        }
-    }
-    usb_serial_jtag_vfs_use_driver();   /* logs y teclas por el mismo driver (fase 8) */
-    return true;
-}
-
-/* ================================ main ==================================== */
+/* --------------------------------- main ---------------------------------- */
 
 extern "C" void app_main(void)
 {
-    esp_chip_info_t chip;
-    esp_chip_info(&chip);
-    const esp_reset_reason_t motivo = esp_reset_reason();
-
-    ESP_LOGI(TAG, "=== FASE 9: driver FOC en vacio (SimpleFOC Mini + GM3506), lazo abierto, un motor cada vez ===");
-    ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)", esp_get_idf_version(),
-             (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100), (unsigned)chip.cores);
-    ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s", (int)motivo, nombre_reset(motivo));
-    ESP_LOGI(TAG, "tick FreeRTOS %d Hz: pdMS_TO_TICKS(%d) = %u tick(s) -> el lazo duerme %d ms por pasada",
-             (int)configTICK_RATE_HZ, PERIODO_LAZO_MS, (unsigned)pdMS_TO_TICKS(PERIODO_LAZO_MS),
-             (int)(pdMS_TO_TICKS(PERIODO_LAZO_MS) * portTICK_PERIOD_MS));
-    for (int i = 0; i < 2; i++) {
-        ESP_LOGI(TAG, "%s: IN1/IN2/IN3 = GPIO %d/%d/%d, EN = GPIO%d, MCPWM grupo %d", FOC[i].nombre,
-                 FOC[i].in1, FOC[i].in2, FOC[i].in3, FOC[i].en, FOC[i].grupo_mcpwm);
+    /* DIAGNOSTICO (09/10/2026): espera antes de tocar la IMU. Al arrancar, el
+     * USB nativo se vuelve a enumerar y el monitor tarda ~0,5 s en engancharse:
+     * en los volcados del 09/10 se perdio todo lo anterior a ~600 ms, que es
+     * justo donde el hal cuenta que ve. Con 5 s de espera, el monitor ya esta
+     * escuchando cuando empieza el ensayo. No cambia nada de lo que se mide. */
+    for (int s = 5; s > 0; s--) {
+        ESP_LOGI(TAG, "el ensayo de la IMU empieza en %d s (espera para que el monitor se enganche)", s);
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
-    ESP_LOGI(TAG, "motor: %d pares de polos, lazo abierto a %.1f rad/s | escalera Uq %.1f / %.1f / %.1f V "
-                  "(pico %d s) | V_alim declarada %.1f V | limite del driver %.1f V",
-             PARES_POLOS, (double)W_ORDEN_RAD_S, (double)UQ_ESCALON[0], (double)UQ_ESCALON[1],
-             (double)UQ_ESCALON[2], T_PICO_MS / 1000, (double)V_ALIM_DECLARADA, (double)V_LIMITE_DRIVER);
-    ESP_LOGW(TAG, "REPOSO: EN1 (GPIO4) y EN2 (GPIO15) SIN TOCAR hasta pulsar i. Las sujeta a 0 V la resistencia "
-                  "de 10 k de la placa: es el momento de medirlas, y los motores deben girar libres a mano");
 
-    q_orden = xQueueCreate(8, sizeof(orden_t));
-    q_aviso = xQueueCreate(16, sizeof(aviso_t));
-    if (q_orden == NULL || q_aviso == NULL) {
-        ESP_LOGE(TAG, "no se han podido crear las colas: el programa se queda en REPOSO");
+    ESP_LOGI(TAG, "=== fase 7: BNO085 por SPI (repeticion a %d Hz para la fase 9, tick %d Hz) ===",
+             (int)IMU_SPI_CLOCK_HZ, (int)configTICK_RATE_HZ);
+    ESP_LOGI(TAG, "cableado: SCK=%d MISO=%d MOSI=%d CS=%d INT=%d RST=%d (rojo y negro son SENAL)",
+             (int)IMU_SCK_GPIO, (int)IMU_MISO_GPIO, (int)IMU_MOSI_GPIO,
+             (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO);
+
+    /* 1) hal SPI: bus + dispositivo + pines. */
+    bno08x_hal_spi_config_t cfg = {
+        .host      = IMU_SPI_HOST,
+        .sck_pin   = IMU_SCK_GPIO,
+        .miso_pin  = IMU_MISO_GPIO,
+        .mosi_pin  = IMU_MOSI_GPIO,
+        .cs_pin    = IMU_CS_GPIO,
+        .intn_pin  = IMU_INT_GPIO,
+        .rst_pin   = IMU_RST_GPIO,
+        .clock_hz  = IMU_SPI_CLOCK_HZ,
+    };
+    sh2_Hal_t *hal = bno08x_hal_spi_init(&cfg);
+    if (hal == nullptr) {
+        ESP_LOGE(TAG, "no se ha podido inicializar el bus SPI");
         return;
     }
 
-    /* Encoders (instrumento). Si uno falla, la clase lo dice y sus lecturas
-     * cuentan como error; el ensayo de los motores sigue. */
-    ESP_LOGI(TAG, "encoders: ENC1 I2C_NUM_0 SCL 41 SDA 42 | ENC2 I2C_NUM_1 SCL 39 SDA 40 (solo miden, no estan en el lazo)");
-    enc1.init();
-    enc2.init();
+    /* Reloj real (anadido en la repeticion a 3 MHz). El sh2_Hal_t que devuelve
+     * el hal es el PRIMER campo de bno08x_hal_spi_context_t (bno08x_hal_spi.h),
+     * y el propio hal hace este mismo molde en hal_open(): asi se llega al
+     * dispositivo SPI sin tocar el componente. */
+    {
+        const bno08x_hal_spi_context_t *ctx = (const bno08x_hal_spi_context_t *)hal;
+        if (spi_device_get_actual_freq(ctx->spi, &spi_khz_real) != ESP_OK) {
+            spi_khz_real = 0;
+        }
+        ESP_LOGI(TAG, "reloj SPI pedido %d Hz, real %d kHz (techo del BNO085: %d Hz)",
+                 (int)IMU_SPI_CLOCK_HZ, spi_khz_real, (int)BNO08X_SPI_MAX_CLOCK_HZ);
+    }
 
-    g_teclado_ok = teclado_init();
-    ESP_LOGI(TAG, "teclado por el USB nativo: %s", g_teclado_ok ? "OK" : "NO");
-    ayuda();
-    ESP_LOGW(TAG, "SEGURIDAD: ESPACIO quita el par, NO la tension. Si algo huele, quema al tacto o suena raro: "
-                  "QUITA LA BATERIA");
-
-    /* Lazo en el nucleo 0 con prioridad alta; encoders e informe en el 1. */
-    if (xTaskCreatePinnedToCore(tarea_lazo, "lazo", 4096, NULL, 5, NULL, 0) != pdPASS ||
-        xTaskCreatePinnedToCore(tarea_encoders, "enc", 4096, NULL, 4, NULL, 1) != pdPASS ||
-        xTaskCreatePinnedToCore(tarea_informe, "informe", 6144, NULL, 2, NULL, 1) != pdPASS) {
-        ESP_LOGE(TAG, "no se han podido crear las tareas");
+    /* 2) SH-2: hal_open() hace el pulso de reset y espera a que el modulo baje
+     * H_INTN; despues se espera el anuncio de reset (200 ms de tope). */
+    int rc = sh2_open(hal, sh2_event_cb, nullptr);
+    if (rc != SH2_OK) {
+        ESP_LOGE(TAG, "sh2_open ha fallado (%d): el modulo no ha dado senales de vida", rc);
         return;
     }
-    ESP_LOGI(TAG, "app_main termina; una linea de resumen por segundo desde la tarea 'informe'");
+    if (!reset_seen) {
+        /* El modulo no ha anunciado su reset. No se sigue: sin enlace no tiene
+         * sentido configurar sensores. Causas tipicas, por orden de probabilidad:
+         * CS que no llega, MISO/MOSI cambiados, PS0/PS1 sin 3,3 V o el modulo sin
+         * alimentacion. */
+        ESP_LOGE(TAG, "el modulo no ha anunciado su reset en 200 ms: ENLACE SPI CAIDO.");
+        ESP_LOGE(TAG, "  revisar: CS(10 blanco) -> H_CSN, MISO(11 verde) -> H_MISO, "
+                      "MOSI(13 azul) -> H_MOSI, SCK(12 amarillo) -> H_SCK, masa comun");
+        ESP_LOGE(TAG, "  y PS0 y PS1 a 3,3 V (sin ellos el modulo no arranca en modo SPI)");
+        /* DIAGNOSTICO (09/10/2026): que ha visto el transporte, repetido cada
+         * 2 s para que salga en el volcado aunque el monitor llegue tarde.
+         * Como leerlo (junto con los avisos del hal que salen justo antes):
+         * "trama de 32767 B" = cabecera FF FF, MISO leido siempre en alto
+         * (cable de MISO abierto o CS que no llega al modulo); "cabecera SHTP
+         * inverosimil: 00 00 00 00" = MISO siempre en bajo; tramas ok > 0 sin
+         * reset = llegan tramas pero no la del reset (la cabecera de esta
+         * linea es la de la ultima trama BUENA); flancos H_INTN = cuantas veces
+         * ha pedido atencion el modulo. */
+        for (;;) {
+            const bno08x_hal_spi_stats_t *st = bno08x_hal_spi_stats();
+            ESP_LOGE(TAG, "DIAG | t %.1f s | SPI %d Hz (real %d kHz) | tick %d Hz | flancos H_INTN %" PRIu32
+                          " | H_INTN ahora %d | tramas %" PRIu32 " ok / %" PRIu32 " descartadas | ultima trama ok %u B"
+                          " cabecera %02X %02X %02X %02X | escrituras %" PRIu32 " (aplazadas %" PRIu32 ", resets %" PRIu32 ")"
+                          " | eventos SHTP %" PRIu32 " | reset %d (%s)",
+                     (double)(esp_timer_get_time() / 1e6), (int)IMU_SPI_CLOCK_HZ, spi_khz_real,
+                     (int)configTICK_RATE_HZ, st->irq_edges, gpio_get_level(IMU_INT_GPIO),
+                     st->frames_ok, st->frames_dropped, (unsigned)st->last_len,
+                     st->last_hdr[0], st->last_hdr[1], st->last_hdr[2], st->last_hdr[3],
+                     st->writes_ok, st->writes_deferred, st->resets_for_write, shtp_eventos,
+                     (int)esp_reset_reason(), nombre_reset(esp_reset_reason()));
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+    }
+
+    /* 3) Callback de informes y activacion del vector de rotacion a 100 Hz.
+     * El ORDEN importa con este hardware: la primera escritura al modulo tiene
+     * que abrirse la ventana con un reset por NRST (ver el hal SPI), y cualquier
+     * cosa que se le pregunte antes obliga a ese reset despues, borrando la
+     * configuracion. Configurando primero, el modulo empieza a entregar informes
+     * y H_INTN se activa a 100 Hz: desde ahi las escrituras ya tienen ventana
+     * propia y no hace falta resetear nada. */
+    sh2_setSensorCallback(on_sensor, nullptr);
+
+    sh2_SensorConfig_t rv_cfg;
+    memset(&rv_cfg, 0, sizeof(rv_cfg));
+    rv_cfg.reportInterval_us = IMU_RV_PERIOD_US;   /* 10 000 us = 100 Hz */
+
+    rc = sh2_setSensorConfig(SH2_ROTATION_VECTOR, &rv_cfg);
+    if (rc != SH2_OK) {
+        ESP_LOGE(TAG, "no se ha podido activar el vector de rotacion (%d)", rc);
+        return;
+    }
+    ESP_LOGI(TAG, "vector de rotacion activado a %d Hz (intervalo %d us)",
+             (int)IMU_RV_RATE_HZ, (int)IMU_RV_PERIOD_US);
+
+    /* 4) Esperar al primer informe. Lo sirve esta misma tarea, porque la tarea de
+     * servicio todavia no existe (dos contextos sirviendo el mismo hub a la vez
+     * seria un problema). Si el primer informe no llega, no hay nada que medir y
+     * se dice por consola en vez de crear una tarea que no va a imprimir nada. */
+    int64_t t_wait = esp_timer_get_time();
+    while (!have_rv && (esp_timer_get_time() - t_wait) < IMU_FIRST_REPORT_TIMEOUT_US) {
+        sh2_service();
+        vTaskDelay(1);
+    }
+    if (!have_rv) {
+        ESP_LOGE(TAG, "no ha llegado ningun informe de rotacion en %d s: el sensor no se ha "
+                      "activado (revisar el log del hal por si no hubo ventana de escritura)",
+                 (int)(IMU_FIRST_REPORT_TIMEOUT_US / 1000000));
+        return;
+    }
+    ESP_LOGI(TAG, "primer informe de rotacion %lld ms despues de activar el sensor",
+             (esp_timer_get_time() - t_wait) / 1000);
+
+    /* 5) Identificacion del sensor hub: dato para el registro del ensayo. Se
+     * pregunta AHORA, con el modulo entregando informes, porque asi la escritura
+     * ya tiene ventana. (sh2_getProdIds() no lleva tope de tiempo propio: su
+     * operacion espera indefinidamente, y por eso no se llama antes.) */
+    sh2_ProductIds_t ids;
+    rc = sh2_getProdIds(&ids);
+    if (rc == SH2_OK) {
+        for (unsigned i = 0; i < ids.numEntries; i++) {
+            const sh2_ProductId_t *p = &ids.entry[i];
+            ESP_LOGI(TAG, "producto %u: SW v%u.%u.%u (parte 0x%08" PRIX32 ", build 0x%08" PRIX32
+                          ", causa de reset %u)",
+                     i, p->swVersionMajor, p->swVersionMinor, p->swVersionPatch,
+                     p->swPartNumber, p->swBuildNumber, p->resetCause);
+        }
+    } else {
+        ESP_LOGW(TAG, "sin respuesta al Product ID (%d): sigo, pero apunta el aviso", rc);
+    }
+
+    /* 6) Tarea de servicio, anclada al nucleo 1 (la tarea principal y, mas
+     * adelante, el lazo de control se quedan en el 0). Se crea la ultima: desde
+     * aqui el unico que sirve el hub es ella. */
+    if (xTaskCreatePinnedToCore(imu_task, "imu_task", 4096, nullptr, 10, nullptr, 1) != pdPASS) {
+        ESP_LOGE(TAG, "no se ha podido crear la tarea de servicio");
+        return;
+    }
+
+    ESP_LOGI(TAG, "app_main termina; el ensayo sigue en imu_task");
 }
