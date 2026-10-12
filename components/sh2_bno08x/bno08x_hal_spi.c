@@ -276,12 +276,13 @@ static int hal_open(sh2_Hal_t *self)
                           "VCC/GND y los seis cables (CS, SCK, MISO, MOSI)");
             return -1;
         }
-        /* El tick son 10 ms (CONFIG_FREERTOS_HZ=100): la medida tiene esa
-         * granularidad, de sobra para un dato de banco. */
+        /* Se espera de tick en tick: la medida tiene la granularidad de un
+         * tick (1 ms con CONFIG_FREERTOS_HZ=1000; eran 10 ms con 100 Hz hasta
+         * el commit f2fc35f), de sobra para un dato de banco. */
         vTaskDelay(1);
     }
-    ESP_LOGI(TAG, "reset OK: el modulo pide atencion %.0f ms despues de liberar RST (tick=10 ms)",
-             (esp_timer_get_time() - t0) / 1000.0);
+    ESP_LOGI(TAG, "reset OK: el modulo pide atencion %.0f ms despues de liberar RST (tick=%u ms)",
+             (esp_timer_get_time() - t0) / 1000.0, (unsigned)portTICK_PERIOD_MS);
 
     return 0;   /* SH2_OK */
 }
