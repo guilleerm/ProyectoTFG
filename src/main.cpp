@@ -16,13 +16,20 @@
  *
  *  QUE HACE ESTE PROGRAMA (resumen para poder defenderlo)
  *  ---------------------------------------------------------------------------
- *  1) ARRANQUE DE PRODUCCION, sin calibrar: llama a inizFOC(cero, sentido) con
+ *  1) ARRANQUE DE PRODUCCION, sin calibrar: llama a initFOC(cero, sentido) con
  *     los valores MEDIDOS en la fase 10 (FOC1 2,1936 rad, FOC2 1,1167 rad, los
  *     dos CCW). La libreria ve los dos datos puestos y se salta las dos
  *     busquedas ("MOT: Skip dir calib." y "MOT: Skip offset calib."): el motor
  *     NO se mueve al arrancar. Es el objetivo final del TFG y aqui se demuestra
  *     por primera vez. El programa mide y imprime lo que dura (init() +
- *     initFOC()), que con las esperas de la libreria son ~2 s.
+ *     initFOC()), que con las esperas de la libreria son ~2 s POR MOTOR (~4 s
+ *     los dos; medido el 12/10/2026: init 1000+999 ms y initFOC 1003+1003 ms).
+ *     OJO CON LA PRUEBA, que el banco del 12/10 dejo clara: `MOT: Align sensor.`
+ *     SIEMPRE sale (es el mensaje de entrada de alignSensor(), que initFOC()
+ *     llama tambien en produccion); lo que NO puede salir es
+ *     `MOT: sensor_direction==...`, `MOT: PP check:` ni `MOT: Zero elec. angle:`
+ *     (las tres solo se imprimen cuando la libreria busca de verdad), y el eje
+ *     no puede moverse.
  *  2) LAZO DE POSICION CON LOS DOS MOTORES A LA VEZ: cada pasada lee los dos
  *     encoders (uno por bus I2C) y aplica Uq a los dos drivers (uno por grupo
  *     MCPWM). Objetivo = la posicion del eje al cerrar; 'a' alterna +20 grados.
@@ -1418,8 +1425,11 @@ static void imprimir_avisos(void)
             break;
         case AV_ARRANCANDO:
             ESP_LOGW(TAG, "ARRANQUE DE PRODUCCION: init() + initFOC(%.4f rad, %s) y initFOC(%.4f rad, %s) "
-                          "SIN CALIBRAR. El motor NO debe moverse: si aparece 'MOT: Align sensor' con barrido, "
-                          "los valores de produccion no se han aplicado y NO se sigue",
+                          "SIN CALIBRAR. El motor NO debe moverse. En el log tienen que salir 'MOT: Skip dir "
+                          "calib.' y 'MOT: Skip offset calib.'; lo que NO puede salir es "
+                          "'MOT: sensor_direction==...', 'MOT: PP check:' ni 'MOT: Zero elec. angle:' (esas tres "
+                          "solo se imprimen cuando la libreria BUSCA, que es lo que aqui no debe pasar) ni "
+                          "moverse el eje. Si pasa cualquiera de las dos cosas, NO se sigue",
                      (double)ZERO_ELECTRICO[0], nombre_sentido((int)SENTIDO_PRODUCCION),
                      (double)ZERO_ELECTRICO[1], nombre_sentido((int)SENTIDO_PRODUCCION));
             break;
