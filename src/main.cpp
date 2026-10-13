@@ -76,9 +76,12 @@
  *     13/10/2026 (decision del alumno, no hay fuente para llegar ahi). Queda el
  *     aviso a 10,5 V de la fase 11, que solo imprime.
  *   - NO hay core dump en flash (criterio 4 sustituido, ver arriba).
- *   - El periodo del lazo SIGUE SIN GUARDARSE entre arranques: cada encendido
- *     vuelve a 1 ms y hay que pulsar 't' DOS veces (1 -> 2 -> 3) y comprobar
- *     que la linea A dice `lazo 3 ms (333 Hz)` (decision de la fase 11).
+ *   - El periodo y la P NO se guardan en la NVS: son constantes del programa.
+ *     Desde el 13/10/2026 el programa ARRANCA con el lazo a 3 ms (decision de
+ *     la fase 11) y la P del PID de velocidad a 0,15 (decision del alumno en
+ *     la fase 12: a 3 ms, con P 0,9 / 0,6 los dos motores oscilan tras un paso
+ *     de +20 grados; con 0,15 llegan y se quedan). 't' y 'p'/'o' siguen
+ *     cambiandolos en caliente, pero cada encendido vuelve a 3 ms y P 0,15.
  *
  *  LO QUE LLEGA YA MEDIDO Y NO SE VUELVE A DERIVAR
  *  ---------------------------------------------------------------------------
@@ -135,7 +138,11 @@
  *  GANANCIAS: PUNTO DE PARTIDA (test oficial del componente), NO DATO DEL MOTOR
  *  ---------------------------------------------------------------------------
  *   PID_velocity P 0,9 / I 2,2, Tf 0,05 s; P_angle P 15,5 / D 0,05;
- *   velocity_limit 10 rad/s. 'p' baja la P por escalones y 'o' la sube.
+ *   velocity_limit 10 rad/s (pensadas para un lazo a 1 kHz). A 3 ms la P de
+ *   ARRANQUE es 0,15, el escalon mas bajo (ver arriba): no es una sintonia,
+ *   es la primera P de la escalera con la que el paso de +20 grados no oscila
+ *   en el banco, con las ruedas libres. 'o' sube la P por escalones y 'p' la
+ *   baja.
  *
  *  SEGURIDAD (lo que hace el programa; lo que hace el alumno va en el plan)
  *  ---------------------------------------------------------------------------
@@ -155,7 +162,7 @@
  *     g        ARRANQUE DE PRODUCCION con lo LEIDO de la NVS + LAZO
  *     a        objetivo: 0 / +20 grados
  *     +/-      escalon del limite de Uq (2,0 / 2,8 / 4,2 V; 4,2 = pico 10 s)
- *     t        periodo del lazo: 1 -> 2 -> 3 -> 5 ms (DOS veces = 3 ms)
+ *     t        periodo del lazo: 3 -> 5 -> 1 -> 2 -> 3 ms (arranca en 3 ms)
  *     b        ENSAYO DE 10 MINUTOS (los dos motores + los servos en marcha)
  *     1 / 2    ENSAYO DE MOTOR BLOQUEADO de FOC1 / FOC2 (3 s, Uq 2,8 V)
  *     s        servos: engancharlos al neutro / soltarles el pulso
@@ -241,6 +248,7 @@ static const float UQ_ESCALON[] = { 2.0f, 2.8f, 4.2f };
 /* Ganancias: punto de partida (ver la cabecera) */
 static const float P_VEL_ESCALON[] = { 0.9f, 0.6f, 0.4f, 0.25f, 0.15f };
 #define N_P_VEL            5
+#define P_VEL_INICIAL      4            /* indice de 0,15: decision del alumno (fase 12, 13/10/2026) */
 #define I_VEL              2.2f
 #define TF_VEL_S           0.05f
 #define P_ANG              15.5f
@@ -279,7 +287,7 @@ static const float P_VEL_ESCALON[] = { 0.9f, 0.6f, 0.4f, 0.25f, 0.15f };
  * caso del desglose y cuantas pasadas no caben. */
 static const int PERIODO_MS[] = { 1, 2, 3, 5 };
 #define N_PERIODOS         4
-#define PERIODO_INICIAL    0            /* 1 ms: el de las fases 9 y 10, para poder comparar */
+#define PERIODO_INICIAL    2            /* 3 ms: decision de la fase 11; de arranque desde el 13/10/2026 */
 #define MARGEN_CABE        0.8f         /* el criterio del plan: calc <= 0,8 * periodo */
 
 /* -------------------------------- Servos --------------------------------- */
@@ -450,7 +458,7 @@ static const char *const NOMBRE_ESTADO[] = { "REPOSO", "ARMADO", "ARRANCANDO", "
 
 static volatile int  g_estado = EST_REPOSO;
 static volatile int  g_escalon = ESCALON_ARRANQUE;
-static volatile int  g_p_idx = 0;
+static volatile int  g_p_idx = P_VEL_INICIAL;
 static volatile int  g_periodo = PERIODO_INICIAL;   /* indice en PERIODO_MS */
 static volatile int  g_obj_20 = 0;                  /* 0: posicion inicial, 1: +20 grados */
 static volatile int  g_pico_queda_s = 0;
@@ -937,7 +945,7 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
             m->controller        = MotionControlType::angle;
             m->torque_controller = TorqueControlType::voltage;   /* sin sensor de corriente */
             m->foc_modulation    = FOCModulationType::SinePWM;   /* la validada en la fase 9 */
-            m->PID_velocity.P    = P_VEL_ESCALON[0];
+            m->PID_velocity.P    = P_VEL_ESCALON[g_p_idx];   /* 0,15 al encender */
             m->PID_velocity.I    = I_VEL;
             m->PID_velocity.D    = 0.0f;
             m->LPF_velocity.Tf   = TF_VEL_S;
@@ -1725,11 +1733,11 @@ static void imprimir_avisos(void)
             ESP_LOGW(TAG, "LAZO CERRADO: los DOS motores sujetan la posicion actual. Arranque de produccion: "
                           "init() %d+%d ms, initFOC() %d+%d ms (esperado ~2000 ms en total, sin movimiento). "
                           "Aplicado (leido de la libreria tras initFOC): FOC1 %s cero %.4f rad, FOC2 %s cero %.4f "
-                          "rad. Uq max %.1f V. Pulsa t DOS veces (3 ms), a (+20 grados), b (ensayo), 1/2 (bloqueo)",
+                          "rad. Uq max %.1f V. Lazo a %d ms, P vel %.2f (en vigor). Pulsa a (+20 grados), b (ensayo), 1/2 (bloqueo)",
                      PROD[0].ms_init, PROD[1].ms_init, PROD[0].ms_initfoc, PROD[1].ms_initfoc,
                      nombre_sentido(PROD[0].sentido), (double)PROD[0].cero,
                      nombre_sentido(PROD[1].sentido), (double)PROD[1].cero,
-                     (double)UQ_ESCALON[g_escalon]);
+                     (double)UQ_ESCALON[g_escalon], PERIODO_MS[g_periodo], (double)P_VEL_ESCALON[g_p_idx]);
             break;
         case AV_PARA:
             ESP_LOGW(TAG, "PARADO: EN de los dos a 0 (sin par), servos sin pulsos, ensayo cancelado. "
@@ -1919,7 +1927,7 @@ static void enviar(orden_t o)
 static void ayuda(void)
 {
     ESP_LOGI(TAG, "TECLAS: i ARMAR | n grabar NVS / N borrar NVS (motores parados) | g ARRANQUE DE PRODUCCION (con "
-                  "la NVS) + LAZO | t periodo (1/2/3/5 ms: DOS veces = 3 ms) | a objetivo 0/+20 grados | "
+                  "la NVS) + LAZO | t periodo (arranca en 3 ms; 3/5/1/2 ms) | a objetivo 0/+20 grados | "
                   "+/- Uq max (2,0/2,8/4,2 V) | b ENSAYO 10 MIN | 1 / 2 BLOQUEO de FOC1 / FOC2 (3 s, 2,8 V) | "
                   "s servos enganchar/soltar | v barrido lento | w barrido rapido | z vigilante I2C ON/OFF | "
                   "m MARCA | j resumen | P P panico de prueba (motores parados) | ESPACIO parar | h ayuda");
@@ -2179,7 +2187,7 @@ extern "C" void app_main(void)
                   "P_angle %.1f D %.2f, vel limite %.0f rad/s",
              PARES_POLOS, (double)UQ_ESCALON[0], (double)UQ_ESCALON[1], (double)UQ_ESCALON[2],
              (double)UQ_ESCALON[ESCALON_ARRANQUE], T_PICO_MS / 1000, (double)V_ALIM_DECLARADA,
-             (double)V_LIMITE_DRIVER, (double)P_VEL_ESCALON[0], (double)I_VEL, (double)TF_VEL_S,
+             (double)V_LIMITE_DRIVER, (double)P_VEL_ESCALON[P_VEL_INICIAL], (double)I_VEL, (double)TF_VEL_S,
              (double)P_ANG, (double)D_ANG, (double)VEL_LIMITE_RAD_S);
     ESP_LOGI(TAG, "corte: error > %.0f grados, |w| > %.0f rad/s %d ms, %d fallos I2C seguidos, pasada > %d ms",
              (double)(CORTE_ERR_RAD * RAD_A_GRADOS), (double)CORTE_VEL_RAD_S, CORTE_VEL_MS,
