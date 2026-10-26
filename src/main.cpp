@@ -229,6 +229,8 @@
  *     s        (robot) patas: engancharlas en SU nominal / soltarlas (lazo abierto)
  *     v        (robot) patas: barrido lento de limite a limite (lazo abierto)
  *     u        (robot) PRUEBA DE SIGNOS DE LA IMU: 3 s de captura y UNA linea
+ *     x        (robot) PRUEBA DEL ENCODER: cada rueda da una vuelta en lazo
+ *              abierto y se mide cada 1/11 de vuelta (RUEDAS EN EL AIRE)
  *     z        vigilante I2C (0x36) ON/OFF
  *     m        MARCA numerada (se apunta junto a ella la lectura del multimetro)
  *     j        resumen
@@ -605,6 +607,18 @@ typedef struct {
 static cal_t CAL[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
 #define ESPERA_CAL_MS      3000        /* aviso -> manos fuera -> initFOC() (como la fase 10) */
 
+/* (robot) Prueba de linealidad del encoder ('x'): el campo da UNA vuelta de
+ * eje entera en lazo abierto (11 vueltas electricas) y se apunta lo que mide
+ * el encoder al final de cada vuelta electrica. Cada tramo tendria que medir
+ * 360/11 = 32,73 grados; si los tramos varian mucho alrededor de la vuelta,
+ * el encoder no es lineal (iman descentrado o inclinado), que es lo que haria
+ * fallar la comprobacion de pares de polos aunque la vuelta entera mida 360. */
+#define LIN_TRAMOS         PARES_POLOS
+#define LIN_PASOS_TRAMO    250          /* pasos del campo por vuelta electrica */
+#define LIN_PASO_MS        4            /* 250 x 4 ms = 1 s por tramo, 11 s por motor */
+static float LIN[2][LIN_TRAMOS];        /* grados de eje medidos en cada tramo (con signo) */
+static int   LIN_OK[2] = { 0, 0 };
+
 /* ---------------------------- NVS (fase 12) ------------------------------ */
 /* Lo que se guarda: version, cero y sentido de los dos motores y un CRC32 de
  * todo lo anterior. Al leer se exige version, CRC, sentido = +-1 y cero en
@@ -652,14 +666,16 @@ typedef enum {
     ORD_ARMAR, ORD_ARRANCAR, ORD_OBJ, ORD_SUBIR, ORD_BAJAR, ORD_PERIODO, ORD_ENSAYO,
     ORD_SERVO_ENGANCHAR, ORD_SERVO_LENTO, ORD_SERVO_RAPIDO, ORD_VIGILANTE,
     ORD_P_BAJA, ORD_P_SUBE, ORD_PARAR, ORD_BLOQUEO1, ORD_BLOQUEO2, ORD_GRABAR_NVS, ORD_BORRAR_NVS,
-    ORD_CALIBRAR, ORD_GRABAR_CAL                     /* (robot) R3 */
+    ORD_CALIBRAR, ORD_GRABAR_CAL,                    /* (robot) R3 */
+    ORD_LINEALIDAD                                   /* (robot) prueba del encoder */
 } orden_t;
 
 typedef enum {
     AV_ARMADO, AV_ARMADO_FALLO, AV_ARRANCANDO, AV_ARRANQUE_FIN, AV_LAZO, AV_PARA,
     AV_UQ, AV_OBJ, AV_PERIODO, AV_ENSAYO, AV_ENSAYO_FIN, AV_PICO_FIN, AV_CORTE, AV_RECHAZO,
     AV_SERVO, AV_VIGILANTE, AV_P, AV_BLOQUEO, AV_BLOQUEO_FIN, AV_NVS,
-    AV_CAL_AVISO, AV_CAL_FIN                         /* (robot) R3 */
+    AV_CAL_AVISO, AV_CAL_FIN,                        /* (robot) R3 */
+    AV_LIN_AVISO, AV_LIN_FIN                         /* (robot) prueba del encoder */
 } aviso_cod_t;
 
 typedef enum {
@@ -1108,11 +1124,55 @@ static void calibrar(int m)
     avisar(AV_CAL_FIN, m, (uint8_t)(CAL[m].hecha == 1 ? 1 : (CAL[m].hecha == -2 ? 2 : 0)), 0.0f);
 }
 
+/* (robot) Prueba de linealidad del encoder del motor m (ver LIN_TRAMOS). Lazo
+ * ABIERTO: el campo gira despacio con la tension de alineacion de la
+ * calibracion (2,8 V = techo continuo) y el rotor lo sigue; no usa el cero ni
+ * el sentido calibrados. Mueve la rueda UNA VUELTA ENTERA: ruedas en el aire. */
+static void linealidad(int m)
+{
+    BLDCMotor *mot = MOT[m];
+    MOT[1 - m]->disable();
+    g_estado = EST_CALIBRANDO;
+    mot->init();                                         /* habilita el driver */
+    /* El campo quieto en 3pi/2 medio segundo: el rotor se coloca */
+    for (int k = 0; k < 125; k++) { mot->setPhaseVoltage(V_ALINEACION_CAL, 0, _3PI_2); vTaskDelay(pdMS_TO_TICKS(LIN_PASO_MS)); }
+    ENC[m]->update();
+    float prev = ENC[m]->getAngle();
+    for (int t = 0; t < LIN_TRAMOS; t++) {
+        for (int k = 1; k <= LIN_PASOS_TRAMO; k++) {
+            const float ang = _3PI_2 + _2PI * ((float)k / (float)LIN_PASOS_TRAMO);
+            mot->setPhaseVoltage(V_ALINEACION_CAL, 0, ang);
+            vTaskDelay(pdMS_TO_TICKS(LIN_PASO_MS));
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));                  /* que se asiente antes de leer */
+        ENC[m]->update();
+        const float a = ENC[m]->getAngle();
+        LIN[m][t] = (a - prev) * RAD_A_GRADOS;
+        prev = a;
+    }
+    mot->setPhaseVoltage(0, 0, _3PI_2);
+    mot->disable();
+    LIN_OK[m] = 1;
+    g_estado = EST_ARMADO;
+    avisar(AV_LIN_FIN, m, 0, 0.0f);
+}
+
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = g_estado;
 
     switch (o) {
+    case ORD_LINEALIDAD:
+        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
+        if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
+        avisar(AV_LIN_AVISO, -1, 0, (float)ESPERA_CAL_MS);
+        vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
+        nvs_marcha(1);
+        linealidad(0);
+        linealidad(1);
+        nvs_marcha(0);
+        break;
+
     case ORD_CALIBRAR:
         /* (robot) R3: solo armado y con los motores parados */
         if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
@@ -2070,6 +2130,30 @@ static void imprimir_avisos(void)
                           "SIGUEN SUJETAS (L %d us, R %d us). La bateria SIGUE puesta",
                      SERVO_EST[0].activo ? SERVO_EST[0].actual_us : 0, SERVO_EST[1].activo ? SERVO_EST[1].actual_us : 0);
             break;
+        case AV_LIN_AVISO:
+            ESP_LOGW(TAG, "PRUEBA DEL ENCODER EN %d s: cada rueda va a dar UNA VUELTA ENTERA sola, despacio (~12 s cada "
+                          "una, primero FOC1 y luego FOC2), en lazo abierto a %.1f V. RUEDAS EN EL AIRE Y MANOS FUERA. "
+                          "El teclado no actua mientras: la parada es QUITAR LA BATERIA", (int)a.valor / 1000,
+                     (double)V_ALINEACION_CAL);
+            break;
+        case AV_LIN_FIN: {
+            /* Una linea: los 11 tramos y su dispersion. Cada tramo es una vuelta
+             * electrica del campo = 1/11 de vuelta de eje = 32,73 grados. */
+            char txt[160];
+            int pos = 0;
+            float mn = 1e9f, mx = -1e9f, suma = 0.0f;
+            for (int t = 0; t < LIN_TRAMOS; t++) {
+                const float v = fabsf(LIN[mi][t]);
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+                suma += LIN[mi][t];
+                pos += snprintf(txt + pos, sizeof(txt) - pos, "%+.1f ", (double)LIN[mi][t]);
+                if (pos >= (int)sizeof(txt)) break;
+            }
+            ESP_LOGW(TAG, "ENCODER %s: tramos (grados, cada uno tendria que ser 32.73): %s| min %.1f max %.1f | "
+                          "vuelta entera %+.1f (tendria que ser 360)", mot, txt, (double)mn, (double)mx, (double)suma);
+            break;
+        }
         case AV_CAL_AVISO:
             ESP_LOGW(TAG, "CALIBRANDO FOC1 y luego FOC2 EN %d s: initFOC() va a MOVER CADA RUEDA SOLA (~1/11 de vuelta "
                           "adelante y atras, unos 5 s cada una). RUEDAS EN EL AIRE Y MANOS FUERA. Durante la calibracion "
@@ -2378,7 +2462,7 @@ static void ayuda(void)
                   "la NVS) + LAZO | t periodo (arranca en 3 ms; 3/5/1/2 ms) | a objetivo 0/+20 grados | "
                   "+/- Uq max (2,0/2,8/4,2 V) | b ENSAYO 10 MIN | 1 / 2 BLOQUEO de FOC1 / FOC2 (3 s, 2,8 V) | "
                   "s patas enganchar (nominal L 1424 / R 1571 us) / soltar | v barrido lento de limite a limite | "
-                  "u PRUEBA DE SIGNOS DE LA IMU | z vigilante I2C ON/OFF | "
+                  "u PRUEBA DE SIGNOS DE LA IMU | x PRUEBA DEL ENCODER (una vuelta de cada rueda) | z vigilante I2C ON/OFF | "
                   "m MARCA | j resumen | P P panico de prueba (motores parados) | ESPACIO parar motores (las patas siguen "
                   "sujetas) | h ayuda");
 }
@@ -2448,6 +2532,7 @@ static void tecla(char c)
     case 'c': enviar(ORD_CALIBRAR); break;       /* (robot) */
     case 'k': enviar(ORD_GRABAR_CAL); break;     /* (robot) */
     case 'u': tecla_captura(); break;            /* (robot) */
+    case 'x': enviar(ORD_LINEALIDAD); break;     /* (robot) */
     case 'P': tecla_panico(); break;
     case 'p': enviar(ORD_P_BAJA); break;
     case 'o': enviar(ORD_P_SUBE); break;
