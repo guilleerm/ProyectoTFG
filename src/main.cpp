@@ -302,6 +302,15 @@ static const int8_t SENTIDO_MEDIDO_FASE10[2] = { -1, -1 };   /* Direction::CCW e
 #define UQ_MAX_V           4.2f         /* 1,5 A de pico x 2,8 ohm */
 #define V_LIMITE_DRIVER    (2.0f * UQ_MAX_V)   /* 8,4 V: senoidal sin recorte hasta 4,2 V */
 #define V_ALINEACION       2.0f         /* no se usa (produccion), por si acaso */
+/* (robot) Tension de alineacion de la calibracion 'c' en el robot: 2,8 V, no
+ * los 2,0 V de la fase 10. Motivo (banco, 26/10/2026, logs/device-monitor-
+ * 261026-163412.log): con la rueda y el neumatico montados, a 2,0 V ordenados
+ * y la bateria a 11,67 V (~1,85 V reales, ~0,66 A) el barrido de initFOC() se
+ * queda corto -- el encoder ve 26,1 grados (FOC1) y 29,4 (FOC2) de los 32,7
+ * que tocan -- y la comprobacion de pares de polos falla en los dos. 2,8 V es
+ * el mismo techo continuo del lazo (1,0 A con R_fase 2,8 ohm, bateria llena):
+ * no pasa de ningun limite medido, solo dura los ~4 s del barrido. */
+#define V_ALINEACION_CAL   2.8f
 static const float UQ_ESCALON[] = { 2.0f, 2.8f, 4.2f };
 #define N_ESCALONES        3
 #define ESCALON_ARRANQUE   1            /* 2,8 V = 1,0 A continuos */
@@ -1075,7 +1084,7 @@ static void calibrar(int m)
      * nueva e independiente. */
     mot->sensor_direction     = (int)NOT_SET;
     mot->zero_electric_angle  = NOT_SET;
-    mot->voltage_sensor_align = V_ALINEACION;            /* 2,0 V (~0,71 A de fase, fase 10) */
+    mot->voltage_sensor_align = V_ALINEACION_CAL;        /* 2,8 V en el robot (ver la definicion) */
     fijar_uq_max(mot, UQ_ESCALON[ESCALON_ARRANQUE]);
 
     g_estado = EST_CALIBRANDO;
