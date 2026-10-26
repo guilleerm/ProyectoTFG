@@ -481,14 +481,39 @@ static ConsolaUSB consola;
  * fallo), MIDE lo que dura la lectura I2C: es el trozo que hay que desglosar
  * para saber en que se van los 1,13 ms del lazo. Solo la llama la tarea del
  * lazo (y el init, antes de arrancar las tareas). */
+/* ---------- (robot) Tabla de correccion del encoder (decision del alumno) ----------
+ * DECIDIDO 26/10/2026 (alumno): los imanes pegados quedaron algo descentrados y
+ * el angulo del AS5600 no es lineal a lo largo de la vuelta (prueba 'x', log
+ * 261026-165657: tramos de 1/11 de vuelta entre 26,5 y 39,4 grados en FOC1 y
+ * entre 28,4 y 38,4 en FOC2, cuando todos tendrian que medir 32,73). No se
+ * desmonta nada: se corrige por programa. La tabla guarda, para LUT_N trozos
+ * de la vuelta del encoder, el error medido (rad de eje); al leer se resta
+ * interpolando entre trozos. Se mide con 'l' (lazo abierto, ida y vuelta para
+ * cancelar el retraso del rotor) y se graba en la NVS con 'L'. */
+#define LUT_N              64
+static float         g_lut[2][LUT_N];        /* error (rad) en el centro de cada trozo */
+static volatile bool g_lut_on[2] = { false, false };
+static volatile bool g_lut_crudo = false;    /* true = leer SIN corregir (mientras se mide) */
+
+static float lut_error(int i, float a)       /* a en [0, 2pi) */
+{
+    const float paso = 2.0f * (float)M_PI / (float)LUT_N;
+    float f = a / paso - 0.5f;                /* posicion respecto a los centros */
+    int   k = (int)floorf(f);
+    const float w = f - (float)k;
+    const int k0 = (k % LUT_N + LUT_N) % LUT_N;
+    const int k1 = (k0 + 1) % LUT_N;
+    return g_lut[i][k0] * (1.0f - w) + g_lut[i][k1] * w;
+}
+
 class AS5600Seguro : public AS5600 {
 public:
-    AS5600Seguro(i2c_port_t p, gpio_num_t scl, gpio_num_t sda) : AS5600(p, scl, sda) {}
+    AS5600Seguro(i2c_port_t p, gpio_num_t scl, gpio_num_t sda, int indice) : AS5600(p, scl, sda), idx(indice) {}
 
     float getSensorAngle() override
     {
         const int64_t t0 = esp_timer_get_time();
-        const float a = AS5600::getSensorAngle();
+        float a = AS5600::getSensorAngle();
         const int64_t t1 = esp_timer_get_time();
 
         us_lectura = (uint32_t)(t1 - t0);
@@ -500,6 +525,13 @@ public:
             return ultimo_angulo;          /* el ultimo bueno: no es un salto de vuelta */
         }
         seguidos = 0;
+        ultimo_crudo = a;
+        if (g_lut_on[idx] && !g_lut_crudo) {          /* (robot) correccion de la tabla */
+            a -= lut_error(idx, a);
+            const float dos_pi = 2.0f * (float)M_PI;
+            if (a < 0.0f)    a += dos_pi;
+            if (a >= dos_pi) a -= dos_pi;
+        }
         ultimo_angulo = a;
         return a;
     }
@@ -508,8 +540,10 @@ public:
     volatile uint32_t seguidos = 0;        /* fallos seguidos (para el corte) */
     volatile uint32_t lecturas = 0;        /* lecturas buenas+fallidas desde el arranque */
     volatile uint32_t us_lectura = 0;      /* lo que duro LA ULTIMA lectura (us) */
+    volatile float    ultimo_crudo = 0.0f; /* (robot) ultimo angulo SIN corregir, [0, 2pi) */
 
 private:
+    const int idx;
     float ultimo_angulo = 0.0f;
 };
 
@@ -530,8 +564,8 @@ static BLDCDriver3PWM driver2(18, 17, 16, 15);
 static BLDCMotor      motor1(PARES_POLOS);       /* sin R de fase: Uq = salida del PID */
 static BLDCMotor      motor2(PARES_POLOS);
 /* OJO: el constructor del AS5600 es (puerto, SCL, SDA) */
-static AS5600Seguro   enc1(I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42);
-static AS5600Seguro   enc2(I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40);
+static AS5600Seguro   enc1(I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42, 0);
+static AS5600Seguro   enc2(I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40, 1);
 
 static BLDCDriver3PWM *const DRV[2] = { &driver1, &driver2 };
 static BLDCMotor      *const MOT[2] = { &motor1, &motor2 };
@@ -667,7 +701,8 @@ typedef enum {
     ORD_SERVO_ENGANCHAR, ORD_SERVO_LENTO, ORD_SERVO_RAPIDO, ORD_VIGILANTE,
     ORD_P_BAJA, ORD_P_SUBE, ORD_PARAR, ORD_BLOQUEO1, ORD_BLOQUEO2, ORD_GRABAR_NVS, ORD_BORRAR_NVS,
     ORD_CALIBRAR, ORD_GRABAR_CAL,                    /* (robot) R3 */
-    ORD_LINEALIDAD                                   /* (robot) prueba del encoder */
+    ORD_LINEALIDAD,                                  /* (robot) prueba del encoder */
+    ORD_MEDIR_TABLA, ORD_GRABAR_TABLA                /* (robot) tabla de correccion */
 } orden_t;
 
 typedef enum {
@@ -675,7 +710,8 @@ typedef enum {
     AV_UQ, AV_OBJ, AV_PERIODO, AV_ENSAYO, AV_ENSAYO_FIN, AV_PICO_FIN, AV_CORTE, AV_RECHAZO,
     AV_SERVO, AV_VIGILANTE, AV_P, AV_BLOQUEO, AV_BLOQUEO_FIN, AV_NVS,
     AV_CAL_AVISO, AV_CAL_FIN,                        /* (robot) R3 */
-    AV_LIN_AVISO, AV_LIN_FIN                         /* (robot) prueba del encoder */
+    AV_LIN_AVISO, AV_LIN_FIN,                        /* (robot) prueba del encoder */
+    AV_TABLA_AVISO, AV_TABLA_FIN, AV_TABLA_NVS       /* (robot) tabla de correccion */
 } aviso_cod_t;
 
 typedef enum {
@@ -919,6 +955,19 @@ static void nvs_arranque(void)
     }
     g_nvs_ok = true;
 
+    /* (robot) Tablas de correccion de los encoders: si estan, se aplican desde ya */
+    for (int i = 0; i < 2; i++) {
+        size_t tl = sizeof(g_lut[i]);
+        const esp_err_t rl = nvs_get_blob(h, i == 0 ? "lut1" : "lut2", g_lut[i], &tl);
+        g_lut_on[i] = (rl == ESP_OK && tl == sizeof(g_lut[i]));
+        if (!g_lut_on[i]) memset(g_lut[i], 0, sizeof(g_lut[i]));
+        float mx = 0.0f;
+        for (int k = 0; k < LUT_N; k++) if (fabsf(g_lut[i][k]) > mx) mx = fabsf(g_lut[i][k]);
+        ESP_LOGW(TAG, "NVS: tabla del encoder %d %s (error max %.1f grados de eje)", i + 1,
+                 g_lut_on[i] ? "CARGADA y aplicada" : "NO grabada: el encoder se lee SIN corregir (mide con l, graba con L)",
+                 (double)(mx * RAD_A_GRADOS));
+    }
+
     size_t tam = sizeof(g_prod_nvs);
     r = nvs_get_blob(h, NVS_CLAVE_PROD, &g_prod_nvs, &tam);
     if (r == ESP_ERR_NVS_NOT_FOUND)                  g_prod_motivo = "VACIA (nunca se han grabado: pulsa n)";
@@ -1157,11 +1206,142 @@ static void linealidad(int m)
     avisar(AV_LIN_FIN, m, 0, 0.0f);
 }
 
+/* (robot) Medida de la tabla de correccion del encoder del motor m ('l').
+ * Lazo ABIERTO a V_ALINEACION_CAL: el campo da una vuelta de eje entera hacia
+ * delante y otra hacia atras, despacio. En cada paso se compara el angulo
+ * crudo del encoder con el que manda el campo (angulo electrico / 11). El
+ * rotor va algo retrasado respecto al campo por el rozamiento, pero el retraso
+ * cambia de signo al volver: promediando ida y vuelta se cancela y queda solo
+ * el error del encoder. Se agrupa en LUT_N trozos del angulo CRUDO y se quita
+ * la media (el desfase constante lo absorbe la calibracion 'c').
+ * Mueve la rueda DOS VUELTAS (ida y vuelta): ruedas en el aire. */
+#define LUTM_PASOS        1100          /* pasos por vuelta de eje (100 por vuelta electrica) */
+#define LUTM_PASO_MS      5
+static float LUTM_MAX[2] = { 0, 0 };    /* error maximo medido (rad) */
+static int   LUTM_VACIOS[2] = { 0, 0 }; /* trozos sin muestras (tendria que ser 0) */
+static float LUTM_VUELTA[2] = { 0, 0 }; /* recorrido del encoder en la ida (rad) */
+
+static void medir_tabla(int m)
+{
+    static float suma[2][LUT_N];         /* [0] ida, [1] vuelta */
+    static int   cnt[2][LUT_N];
+    memset(suma, 0, sizeof(suma));
+    memset(cnt, 0, sizeof(cnt));
+    BLDCMotor *mot = MOT[m];
+    const float dos_pi = 2.0f * (float)M_PI;
+
+    MOT[1 - m]->disable();
+    g_estado = EST_CALIBRANDO;
+    g_lut_crudo = true;                  /* se mide SIN la tabla vieja */
+    mot->init();
+    for (int k = 0; k < 150; k++) { mot->setPhaseVoltage(V_ALINEACION_CAL, 0, 0.0f); vTaskDelay(pdMS_TO_TICKS(LUTM_PASO_MS)); }
+    ENC[m]->update();
+    const float a0 = ENC[m]->getAngle();
+
+    /* Ida: sirve tambien para saber hacia donde ve el encoder girar el campo */
+    float s = 0.0f;
+    for (int dir = 0; dir < 2; dir++) {
+        for (int k = 1; k <= LUTM_PASOS; k++) {
+            const int   n  = (dir == 0) ? k : (LUTM_PASOS - k);
+            const float th = dos_pi * (float)PARES_POLOS * (float)n / (float)LUTM_PASOS;  /* electrico */
+            mot->setPhaseVoltage(V_ALINEACION_CAL, 0, th);
+            vTaskDelay(pdMS_TO_TICKS(LUTM_PASO_MS));
+            ENC[m]->update();
+            const float a = ENC[m]->getAngle();
+            if (dir == 0 && k == LUTM_PASOS) { LUTM_VUELTA[m] = a - a0; s = (a - a0) >= 0 ? 1.0f : -1.0f; }
+            if (dir == 0 && k < 50) continue;            /* arranque de la ida: aun asentandose */
+            /* error = medido - mandado (con el signo de la ida, que se usa en las dos) */
+            const float sg = (dir == 0) ? ((a - a0) >= 0 ? 1.0f : -1.0f) : s;
+            const float e  = (a - a0) - sg * dos_pi * (float)n / (float)LUTM_PASOS;
+            float w = fmodf(a, dos_pi);
+            if (w < 0) w += dos_pi;
+            int b = (int)(w / dos_pi * (float)LUT_N);
+            if (b >= LUT_N) b = LUT_N - 1;
+            suma[dir][b] += e;
+            cnt[dir][b]++;
+        }
+    }
+    mot->setPhaseVoltage(0, 0, 0);
+    mot->disable();
+    g_lut_crudo = false;
+
+    /* Promedio de ida y vuelta por trozo y quitar la media */
+    float tab[LUT_N];
+    float media = 0.0f;
+    int vacios = 0, llenos = 0;
+    for (int b = 0; b < LUT_N; b++) {
+        if (cnt[0][b] && cnt[1][b]) {
+            tab[b] = 0.5f * (suma[0][b] / cnt[0][b] + suma[1][b] / cnt[1][b]);
+            media += tab[b]; llenos++;
+        } else { tab[b] = NAN; vacios++; }
+    }
+    LUTM_VACIOS[m] = vacios;
+    if (llenos == 0 || vacios > 4) {      /* no se ha movido o no ha dado la vuelta: no vale */
+        g_estado = EST_ARMADO;
+        avisar(AV_TABLA_FIN, m, 0, 0.0f);
+        return;
+    }
+    media /= (float)llenos;
+    float mx = 0.0f;
+    for (int b = 0; b < LUT_N; b++) {
+        if (isnan(tab[b])) {             /* hueco suelto: media de los vecinos llenos */
+            float v = 0.0f; int c = 0;
+            for (int d = 1; d < LUT_N && c == 0; d++) {
+                const float p1 = tab[(b + d) % LUT_N], p2 = tab[(b - d + LUT_N) % LUT_N];
+                if (!isnan(p1)) { v += p1; c++; }
+                if (!isnan(p2)) { v += p2; c++; }
+            }
+            tab[b] = v / (float)c;
+        }
+    }
+    for (int b = 0; b < LUT_N; b++) {
+        g_lut[m][b] = tab[b] - media;
+        if (fabsf(g_lut[m][b]) > mx) mx = fabsf(g_lut[m][b]);
+    }
+    LUTM_MAX[m] = mx;
+    g_lut_on[m] = true;                  /* activa en RAM ya: 'x' y 'c' la usan; 'L' la graba */
+    g_estado = EST_ARMADO;
+    avisar(AV_TABLA_FIN, m, 1, 0.0f);
+}
+
+static esp_err_t grabar_tablas(void)
+{
+    nvs_handle_t h;
+    esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
+    if (r != ESP_OK) return r;
+    r = nvs_set_blob(h, "lut1", g_lut[0], sizeof(g_lut[0]));
+    if (r == ESP_OK) r = nvs_set_blob(h, "lut2", g_lut[1], sizeof(g_lut[1]));
+    if (r == ESP_OK) r = nvs_commit(h);
+    nvs_close(h);
+    return r;
+}
+
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = g_estado;
 
     switch (o) {
+    case ORD_MEDIR_TABLA:
+        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
+        if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
+        avisar(AV_TABLA_AVISO, -1, 0, (float)ESPERA_CAL_MS);
+        vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
+        nvs_marcha(1);
+        medir_tabla(0);
+        medir_tabla(1);
+        nvs_marcha(0);
+        break;
+
+    case ORD_GRABAR_TABLA: {
+        if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
+            avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break;
+        }
+        if (!g_lut_on[0] || !g_lut_on[1]) { avisar(AV_TABLA_NVS, -1, 0, 0); break; }
+        const esp_err_t r = grabar_tablas();
+        avisar(AV_TABLA_NVS, -1, (uint8_t)(r == ESP_OK ? 1 : 2), (float)r);
+        break;
+    }
+
     case ORD_LINEALIDAD:
         if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
         if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
@@ -2130,6 +2310,29 @@ static void imprimir_avisos(void)
                           "SIGUEN SUJETAS (L %d us, R %d us). La bateria SIGUE puesta",
                      SERVO_EST[0].activo ? SERVO_EST[0].actual_us : 0, SERVO_EST[1].activo ? SERVO_EST[1].actual_us : 0);
             break;
+        case AV_TABLA_AVISO:
+            ESP_LOGW(TAG, "TABLA DEL ENCODER EN %d s: cada rueda da UNA VUELTA hacia delante y OTRA hacia atras, despacio "
+                          "(~12 s por rueda, primero FOC1), en lazo abierto a %.1f V. RUEDAS EN EL AIRE Y MANOS FUERA. "
+                          "El teclado no actua mientras: la parada es QUITAR LA BATERIA", (int)a.valor / 1000,
+                     (double)V_ALINEACION_CAL);
+            break;
+        case AV_TABLA_FIN:
+            if (a.motivo == 1)
+                ESP_LOGW(TAG, "TABLA %s MEDIDA (activa ya, SIN grabar): error max del encoder %.1f grados de eje, "
+                              "recorrido de la ida %+.1f grados (tendria que ser 360), trozos vacios %d de %d. "
+                              "Comprueba con x (cada tramo ~32.7); si vale, L la graba",
+                         mot, (double)(LUTM_MAX[mi] * RAD_A_GRADOS), (double)(LUTM_VUELTA[mi] * RAD_A_GRADOS),
+                         LUTM_VACIOS[mi], LUT_N);
+            else
+                ESP_LOGE(TAG, "TABLA %s NO VALE: recorrido de la ida %+.1f grados (tendria que ser 360), trozos vacios "
+                              "%d de %d. La rueda no ha dado la vuelta. Se sigue con la tabla anterior",
+                         mot, (double)(LUTM_VUELTA[mi] * RAD_A_GRADOS), LUTM_VACIOS[mi], LUT_N);
+            break;
+        case AV_TABLA_NVS:
+            if (a.motivo == 1)      ESP_LOGW(TAG, "NVS: TABLAS DE LOS DOS ENCODERS GRABADAS (se cargan solas al arrancar)");
+            else if (a.motivo == 0) ESP_LOGE(TAG, "NVS: L rechazada: falta medir la tabla de algun encoder (pulsa l)");
+            else                    ESP_LOGE(TAG, "NVS: fallo al grabar las tablas (%s)", esp_err_to_name((esp_err_t)a.valor));
+            break;
         case AV_LIN_AVISO:
             ESP_LOGW(TAG, "PRUEBA DEL ENCODER EN %d s: cada rueda va a dar UNA VUELTA ENTERA sola, despacio (~12 s cada "
                           "una, primero FOC1 y luego FOC2), en lazo abierto a %.1f V. RUEDAS EN EL AIRE Y MANOS FUERA. "
@@ -2462,7 +2665,7 @@ static void ayuda(void)
                   "la NVS) + LAZO | t periodo (arranca en 3 ms; 3/5/1/2 ms) | a objetivo 0/+20 grados | "
                   "+/- Uq max (2,0/2,8/4,2 V) | b ENSAYO 10 MIN | 1 / 2 BLOQUEO de FOC1 / FOC2 (3 s, 2,8 V) | "
                   "s patas enganchar (nominal L 1424 / R 1571 us) / soltar | v barrido lento de limite a limite | "
-                  "u PRUEBA DE SIGNOS DE LA IMU | x PRUEBA DEL ENCODER (una vuelta de cada rueda) | z vigilante I2C ON/OFF | "
+                  "u PRUEBA DE SIGNOS DE LA IMU | x PRUEBA DEL ENCODER (una vuelta de cada rueda) | l MEDIR TABLA DEL ENCODER / L grabarla | z vigilante I2C ON/OFF | "
                   "m MARCA | j resumen | P P panico de prueba (motores parados) | ESPACIO parar motores (las patas siguen "
                   "sujetas) | h ayuda");
 }
@@ -2533,6 +2736,8 @@ static void tecla(char c)
     case 'k': enviar(ORD_GRABAR_CAL); break;     /* (robot) */
     case 'u': tecla_captura(); break;            /* (robot) */
     case 'x': enviar(ORD_LINEALIDAD); break;     /* (robot) */
+    case 'l': enviar(ORD_MEDIR_TABLA); break;    /* (robot) */
+    case 'L': enviar(ORD_GRABAR_TABLA); break;   /* (robot) */
     case 'P': tecla_panico(); break;
     case 'p': enviar(ORD_P_BAJA); break;
     case 'o': enviar(ORD_P_SUBE); break;
