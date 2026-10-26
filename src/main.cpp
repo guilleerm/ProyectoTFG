@@ -30,12 +30,14 @@
  *      garantiza servo_us_limitado(), por donde pasa todo pulso). Enganchar
  *      ('s') lleva cada pata a SU nominal. El barrido lento 'v' va de limite a
  *      limite y solo con el lazo abierto; el rapido 'w' se ha retirado.
- *  R2) IMU MONTADA GIRADA 180 GRADOS (confirmado por el alumno; registro del
- *      CAD 3D/Registro_CAD_pata_v7.md, par. 5): la GY-BNO08X va plana con la
- *      flecha X hacia atras -> delante = -X, izquierda = -Y, Z igual. Se
- *      corrige EN EL CODIGO, detras de IMU_MONTAJE_180 (sin tocar el sensor):
- *      pitch = -pitch, roll = -roll, giroscopos X e Y con el signo cambiado y
- *      yaw desfasado 180 grados sin cambio de signo. Convenio de signos que
+ *  R2) IMU GIRADA RESPECTO AL ROBOT, corregida EN EL CODIGO (decision del
+ *      alumno: sin tocar el sensor), detras de IMU_GIRO_MONTAJE_GRADOS. El
+ *      registro del CAD (3D/Registro_CAD_pata_v7.md, par. 5) decia 180 grados
+ *      (flecha X hacia atras: pitch = -pitch, roll = -roll, giroscopos X e Y
+ *      con el signo cambiado, yaw + 180); la prueba de signos del banco
+ *      (26/10/2026, dos veces) da -90: delante = -Y del sensor, izquierda =
+ *      +X. La correccion es la general (cuaternion girado alrededor de Z), y
+ *      con 180 reproduce exactamente la de antes. Convenio de signos que
  *      fija este programa (ejes del robot x delante, y izquierda, z arriba,
  *      regla de la mano derecha, el de ROS REP-103):
  *        MORRO HACIA ABAJO     -> pitch POSITIVO y, mientras baja, gy POSITIVO
@@ -381,10 +383,17 @@ static const int   SERVO_NOMINAL_US[2]   = { 1424, 1571 };       /* punto medio 
 static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
 
 /* ------------------------------- IMU BNO085 ------------------------------ */
-/* R2 de la cabecera. 1 = la GY-BNO08X va girada 180 grados alrededor de la
- * vertical (flecha X hacia atras; confirmado por el alumno): se corrige aqui,
- * al leer el sensor. 0 = sin corregir (montaje con la flecha X hacia delante). */
-#define IMU_MONTAJE_180  1
+/* R2 de la cabecera. Cuanto esta girada la GY-BNO08X alrededor de la vertical
+ * respecto a los ejes del robot (R_mundo_robot = R_mundo_sensor * Rz(a)); se
+ * corrige aqui, al leer el sensor, sin tocar el montaje.
+ *   ~~180: flecha X hacia atras (registro del CAD, par. 5)~~ -> la prueba de
+ *   signos del banco lo REFUTA (26/10/2026, dos repeticiones, volcados
+ *   logs/device-monitor-261026-154206.log y -154745.log): con 180, morro abajo
+ *   salio como roll (-26,6 / -31,6 grados) y ladeado a la izquierda como
+ *   pitch (-18,1 / -24,0): los ejes estaban girados 90 grados, no 180.
+ *   -90: lo que dicen esas medidas -> delante = -Y del sensor, izquierda = +X.
+ * Valores posibles: 0, 90, -90, 180. */
+#define IMU_GIRO_MONTAJE_GRADOS  (-90)
 #define IMU_GYRO_PERIOD_US (10000)     /* giroscopo calibrado a 100 Hz */
 #define IMU_CAPTURA_MS   3000          /* tecla u: ventana de la prueba de signos */
 #define IMU_SPI_HOST     SPI2_HOST
@@ -1553,43 +1562,55 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
  *      roll_s  = atan2(2(w i + j k), 1 - 2(i^2 + j^2))   giro alrededor de X
  *      pitch_s = asin (2(w j - k i))                      giro alrededor de Y
  *      yaw_s   = atan2(2(w k + i j), 1 - 2(j^2 + k^2))   giro alrededor de Z
- * 2) Montaje girado 180 grados alrededor de Z (IMU_MONTAJE_180): los ejes del
- *    robot son los del sensor por Rz(180). Con R = Rz(yaw) Ry(pitch) Rx(roll),
- *    R * Rz(180) = Rz(yaw + 180) Ry(-pitch) Rx(-roll), asi que la correccion
- *    EXACTA es pitch = -pitch, roll = -roll, yaw + 180; y un vector medido por
- *    el sensor pasa al robot como (-x, -y, z): el giroscopo X e Y cambian de
- *    signo y el Z no.
+ * 2) Giro del montaje alrededor de Z, IMU_GIRO_MONTAJE_GRADOS = a: los ejes
+ *    del robot son los del sensor girados a grados (R_mundo_robot =
+ *    R_mundo_sensor * Rz(a)). Se aplica EXACTO sobre el cuaternion antes de
+ *    sacar los angulos: q_robot = q_sensor (x) (cos(a/2), 0, 0, sin(a/2)).
+ *    Un vector medido por el sensor pasa al robot como v_r = Rz(a)^T v_s:
+ *      gx_r =  cos(a) gx_s + sin(a) gy_s
+ *      gy_r = -sin(a) gx_s + cos(a) gy_s,   gz_r = gz_s
+ *    Con a = 180 esto es exactamente lo de la cabecera vieja (pitch = -pitch,
+ *    roll = -roll, gx e gy con el signo cambiado, yaw + 180). Con a = -90
+ *    (lo MEDIDO, ver la definicion): delante = -Y del sensor, izquierda = +X,
+ *    gx_r = -gy_s, gy_r = +gx_s. Comprobado con un modelo en Python antes de
+ *    escribirlo: con a = 180 el modelo reproduce lo que salio en el banco
+ *    (morro abajo -> roll; ladeado -> pitch) y con a = -90 da los signos del
+ *    convenio.
  * Con estos ejes: morro abajo = pitch positivo; ladeado a la izquierda (lado
  * izquierdo abajo) = roll negativo. Devuelve false si aun no hay datos. */
 typedef struct { float pitch, roll, yaw, gx, gy, gz; } imu_robot_t;
 
 static bool imu_robot(imu_robot_t *r)
 {
-    float w, i, j, k, gx, gy, gz;
+    float w0, i0, j0, k0, gxs, gys, gz;
     bool ok;
     portENTER_CRITICAL(&mux_imu);
-    w = IMU.qw; i = IMU.qi; j = IMU.qj; k = IMU.qk;
-    gx = IMU.gx; gy = IMU.gy; gz = IMU.gz;
+    w0 = IMU.qw; i0 = IMU.qi; j0 = IMU.qj; k0 = IMU.qk;
+    gxs = IMU.gx; gys = IMU.gy; gz = IMU.gz;
     ok = IMU.primer_informe;
     portEXIT_CRITICAL(&mux_imu);
     if (!ok) return false;
 
+    /* q_robot = q_sensor (x) qz(a): producto con un cuaternion que solo tiene
+     * parte real y componente k */
+    const float a  = (float)IMU_GIRO_MONTAJE_GRADOS / RAD_A_GRADOS;
+    const float cw = cosf(0.5f * a), sk = sinf(0.5f * a);
+    const float w = w0 * cw - k0 * sk;
+    const float i = i0 * cw + j0 * sk;
+    const float j = j0 * cw - i0 * sk;
+    const float k = w0 * sk + k0 * cw;
+
     float s = 2.0f * (w * j - k * i);
     if (s > 1.0f) s = 1.0f;
     if (s < -1.0f) s = -1.0f;
-    float roll  = atan2f(2.0f * (w * i + j * k), 1.0f - 2.0f * (i * i + j * j)) * RAD_A_GRADOS;
-    float pitch = asinf(s) * RAD_A_GRADOS;
-    float yaw   = atan2f(2.0f * (w * k + i * j), 1.0f - 2.0f * (j * j + k * k)) * RAD_A_GRADOS;
-#if IMU_MONTAJE_180
-    roll  = -roll;
-    pitch = -pitch;
-    yaw  += 180.0f;
-    if (yaw > 180.0f) yaw -= 360.0f;          /* de vuelta a (-180, 180] */
-    gx = -gx;
-    gy = -gy;
-#endif
-    r->pitch = pitch; r->roll = roll; r->yaw = yaw;
-    r->gx = gx; r->gy = gy; r->gz = gz;
+    r->roll  = atan2f(2.0f * (w * i + j * k), 1.0f - 2.0f * (i * i + j * j)) * RAD_A_GRADOS;
+    r->pitch = asinf(s) * RAD_A_GRADOS;
+    r->yaw   = atan2f(2.0f * (w * k + i * j), 1.0f - 2.0f * (j * j + k * k)) * RAD_A_GRADOS;
+
+    const float ca = cosf(a), sa = sinf(a);
+    r->gx =  ca * gxs + sa * gys;
+    r->gy = -sa * gxs + ca * gys;
+    r->gz = gz;
     return true;
 }
 
@@ -2195,11 +2216,11 @@ static void imu_tick(void)
      * ventana: en una postura quieta el giroscopo da ~0, el signo se ve
      * mientras se inclina). */
     ESP_LOGW(TAG, "IMU u %" PRIu32 " | FINAL pitch %+.1f roll %+.1f yaw %+.1f gr | CAMBIO pitch %+.1f roll %+.1f gr"
-                  " | PICO gx %+.3f gy %+.3f gz %+.3f rad/s | IMU_MONTAJE_180 %s | esperado: morro abajo -> pitch + y gy +;"
+                  " | PICO gx %+.3f gy %+.3f gz %+.3f rad/s | montaje IMU %d gr | esperado: morro abajo -> pitch + y gy +;"
                   " ladeado a la izquierda -> roll - y gx -",
              g_cap_n, (double)r.pitch, (double)r.roll, (double)r.yaw,
              g_cap_ini_ok ? (double)(r.pitch - a.pitch) : 0.0, g_cap_ini_ok ? (double)(r.roll - a.roll) : 0.0,
-             (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], IMU_MONTAJE_180 ? "SI" : "NO");
+             (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], (int)IMU_GIRO_MONTAJE_GRADOS);
 }
 
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l)
@@ -2271,11 +2292,11 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
     gyro_prev = im.gyro_total;
     if (imu_robot(&ir)) {
         ESP_LOGI(TAG, "I n %" PRIu32 " | pitch %+.2f [%+.2f %+.2f] roll %+.2f yaw %+.1f gr | gx %+.3f gy %+.3f gz %+.3f rad/s"
-                      " | giro %.1f Hz | IMU_MONTAJE_180 %s",
+                      " | giro %.1f Hz | montaje IMU %d gr",
                  n, (double)ir.pitch, (double)g_pitch_min, (double)g_pitch_max, (double)ir.roll, (double)ir.yaw,
-                 (double)ir.gx, (double)ir.gy, (double)ir.gz, (double)hz_gyro, IMU_MONTAJE_180 ? "SI" : "NO");
+                 (double)ir.gx, (double)ir.gy, (double)ir.gz, (double)hz_gyro, (int)IMU_GIRO_MONTAJE_GRADOS);
     } else {
-        ESP_LOGI(TAG, "I n %" PRIu32 " | IMU SIN DATOS | IMU_MONTAJE_180 %s", n, IMU_MONTAJE_180 ? "SI" : "NO");
+        ESP_LOGI(TAG, "I n %" PRIu32 " | IMU SIN DATOS | montaje IMU %d gr", n, (int)IMU_GIRO_MONTAJE_GRADOS);
     }
     g_pitch_min = 999.0f;
     g_pitch_max = -999.0f;
@@ -2593,9 +2614,9 @@ extern "C" void app_main(void)
                  SERVO_NOMINAL_US[i], (double)servo_theta_de_us(i, SERVO_NOMINAL_US[i]),
                  SERVO_SIGNO[i] < 0 ? "EXTIENDE" : "RECOGE", (double)SERVO_US_POR_GRADO[i]);
     }
-    ESP_LOGI(TAG, "servos: LEDC_TIMER_2 a %d Hz, SIN PULSOS hasta pulsar s | IMU_MONTAJE_180 %s (pitch y roll con signo "
-                  "cambiado, giro X e Y con signo cambiado, yaw +180)",
-             SERVO_FREQ_HZ, IMU_MONTAJE_180 ? "SI" : "NO");
+    ESP_LOGI(TAG, "servos: LEDC_TIMER_2 a %d Hz, SIN PULSOS hasta pulsar s | montaje IMU %d gr alrededor de Z "
+                  "(-90: delante = -Y del sensor, izquierda = +X; medido en el banco el 26/10/2026)",
+             SERVO_FREQ_HZ, (int)IMU_GIRO_MONTAJE_GRADOS);
     ESP_LOGI(TAG, "divisor de bateria: GPIO1 / ADC1_CH0, atenuacion 12 dB, ratio %.4f, techo de lectura %.2f V",
              (double)BAT_RATIO, (double)((ADC_TECHO_MV / 1000.0f) * BAT_RATIO));
     ESP_LOGI(TAG, "IMU: SPI%d a %d kHz, SCK %d MISO %d MOSI %d CS %d INT %d RST %d | vector de rotacion a %d Hz | "
