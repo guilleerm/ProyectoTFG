@@ -439,8 +439,29 @@ static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
  * que aqui no se mira (la consola es el USB nativo). */
 class ConsolaUSB : public Print {
 public:
-    size_t write(uint8_t c) override { return (fputc((int)c, stdout) == EOF) ? 0 : 1; }
-    size_t write(const uint8_t *b, size_t n) override { return fwrite(b, 1, n, stdout); }
+    size_t write(uint8_t c) override { vigilar(c); return (fputc((int)c, stdout) == EOF) ? 0 : 1; }
+    size_t write(const uint8_t *b, size_t n) override { for (size_t k = 0; k < n; k++) vigilar(b[k]); return fwrite(b, 1, n, stdout); }
+
+    /* (robot) La comprobacion de pares de polos de initFOC() NO cambia lo que
+     * devuelve initFOC() en esta version de arduino-foc (BLDCMotor.cpp:251-254:
+     * solo imprime "MOT: PP check: fail"). Para que una calibracion con ese
+     * fallo no salga como buena (y 'k' no la grabe), se vigila el texto que
+     * la libreria escribe aqui: "fail" pone pp_fallo a 1. calibrar() lo
+     * borra antes y lo mira despues. */
+    volatile bool pp_fallo = false;
+
+private:
+    void vigilar(uint8_t c)
+    {
+        static const char PATRON[] = "PP check: fail";
+        if (c == (uint8_t)PATRON[pos]) {
+            pos++;
+            if (PATRON[pos] == '\0') { pp_fallo = true; pos = 0; }
+        } else {
+            pos = (c == (uint8_t)PATRON[0]) ? 1 : 0;
+        }
+    }
+    size_t pos = 0;
 };
 static ConsolaUSB consola;
 
@@ -1058,6 +1079,7 @@ static void calibrar(int m)
     fijar_uq_max(mot, UQ_ESCALON[ESCALON_ARRANQUE]);
 
     g_estado = EST_CALIBRANDO;
+    consola.pp_fallo = false;
     mot->init();                                         /* habilita el driver (trampa a) */
     const int64_t t1 = esp_timer_get_time();
     const int ok = mot->initFOC();                       /* SIN argumentos: busca sentido y cero */
@@ -1065,13 +1087,16 @@ static void calibrar(int m)
     mot->disable();                                      /* sin par hasta 'g' */
     fijar_uq_max(mot, UQ_ESCALON[ESCALON_ARRANQUE]);
 
-    CAL[m].hecha   = ok ? 1 : -1;
+    /* -1 = initFOC() devolvio 0; -2 = devolvio 1 pero la comprobacion de
+     * pares de polos fallo (el encoder no vio girar el eje lo que tocaba):
+     * en los dos casos la calibracion NO vale y 'k' se niega a grabarla. */
+    CAL[m].hecha   = !ok ? -1 : (consola.pp_fallo ? -2 : 1);
     CAL[m].sentido = mot->sensor_direction;
     CAL[m].cero    = mot->zero_electric_angle;
     CAL[m].ms      = (int)((t2 - t1) / 1000);
     CAL[m].veces   = CAL[m].veces + 1;
     g_estado = EST_ARMADO;
-    avisar(AV_CAL_FIN, m, (uint8_t)(ok ? 1 : 0), 0.0f);
+    avisar(AV_CAL_FIN, m, (uint8_t)(CAL[m].hecha == 1 ? 1 : (CAL[m].hecha == -2 ? 2 : 0)), 0.0f);
 }
 
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
@@ -2059,6 +2084,12 @@ static void imprimir_avisos(void)
                          nombre_sentido(g_prod_ok ? g_prod_nvs.sentido[mi] : SENTIDO_MEDIDO_FASE10[mi]),
                          (double)d, (double)(d / PARES_POLOS * RAD_A_GRADOS), (double)(d / (2.0f * (float)M_PI / 4096.0f * PARES_POLOS)),
                          (CAL[mi].sentido == (g_prod_ok ? g_prod_nvs.sentido[mi] : SENTIDO_MEDIDO_FASE10[mi])) ? "IGUAL" : "DISTINTO");
+            } else if (a.motivo == 2) {
+                ESP_LOGE(TAG, "CALIBRACION %s n. %d NO VALE: la comprobacion de pares de polos ha FALLADO (linea "
+                              "'MOT: PP check: fail' de arriba: en el barrido el encoder no ha visto girar el eje el "
+                              "1/11 de vuelta que tocaba). Sentido %s y cero %.4f rad NO son fiables. NO pulses k. "
+                              "Causas a mirar: rueda que roza o se atasca, fase del motor suelta, iman/encoder",
+                         mot, CAL[mi].veces, nombre_sentido(CAL[mi].sentido), (double)CAL[mi].cero);
             } else {
                 ESP_LOGE(TAG, "CALIBRACION %s n. %d FALLIDA: initFOC() devolvio 0 (sentido %d, cero %.4f, %d ms). "
                               "Trae el volcado; NO pulses k", mot, CAL[mi].veces, CAL[mi].sentido, (double)CAL[mi].cero,
