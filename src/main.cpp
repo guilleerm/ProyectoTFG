@@ -1,12 +1,67 @@
 /*
  * ===========================================================================
- *  TFG: robot bipedo con ruedas (ETSISI-UPM)
- *  Ensayo de la fase 12 - ESTRES Y PROTECCIONES
- *  Es el programa de la integracion (fase 11) con lo que la fase 12 necesita
- *  para sus criterios: datos de produccion en NVS, ensayo de motor bloqueado,
- *  testigo del ultimo apagado y panico de prueba. Sin barridos del bus I2C.
+ *  TFG: robot bipedo con ruedas (ETSISI-UPM) - VEGA
+ *  Programa del ROBOT MONTADO (plan, FASE 13): la integracion de la fase 12
+ *  con la geometria real de las patas, la IMU al derecho, la calibracion de
+ *  initFOC() repetible en el robot y las cifras que pide la primera
+ *  sustentacion en el suelo. NO hay control de equilibrio: no existe todavia.
  * ===========================================================================
  *
+ *  ESTE FICHERO SUSTITUYE AL PROGRAMA DE LA FASE 12 (`a35dfb4`, que sigue
+ *  recuperable con `git show a35dfb4:src/main.cpp`). Las cifras de las fases
+ *  3-12 las produjeron los programas de esas fases, no este.
+ *
+ *  QUE CAMBIA RESPECTO A LA FASE 12 (y por que) - todo lo demas es igual
+ *  ---------------------------------------------------------------------------
+ *  R1) GEOMETRIA REAL DE LAS PATAS (DECIDIDO 26/10/2026 (alumno), barrido del
+ *      robot montado, `_NOTAS_ASISTENTE/23_INFORME_BARRIDO_PATAS.md`). Un solo
+ *      convenio: theta del femur del CAD (desde la horizontal hacia el lado de
+ *      la biela, NEGATIVO hacia abajo; mas negativo = extender), anclado en el
+ *      par medido 1500 us = -55 grados (brazo puesto con el eje en el neutro,
+ *      24/10/2026) y con las pendientes de la fase 8 (10,21 us/grado en S1 y
+ *      10,14 en S2). OJO: NO se usan las ordenadas del ajuste de la fase 8
+ *      (1488,8 y 1494,5): mezclarlas con el ancla ya costo 1 grado.
+ *        S1 = pata L (pIZQ, GPIO47): 1265 ... 1582 us; subir us EXTIENDE.
+ *        S2 = pata R (pDER, GPIO48): 1408 ... 1733 us; subir us RECOGE.
+ *        Nominal = punto medio: 1424 us (L, theta ~ -47,5) y 1571 us (R, ~ -48,0).
+ *      Recorrido 31,0 / 32,0 grados -> trabajo +-15,5 / +-16,0 alrededor de la
+ *      nominal. Los topes de +-20 grados y la nominal -52 de la fase 8 DEJAN DE
+ *      EXISTIR aqui. Ningun pulso sale fuera de [min, max] de su pata (lo
+ *      garantiza servo_us_limitado(), por donde pasa todo pulso). Enganchar
+ *      ('s') lleva cada pata a SU nominal. El barrido lento 'v' va de limite a
+ *      limite y solo con el lazo abierto; el rapido 'w' se ha retirado.
+ *  R2) IMU MONTADA GIRADA 180 GRADOS (confirmado por el alumno; registro del
+ *      CAD 3D/Registro_CAD_pata_v7.md, par. 5): la GY-BNO08X va plana con la
+ *      flecha X hacia atras -> delante = -X, izquierda = -Y, Z igual. Se
+ *      corrige EN EL CODIGO, detras de IMU_MONTAJE_180 (sin tocar el sensor):
+ *      pitch = -pitch, roll = -roll, giroscopos X e Y con el signo cambiado y
+ *      yaw desfasado 180 grados sin cambio de signo. Convenio de signos que
+ *      fija este programa (ejes del robot x delante, y izquierda, z arriba,
+ *      regla de la mano derecha, el de ROS REP-103):
+ *        MORRO HACIA ABAJO     -> pitch POSITIVO y, mientras baja, gy POSITIVO
+ *        LADEADO A LA IZQUIERDA -> roll NEGATIVO y, mientras se ladea, gx NEGATIVO
+ *      Se activa el informe del giroscopo calibrado (100 Hz) ademas del vector
+ *      de rotacion. La tecla 'u' es la prueba de signos (ver TECLADO).
+ *  R3) CALIBRACION DE initFOC() EN EL ROBOT: 'c' repite la busqueda de la
+ *      fase 10 en los DOS motores (sentido + cero electrico, el motor se mueve
+ *      solo ~1/11 de vuelta: RUEDAS EN EL AIRE), imprime lo medido junto a lo
+ *      que hay en la NVS y la diferencia. 'k' graba en la NVS LO RECIEN MEDIDO
+ *      (y lo relee); 'n' sigue grabando los valores de la fase 10.
+ *  R4) CIFRAS DE LA SUSTENTACION en una linea M nueva (cada segundo, solo con
+ *      el lazo cerrado), por motor: posicion del eje respecto a donde estaba
+ *      al pulsar g (media [min max] de la ventana de 1 s) y |Uq| media y
+ *      maxima de la ventana, con el periodo y la P en vigor. Y una linea I
+ *      (cada segundo): los tres angulos y las tres velocidades de la IMU ya
+ *      corregidos, con el pitch minimo y maximo de la ventana.
+ *  R5) ESPACIO quita el par de los MOTORES y para cualquier barrido, pero deja
+ *      los SERVOS SUJETOS donde estan: con el robot de pie, soltar las patas lo
+ *      deja caer sobre ellas, y el par que hay que poder quitar de golpe es el
+ *      de las ruedas. Las patas se sueltan con 's', solo con el lazo abierto.
+ *      Con el lazo cerrado tampoco se aceptan 's' ni 'v'. El ensayo 'b' ya no
+ *      barre los servos.
+ *
+ *  LO QUE VIENE DE LA FASE 12 (cabecera original, sin cambios de fondo)
+ *  ---------------------------------------------------------------------------
  *  ESTE FICHERO SUSTITUYE AL ENSAYO DE LA FASE 11 (integracion completa), que
  *  sigue recuperable con `git show 825868a:src/main.cpp` (es el mismo codigo
  *  que corrio en el banco el 12/10/2026, `d9aa9dc`, con dos mensajes
@@ -95,7 +150,8 @@
  *   - Configuracion: tick 1000 Hz, SPI de la IMU 3 MHz, voltage_power_supply
  *     12,6 V, limite del driver 8,4 V (= 2 x 4,2), escalera 2,0/2,8/4,2 V, y el
  *     lazo a 3 ms (fase 11) pulsando 't' dos veces.
- *   - Servos: S1 us = 1488,8 + 10,21*theta, S2 us = 1494,5 + 10,14*theta.
+ *   - Servos: la recta de la fase 8 (S1 us = 1488,8 + 10,21*theta, S2 us =
+ *     1494,5 + 10,14*theta, servo suelto) YA NO SE USA: en el robot, R1.
  *   - Divisor de bateria: ratio 4,0215.
  *
  *  TRAMPAS QUE ESTE PROGRAMA YA TIENE EN CUENTA (todas leidas en el codigo)
@@ -157,21 +213,26 @@
  *  TECLADO (en `pio device monitor`)
  *  ---------------------------------------------------------------------------
  *     i        ARMAR: inicia los dos drivers (DESHABILITADOS) y los encoders
- *     n        grabar en la NVS el cero y el sentido medidos (motores parados)
+ *     c        (robot) CALIBRAR initFOC() en los DOS motores (se mueven solos;
+ *              RUEDAS EN EL AIRE); no graba nada
+ *     k        (robot) grabar en la NVS lo que acaba de medir 'c' (motores parados)
+ *     n        grabar en la NVS el cero y el sentido de la fase 10 (motores parados)
  *     N        borrar de la NVS esos datos (motores parados)
  *     g        ARRANQUE DE PRODUCCION con lo LEIDO de la NVS + LAZO
  *     a        objetivo: 0 / +20 grados
  *     +/-      escalon del limite de Uq (2,0 / 2,8 / 4,2 V; 4,2 = pico 10 s)
  *     t        periodo del lazo: 3 -> 5 -> 1 -> 2 -> 3 ms (arranca en 3 ms)
- *     b        ENSAYO DE 10 MINUTOS (los dos motores + los servos en marcha)
+ *     b        ENSAYO DE 10 MINUTOS (los dos motores; los servos NO barren)
  *     1 / 2    ENSAYO DE MOTOR BLOQUEADO de FOC1 / FOC2 (3 s, Uq 2,8 V)
- *     s        servos: engancharlos al neutro / soltarles el pulso
- *     v / w    servos: barrido lento / rapido (otra vez = parar el barrido)
+ *     s        (robot) patas: engancharlas en SU nominal / soltarlas (lazo abierto)
+ *     v        (robot) patas: barrido lento de limite a limite (lazo abierto)
+ *     u        (robot) PRUEBA DE SIGNOS DE LA IMU: 3 s de captura y UNA linea
  *     z        vigilante I2C (0x36) ON/OFF
  *     m        MARCA numerada (se apunta junto a ella la lectura del multimetro)
  *     j        resumen
  *     P P      PANICO DE PRUEBA (dos veces entre 0,2 y 3 s; motores parados)
- *     espacio  PARAR todo: motores deshabilitados, servos sin pulsos
+ *     espacio  PARAR: motores deshabilitados y barridos parados; las PATAS
+ *              SIGUEN SUJETAS (R5)
  *     h / ?    ayuda
  *
  *  Lo que NO toca: el pin 3V3, el ajuste de los bucks, el sdkconfig, la tabla
@@ -222,7 +283,7 @@ extern "C" {
 static_assert(configTICK_RATE_HZ >= 1000,
               "fase 12: CONFIG_FREERTOS_HZ tiene que ser 1000 (sdkconfig, commit f2fc35f)");
 
-static const char *TAG = "fase12";
+static const char *TAG = "robot";
 
 /* ------------------------------- Motores --------------------------------- */
 #define PARES_POLOS        11          /* GM3506: 22 polos = 11 pares */
@@ -298,18 +359,34 @@ static const int PERIODO_MS[] = { 1, 2, 3, 5 };
 #define SERVO_MODO         LEDC_LOW_SPEED_MODE
 #define SERVO_PERIODO_US   (1000000.0f / SERVO_FREQ_HZ)
 #define SERVO_NEUTRO_US    1500         /* datosheet 4-3 */
-#define LIM_MIN_US         1000         /* ventana de software */
-#define LIM_MAX_US         2000
 #define RAMPA_US_TICK      5            /* barrido lento: 5 us por tick de 10 ms = 500 us/s */
 #define CONTROL_MS         10           /* periodo de la tarea de control (servos) */
 #define VAIVEN_PAUSA_S     3            /* parada en cada extremo del barrido */
 
-/* Mapa medido de los servos (fase 8, 05/10/2026): us = base + k * theta(deg) */
-static const float SERVO_BASE_US[2]       = { 1488.8f, 1494.5f };
-static const float SERVO_US_POR_GRADO[2]  = { 10.21f, 10.14f };
-#define SERVO_THETA_EXTREMO 40.0f       /* el recorrido calibrado (|theta| <= 40) */
+/* Geometria real de las patas en el robot (R1 de la cabecera).
+ * DECIDIDO 26/10/2026 (alumno): limites del barrido del robot montado con 2
+ * grados de margen antes del contacto tibia-base, nominal en el punto medio.
+ * Convenio unico: theta del femur del CAD, negativo hacia abajo, anclado en
+ * 1500 us = -55 grados. us(theta) = ANCLA_US + SIGNO*k*(theta - ANCLA_THETA):
+ *   S1 (pata L): SIGNO -1 -> subir us baja theta = EXTIENDE
+ *   S2 (pata R): SIGNO +1 -> subir us sube theta = RECOGE
+ * Las ordenadas del ajuste de la fase 8 (1488,8 / 1494,5) NO entran aqui. */
+#define SERVO_ANCLA_US      1500.0f     /* par medido con transportador (24/10/2026) */
+#define SERVO_ANCLA_THETA   (-55.0f)    /* ... = -55 grados en el convenio del CAD */
+static const float SERVO_US_POR_GRADO[2] = { 10.21f, 10.14f };   /* pendientes de la fase 8 */
+static const int   SERVO_SIGNO[2]        = { -1, +1 };           /* signo de d(us)/d(theta) */
+static const int   SERVO_MIN_US[2]       = { 1265, 1408 };       /* L: recoger; R: extender */
+static const int   SERVO_MAX_US[2]       = { 1582, 1733 };       /* L: extender; R: recoger */
+static const int   SERVO_NOMINAL_US[2]   = { 1424, 1571 };       /* punto medio de [min, max] */
+static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
 
 /* ------------------------------- IMU BNO085 ------------------------------ */
+/* R2 de la cabecera. 1 = la GY-BNO08X va girada 180 grados alrededor de la
+ * vertical (flecha X hacia atras; confirmado por el alumno): se corrige aqui,
+ * al leer el sensor. 0 = sin corregir (montaje con la flecha X hacia delante). */
+#define IMU_MONTAJE_180  1
+#define IMU_GYRO_PERIOD_US (10000)     /* giroscopo calibrado a 100 Hz */
+#define IMU_CAPTURA_MS   3000          /* tecla u: ventana de la prueba de signos */
 #define IMU_SPI_HOST     SPI2_HOST
 #define IMU_SCK_GPIO     GPIO_NUM_12   /* amarillo */
 #define IMU_MISO_GPIO    GPIO_NUM_11   /* verde  */
@@ -453,8 +530,8 @@ static servo_est_t SERVO_EST[2];       /* lo ESCRIBE el lazo (ordenes) y lo
 static bool        g_ledc_ok = false;
 
 /* ---------------------------------------------------------------- Estado -- */
-typedef enum { EST_REPOSO = 0, EST_ARMADO, EST_ARRANCANDO, EST_LAZO } estado_t;
-static const char *const NOMBRE_ESTADO[] = { "REPOSO", "ARMADO", "ARRANCANDO", "LAZO" };
+typedef enum { EST_REPOSO = 0, EST_ARMADO, EST_ARRANCANDO, EST_LAZO, EST_CALIBRANDO } estado_t;
+static const char *const NOMBRE_ESTADO[] = { "REPOSO", "ARMADO", "ARRANCANDO", "LAZO", "CALIBRANDO" };
 
 static volatile int  g_estado = EST_REPOSO;
 static volatile int  g_escalon = ESCALON_ARRANQUE;
@@ -476,6 +553,18 @@ typedef struct {
     volatile float cero;         /* motor.zero_electric_angle aplicado */
 } prod_t;
 static prod_t PROD[2] = { { 0, 0, 0, 0, 0.0f }, { 0, 0, 0, 0, 0.0f } };
+
+/* (robot) R3: lo que mide 'c' (la busqueda de la fase 10, repetida en el
+ * robot). Solo vive en la RAM: no llega a la NVS hasta pulsar 'k'. */
+typedef struct {
+    volatile int   hecha;        /* 0 nunca, 1 bien, -1 fallo (la ULTIMA 'c') */
+    volatile int   veces;        /* 'c' hechas en este arranque */
+    volatile int   sentido;      /* motor.sensor_direction encontrado */
+    volatile float cero;         /* motor.zero_electric_angle encontrado (rad electricos) */
+    volatile int   ms;           /* lo que duro initFOC() */
+} cal_t;
+static cal_t CAL[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
+#define ESPERA_CAL_MS      3000        /* aviso -> manos fuera -> initFOC() (como la fase 10) */
 
 /* ---------------------------- NVS (fase 12) ------------------------------ */
 /* Lo que se guarda: version, cero y sentido de los dos motores y un CRC32 de
@@ -523,18 +612,21 @@ static float g_base[2] = { 0.0f, 0.0f };
 typedef enum {
     ORD_ARMAR, ORD_ARRANCAR, ORD_OBJ, ORD_SUBIR, ORD_BAJAR, ORD_PERIODO, ORD_ENSAYO,
     ORD_SERVO_ENGANCHAR, ORD_SERVO_LENTO, ORD_SERVO_RAPIDO, ORD_VIGILANTE,
-    ORD_P_BAJA, ORD_P_SUBE, ORD_PARAR, ORD_BLOQUEO1, ORD_BLOQUEO2, ORD_GRABAR_NVS, ORD_BORRAR_NVS
+    ORD_P_BAJA, ORD_P_SUBE, ORD_PARAR, ORD_BLOQUEO1, ORD_BLOQUEO2, ORD_GRABAR_NVS, ORD_BORRAR_NVS,
+    ORD_CALIBRAR, ORD_GRABAR_CAL                     /* (robot) R3 */
 } orden_t;
 
 typedef enum {
     AV_ARMADO, AV_ARMADO_FALLO, AV_ARRANCANDO, AV_ARRANQUE_FIN, AV_LAZO, AV_PARA,
     AV_UQ, AV_OBJ, AV_PERIODO, AV_ENSAYO, AV_ENSAYO_FIN, AV_PICO_FIN, AV_CORTE, AV_RECHAZO,
-    AV_SERVO, AV_VIGILANTE, AV_P, AV_BLOQUEO, AV_BLOQUEO_FIN, AV_NVS
+    AV_SERVO, AV_VIGILANTE, AV_P, AV_BLOQUEO, AV_BLOQUEO_FIN, AV_NVS,
+    AV_CAL_AVISO, AV_CAL_FIN                         /* (robot) R3 */
 } aviso_cod_t;
 
 typedef enum {
     RZ_NO_ARMADO, RZ_EN_MARCHA, RZ_YA_ARMADO, RZ_NO_LAZO, RZ_TECHO, RZ_SUELO,
-    RZ_SIN_PRODUCCION, RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO
+    RZ_SIN_PRODUCCION, RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
+    RZ_PATAS_LAZO, RZ_SIN_RAPIDO, RZ_SIN_CAL         /* (robot) */
 } rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
@@ -568,6 +660,10 @@ typedef struct {
     uint32_t resto_max, resto_sum;
     uint32_t sobre_T, sobre_08T;       /* pasadas que no caben en el periodo / en 0,8T */
     uint32_t pasada_larga;             /* pasadas de mas de CORTE_PASADA_US */
+    /* (robot) R4: lo que hacen los motores en la ventana (rad de eje respecto
+     * a g_base, y |Uq| en V). pos_min > pos_max = ventana sin pasadas. */
+    float    pos_min[2], pos_max[2], pos_sum[2];
+    float    uq_max[2], uq_sum[2];
 } vent_t;
 
 static portMUX_TYPE mux_lazo = portMUX_INITIALIZER_UNLOCKED;
@@ -600,6 +696,11 @@ typedef struct {
     uint32_t sin_flancos_1s;    /* veces que H_INTN no dio un flanco en 1 s */
     uint32_t lat_max_us, lat_sum_us, lat_n;
     uint32_t lecturas;          /* llamadas a sh2_service() desde el arranque */
+    /* (robot) lo ultimo que ha llegado, en los ejes DEL SENSOR (sin corregir) */
+    float    qw, qi, qj, qk;    /* vector de rotacion (cuaternion) */
+    float    gx, gy, gz;        /* giroscopo calibrado, rad/s */
+    uint32_t gyro_total;        /* informes del giroscopo desde el arranque */
+    bool     hay_gyro;
 } imu_est_t;
 static portMUX_TYPE mux_imu = portMUX_INITIALIZER_UNLOCKED;
 static imu_est_t IMU;
@@ -695,6 +796,9 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_ENSAYO:          return "el ensayo de 10 min esta en marcha: paralo con ESPACIO";
     case RZ_SIN_NVS:         return "no hay datos de produccion validos en la NVS: pulsa n (con los motores parados) para grabarlos";
     case RZ_BLOQUEO:         return "hay un ensayo de bloqueo en marcha (dura 3 s; ESPACIO lo para)";
+    case RZ_PATAS_LAZO:      return "con el lazo cerrado las patas no se sueltan ni se barren (el robot puede estar de pie): ESPACIO primero";
+    case RZ_SIN_RAPIDO:      return "el barrido rapido de las patas esta retirado en el robot montado (v = lento, de limite a limite)";
+    case RZ_SIN_CAL:         return "no hay una calibracion buena de los DOS motores en esta sesion: pulsa c primero";
     default:                 return "?";
     }
 }
@@ -794,17 +898,18 @@ static void nvs_marcha(uint8_t v)
     nvs_close(h);
 }
 
-/* Tecla n: graba los valores medidos en la fase 10 y los RELEE para
- * comprobarlos (lo que queda en g_prod_nvs es lo releido, no lo escrito). */
-static esp_err_t grabar_nvs_produccion(void)
+/* Tecla n: graba los valores medidos en la fase 10; tecla k (robot): graba
+ * los que acaba de medir 'c'. Los dos los RELEEN para comprobarlos (lo que
+ * queda en g_prod_nvs es lo releido, no lo escrito). */
+static esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2])
 {
     if (!g_nvs_ok) return ESP_ERR_INVALID_STATE;
     nvs_prod_t d;
     memset(&d, 0, sizeof(d));
     d.version = NVS_VERSION;
     for (int i = 0; i < 2; i++) {
-        d.cero[i]    = CERO_MEDIDO_FASE10[i];
-        d.sentido[i] = SENTIDO_MEDIDO_FASE10[i];
+        d.cero[i]    = cero[i];
+        d.sentido[i] = sentido[i];
     }
     d.crc = crc_prod(&d);
 
@@ -821,6 +926,11 @@ static esp_err_t grabar_nvs_produccion(void)
     nvs_close(h);
     if (r == ESP_OK) g_prod_ok = prod_valido(&g_prod_nvs, &g_prod_motivo);
     return r;
+}
+
+static esp_err_t grabar_nvs_produccion(void)
+{
+    return grabar_nvs_valores(CERO_MEDIDO_FASE10, SENTIDO_MEDIDO_FASE10);
 }
 
 /* Tecla N: borra SOLO los datos de produccion (el contador de arranques se queda). */
@@ -920,11 +1030,71 @@ static void arrancar_produccion(void)
     }
 }
 
+/* (robot) R3: la busqueda de initFOC() de la fase 10 (programa 3c33d48,
+ * calibrar()), en el robot. El motor se mueve SOLO: una vuelta electrica
+ * adelante y otra atras (~1/11 de vuelta de eje, ~33 grados) y 700 ms quieto
+ * en el cero (BLDCMotor.cpp, alignSensor). Con las RUEDAS EN EL AIRE. Deja el
+ * motor deshabilitado y lo medido en CAL[m]; NO graba nada (eso es 'k'). */
+static void calibrar(int m)
+{
+    BLDCMotor *mot = MOT[m];
+    MOT[1 - m]->disable();                 /* el otro, seguro que sin par */
+
+    /* Olvidar el sentido y el cero que hubiera: con los dos puestos,
+     * alignSensor() se salta las dos busquedas. Asi cada 'c' es una medida
+     * nueva e independiente. */
+    mot->sensor_direction     = (int)NOT_SET;
+    mot->zero_electric_angle  = NOT_SET;
+    mot->voltage_sensor_align = V_ALINEACION;            /* 2,0 V (~0,71 A de fase, fase 10) */
+    fijar_uq_max(mot, UQ_ESCALON[ESCALON_ARRANQUE]);
+
+    g_estado = EST_CALIBRANDO;
+    mot->init();                                         /* habilita el driver (trampa a) */
+    const int64_t t1 = esp_timer_get_time();
+    const int ok = mot->initFOC();                       /* SIN argumentos: busca sentido y cero */
+    const int64_t t2 = esp_timer_get_time();
+    mot->disable();                                      /* sin par hasta 'g' */
+    fijar_uq_max(mot, UQ_ESCALON[ESCALON_ARRANQUE]);
+
+    CAL[m].hecha   = ok ? 1 : -1;
+    CAL[m].sentido = mot->sensor_direction;
+    CAL[m].cero    = mot->zero_electric_angle;
+    CAL[m].ms      = (int)((t2 - t1) / 1000);
+    CAL[m].veces   = CAL[m].veces + 1;
+    g_estado = EST_ARMADO;
+    avisar(AV_CAL_FIN, m, (uint8_t)(ok ? 1 : 0), 0.0f);
+}
+
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = g_estado;
 
     switch (o) {
+    case ORD_CALIBRAR:
+        /* (robot) R3: solo armado y con los motores parados */
+        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
+        if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
+        avisar(AV_CAL_AVISO, -1, 0, (float)ESPERA_CAL_MS);
+        vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));        /* manos fuera (orden larga: no entra en el desglose) */
+        nvs_marcha(1);                                   /* testigo: motores a punto de habilitarse */
+        calibrar(0);
+        calibrar(1);
+        nvs_marcha(0);                                   /* los dos ya deshabilitados */
+        break;
+
+    case ORD_GRABAR_CAL: {
+        /* (robot) R3: graba LO MEDIDO por la ultima 'c' de cada motor, solo si
+         * las dos salieron bien, y con los motores deshabilitados (flash). */
+        if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
+            avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break;
+        }
+        if (CAL[0].hecha != 1 || CAL[1].hecha != 1) { avisar(AV_RECHAZO, -1, RZ_SIN_CAL, 0); break; }
+        const float  cero[2]    = { CAL[0].cero, CAL[1].cero };
+        const int8_t sentido[2] = { (int8_t)CAL[0].sentido, (int8_t)CAL[1].sentido };
+        const esp_err_t r = grabar_nvs_valores(cero, sentido);
+        avisar(AV_NVS, -1, (uint8_t)(r == ESP_OK ? NVS_GRABADO : NVS_GRABADO_FALLO), (float)r);
+        break;
+    }
     case ORD_ARMAR: {
         if (est != EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_YA_ARMADO, 0); break; }
         uint8_t fallos = 0;
@@ -1015,38 +1185,44 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         g_ensayo = 1;
         g_obj_20 = 0;
         for (int i = 0; i < 2; i++) MOT[i]->target = g_base[i];
-        /* Los servos, si estan enganchados, pasan a barrido lento: el ensayo es
-         * "todo a la vez" y asi la carga del buck de servo tambien entra. */
-        for (int i = 0; i < 2; i++) if (SERVO_EST[i].activo) SERVO_EST[i].modo = SERVO_LENTO;
         avisar(AV_ENSAYO, -1, 0, (float)ENSAYO_S);
         break;
 
     case ORD_SERVO_ENGANCHAR:
     case ORD_SERVO_LENTO:
     case ORD_SERVO_RAPIDO:
+        /* (robot) con el lazo cerrado el robot puede estar de pie: ni se
+         * sueltan ni se barren las patas (R5 de la cabecera). */
+        if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_PATAS_LAZO, 0); break; }
+        if (o == ORD_SERVO_RAPIDO) { avisar(AV_RECHAZO, -1, RZ_SIN_RAPIDO, 0); break; }
         if (o == ORD_SERVO_ENGANCHAR) {
             for (int i = 0; i < 2; i++) {
                 SERVO_EST[i].activo   = !SERVO_EST[i].activo;
                 if (SERVO_EST[i].activo) {
-                    /* Enganchar es IR AL NEUTRO, no subir la rampa desde 0: un
-                     * pulso por debajo de 500 us esta fuera del datasheet. El
-                     * servo va al neutro a su propia velocidad (aviso del plan). */
-                    SERVO_EST[i].objetivo_us = SERVO_NEUTRO_US;
-                    SERVO_EST[i].actual_us   = SERVO_NEUTRO_US;
+                    /* (robot) Enganchar es ir a la NOMINAL DE ESA PATA (punto
+                     * medio de sus limites), no al neutro de 1500 us. El servo
+                     * va a su propia velocidad. */
+                    SERVO_EST[i].objetivo_us = SERVO_NOMINAL_US[i];
+                    SERVO_EST[i].actual_us   = SERVO_NOMINAL_US[i];
                     SERVO_EST[i].espera_ms   = 0;
+                    SERVO_EST[i].modo        = SERVO_PARADO;
                 } else {
                     SERVO_EST[i].modo = SERVO_PARADO;
                 }
             }
         } else {
-            const servo_modo_t modo = (o == ORD_SERVO_LENTO) ? SERVO_LENTO : SERVO_RAPIDO;
             for (int i = 0; i < 2; i++) {
                 if (!SERVO_EST[i].activo) {          /* encender y enganchar de una vez */
                     SERVO_EST[i].activo      = true;
-                    SERVO_EST[i].objetivo_us = SERVO_NEUTRO_US;
-                    SERVO_EST[i].actual_us   = SERVO_NEUTRO_US;
+                    SERVO_EST[i].objetivo_us = SERVO_NOMINAL_US[i];
+                    SERVO_EST[i].actual_us   = SERVO_NOMINAL_US[i];
                 }
-                SERVO_EST[i].modo = (SERVO_EST[i].modo == modo) ? SERVO_PARADO : modo;
+                if (SERVO_EST[i].modo == SERVO_LENTO) {
+                    SERVO_EST[i].modo = SERVO_PARADO;
+                    SERVO_EST[i].objetivo_us = SERVO_NOMINAL_US[i];   /* al parar, vuelve a la nominal */
+                } else {
+                    SERVO_EST[i].modo = SERVO_LENTO;
+                }
                 SERVO_EST[i].espera_ms = 0;
             }
         }
@@ -1115,7 +1291,12 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
         parar_todo();
         g_ensayo = 0;
-        for (int i = 0; i < 2; i++) { SERVO_EST[i].activo = false; SERVO_EST[i].modo = SERVO_PARADO; }
+        /* (robot) R5: los barridos se paran, pero las patas SIGUEN SUJETAS
+         * donde estan (con el robot de pie, soltarlas lo deja caer). */
+        for (int i = 0; i < 2; i++) {
+            SERVO_EST[i].modo = SERVO_PARADO;
+            SERVO_EST[i].objetivo_us = SERVO_EST[i].actual_us;
+        }
         g_estado = EST_ARMADO;
         avisar(AV_PARA, -1, 0, 0);
         break;
@@ -1265,6 +1446,14 @@ static void tarea_lazo(void *arg)
                 if (mv[i] > VENT.mv_max[i]) VENT.mv_max[i] = mv[i];
                 VENT.i2c_sum[i] += i2c[i];
                 if (i2c[i] > VENT.i2c_max[i]) VENT.i2c_max[i] = i2c[i];
+                /* (robot) R4: posicion respecto a g_base y |Uq| de esta pasada */
+                const float pos = MOT[i]->shaft_angle - g_base[i];
+                const float auq = fabsf(MOT[i]->voltage.q);
+                if (VENT.n == 1 || pos < VENT.pos_min[i]) VENT.pos_min[i] = pos;
+                if (VENT.n == 1 || pos > VENT.pos_max[i]) VENT.pos_max[i] = pos;
+                VENT.pos_sum[i] += pos;
+                if (auq > VENT.uq_max[i]) VENT.uq_max[i] = auq;
+                VENT.uq_sum[i] += auq;
             }
             if (calc > periodo_us)                           VENT.sobre_T++;
             if (calc > (uint32_t)(MARGEN_CABE * periodo_us)) VENT.sobre_08T++;
@@ -1323,6 +1512,19 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     (void)cookie;
     sh2_SensorValue_t v;
     if (sh2_decodeSensorEvent(&v, pEvent) != SH2_OK) return;
+
+    /* (robot) giroscopo calibrado: se guarda tal cual llega, en ejes del
+     * sensor; la correccion del montaje se hace al leerlo (imu_robot()). */
+    if (v.sensorId == SH2_GYROSCOPE_CALIBRATED) {
+        portENTER_CRITICAL(&mux_imu);
+        IMU.gx = v.un.gyroscope.x;
+        IMU.gy = v.un.gyroscope.y;
+        IMU.gz = v.un.gyroscope.z;
+        IMU.gyro_total++;
+        IMU.hay_gyro = true;
+        portEXIT_CRITICAL(&mux_imu);
+        return;
+    }
     if (v.sensorId != SH2_ROTATION_VECTOR) return;
 
     static uint8_t last_seq = 0;
@@ -1333,7 +1535,62 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     seq_ok   = true;
     IMU.rv_total++;
     IMU.primer_informe = true;
+    IMU.qw = v.un.rotationVector.real;
+    IMU.qi = v.un.rotationVector.i;
+    IMU.qj = v.un.rotationVector.j;
+    IMU.qk = v.un.rotationVector.k;
     portEXIT_CRITICAL(&mux_imu);
+}
+
+/* (robot) Angulos y velocidades EN LOS EJES DEL ROBOT (x delante, y izquierda,
+ * z arriba; R2 de la cabecera), en grados y rad/s.
+ *
+ * 1) Angulos de Euler Z-Y-X del cuaternion, en los ejes del sensor (formula
+ *    estandar, escrita aqui y NO con q_to_ypr() del componente: su prototipo
+ *    en euler.h:31 declara (pRoll, pPitch, pYaw), su euler.c:61 escribe
+ *    (pYaw, pPitch, pRoll), y su "pitch" (euler.c:68-71) es asin(2(j k + r i)),
+ *    un giro alrededor de X, no de Y):
+ *      roll_s  = atan2(2(w i + j k), 1 - 2(i^2 + j^2))   giro alrededor de X
+ *      pitch_s = asin (2(w j - k i))                      giro alrededor de Y
+ *      yaw_s   = atan2(2(w k + i j), 1 - 2(j^2 + k^2))   giro alrededor de Z
+ * 2) Montaje girado 180 grados alrededor de Z (IMU_MONTAJE_180): los ejes del
+ *    robot son los del sensor por Rz(180). Con R = Rz(yaw) Ry(pitch) Rx(roll),
+ *    R * Rz(180) = Rz(yaw + 180) Ry(-pitch) Rx(-roll), asi que la correccion
+ *    EXACTA es pitch = -pitch, roll = -roll, yaw + 180; y un vector medido por
+ *    el sensor pasa al robot como (-x, -y, z): el giroscopo X e Y cambian de
+ *    signo y el Z no.
+ * Con estos ejes: morro abajo = pitch positivo; ladeado a la izquierda (lado
+ * izquierdo abajo) = roll negativo. Devuelve false si aun no hay datos. */
+typedef struct { float pitch, roll, yaw, gx, gy, gz; } imu_robot_t;
+
+static bool imu_robot(imu_robot_t *r)
+{
+    float w, i, j, k, gx, gy, gz;
+    bool ok;
+    portENTER_CRITICAL(&mux_imu);
+    w = IMU.qw; i = IMU.qi; j = IMU.qj; k = IMU.qk;
+    gx = IMU.gx; gy = IMU.gy; gz = IMU.gz;
+    ok = IMU.primer_informe;
+    portEXIT_CRITICAL(&mux_imu);
+    if (!ok) return false;
+
+    float s = 2.0f * (w * j - k * i);
+    if (s > 1.0f) s = 1.0f;
+    if (s < -1.0f) s = -1.0f;
+    float roll  = atan2f(2.0f * (w * i + j * k), 1.0f - 2.0f * (i * i + j * j)) * RAD_A_GRADOS;
+    float pitch = asinf(s) * RAD_A_GRADOS;
+    float yaw   = atan2f(2.0f * (w * k + i * j), 1.0f - 2.0f * (j * j + k * k)) * RAD_A_GRADOS;
+#if IMU_MONTAJE_180
+    roll  = -roll;
+    pitch = -pitch;
+    yaw  += 180.0f;
+    if (yaw > 180.0f) yaw -= 360.0f;          /* de vuelta a (-180, 180] */
+    gx = -gx;
+    gy = -gy;
+#endif
+    r->pitch = pitch; r->roll = roll; r->yaw = yaw;
+    r->gx = gx; r->gy = gy; r->gz = gz;
+    return true;
 }
 
 static void drain_pending_reports(void)
@@ -1407,12 +1664,21 @@ static void tarea_vigilante(void *arg)
 static uint32_t us_a_duty(int us)      { return (uint32_t)lroundf((float)us * SERVO_CUENTAS / SERVO_PERIODO_US); }
 static float    duty_a_us(uint32_t d)  { return (float)d * SERVO_PERIODO_US / SERVO_CUENTAS; }
 
-static int servo_us_para_theta(int i, float theta_grados)
+/* (robot) Todo pulso que sale hacia una pata pasa por aqui: nunca fuera de
+ * [min, max] de SU pata (R1 de la cabecera). */
+static int servo_us_limitado(int i, int us)
 {
-    int us = (int)lroundf(SERVO_BASE_US[i] + SERVO_US_POR_GRADO[i] * theta_grados);
-    if (us < LIM_MIN_US) us = LIM_MIN_US;
-    if (us > LIM_MAX_US) us = LIM_MAX_US;
+    if (us < SERVO_MIN_US[i]) us = SERVO_MIN_US[i];
+    if (us > SERVO_MAX_US[i]) us = SERVO_MAX_US[i];
     return us;
+}
+
+/* theta (convenio del CAD, grados) que corresponde a un pulso, con el ancla
+ * 1500 us = -55 grados y la pendiente de la fase 8. Es CALCULADO: ningun
+ * theta del robot montado se ha medido con transportador. */
+static float servo_theta_de_us(int i, int us)
+{
+    return SERVO_ANCLA_THETA + ((float)us - SERVO_ANCLA_US) / ((float)SERVO_SIGNO[i] * SERVO_US_POR_GRADO[i]);
 }
 
 static bool servo_ledc_init(void)
@@ -1449,6 +1715,7 @@ static bool servo_ledc_init(void)
 static void servo_aplicar(int i)
 {
     servo_est_t *e = &SERVO_EST[i];
+    if (e->activo) e->actual_us = servo_us_limitado(i, e->actual_us);   /* (robot) cinturon y tirantes */
     const uint32_t d = e->activo ? us_a_duty(e->actual_us) : 0;
     if (d == e->duty) return;
     if (ledc_set_duty(SERVO_MODO, SERVO[i].canal, d) != ESP_OK ||
@@ -1474,9 +1741,11 @@ static void servo_control_tick(void)
             if (e->espera_ms >= VAIVEN_PAUSA_S * 1000) {
                 e->espera_ms = 0;
                 e->extremo = !e->extremo;
-                e->objetivo_us = servo_us_para_theta(i, e->extremo ? SERVO_THETA_EXTREMO : -SERVO_THETA_EXTREMO);
+                /* (robot) de limite a limite de SU pata, nunca mas alla */
+                e->objetivo_us = e->extremo ? SERVO_MAX_US[i] : SERVO_MIN_US[i];
             }
         }
+        e->objetivo_us = servo_us_limitado(i, e->objetivo_us);
         if (e->actual_us == e->objetivo_us) { servo_aplicar(i); continue; }
 
         if (e->modo == SERVO_RAPIDO) {
@@ -1556,6 +1825,8 @@ static void recoger_ventana(vent_t *v, uint32_t *pasadas)
         VENT.i2c_max[i] = VENT.i2c_sum[i] = 0;
         VENT.lf_max[i] = VENT.lf_sum[i] = 0;
         VENT.mv_max[i] = VENT.mv_sum[i] = 0;
+        VENT.pos_min[i] = VENT.pos_max[i] = VENT.pos_sum[i] = 0.0f;   /* (robot) */
+        VENT.uq_max[i] = VENT.uq_sum[i] = 0.0f;
     }
     *pasadas = g_pasadas_total;
     portEXIT_CRITICAL(&mux_lazo);
@@ -1740,9 +2011,40 @@ static void imprimir_avisos(void)
                      (double)UQ_ESCALON[g_escalon], PERIODO_MS[g_periodo], (double)P_VEL_ESCALON[g_p_idx]);
             break;
         case AV_PARA:
-            ESP_LOGW(TAG, "PARADO: EN de los dos a 0 (sin par), servos sin pulsos, ensayo cancelado. "
-                          "La bateria SIGUE puesta");
+            ESP_LOGW(TAG, "PARADO: EN de los dos motores a 0 (sin par), ensayo cancelado, barridos parados. Las PATAS "
+                          "SIGUEN SUJETAS (L %d us, R %d us). La bateria SIGUE puesta",
+                     SERVO_EST[0].activo ? SERVO_EST[0].actual_us : 0, SERVO_EST[1].activo ? SERVO_EST[1].actual_us : 0);
             break;
+        case AV_CAL_AVISO:
+            ESP_LOGW(TAG, "CALIBRANDO FOC1 y luego FOC2 EN %d s: initFOC() va a MOVER CADA RUEDA SOLA (~1/11 de vuelta "
+                          "adelante y atras, unos 5 s cada una). RUEDAS EN EL AIRE Y MANOS FUERA. Durante la calibracion "
+                          "el teclado no actua: la parada es QUITAR LA BATERIA", (int)a.valor / 1000);
+            break;
+        case AV_CAL_FIN: {
+            /* Lo medido, al lado de lo que hay en la NVS y de lo de la fase 10.
+             * La diferencia va en radianes ELECTRICOS (lo que guarda la NVS),
+             * envuelta a (-pi, pi], y en grados de eje (11 pares de polos). Un
+             * paso del AS5600 son 2*pi/4096*11 = 0,0169 rad electricos. */
+            const float ref  = g_prod_ok ? g_prod_nvs.cero[mi] : CERO_MEDIDO_FASE10[mi];
+            float d = CAL[mi].cero - ref;
+            while (d >  (float)M_PI) d -= 2.0f * (float)M_PI;
+            while (d <= -(float)M_PI) d += 2.0f * (float)M_PI;
+            if (a.motivo == 1) {
+                ESP_LOGW(TAG, "CALIBRACION %s n. %d TERMINADA BIEN: sentido %s | cero %.4f rad | initFOC() duro %d ms | "
+                              "%s: cero %.4f rad %s | DIFERENCIA %+.4f rad electricos (%+.2f grados de eje, %+.1f pasos "
+                              "del AS5600) | sentido %s | -> ANOTA LOS DOS VALORES",
+                         mot, CAL[mi].veces, nombre_sentido(CAL[mi].sentido), (double)CAL[mi].cero, CAL[mi].ms,
+                         g_prod_ok ? "en la NVS" : "fase 10 (la NVS no tiene datos validos)", (double)ref,
+                         nombre_sentido(g_prod_ok ? g_prod_nvs.sentido[mi] : SENTIDO_MEDIDO_FASE10[mi]),
+                         (double)d, (double)(d / PARES_POLOS * RAD_A_GRADOS), (double)(d / (2.0f * (float)M_PI / 4096.0f * PARES_POLOS)),
+                         (CAL[mi].sentido == (g_prod_ok ? g_prod_nvs.sentido[mi] : SENTIDO_MEDIDO_FASE10[mi])) ? "IGUAL" : "DISTINTO");
+            } else {
+                ESP_LOGE(TAG, "CALIBRACION %s n. %d FALLIDA: initFOC() devolvio 0 (sentido %d, cero %.4f, %d ms). "
+                              "Trae el volcado; NO pulses k", mot, CAL[mi].veces, CAL[mi].sentido, (double)CAL[mi].cero,
+                         CAL[mi].ms);
+            }
+            break;
+        }
         case AV_UQ:
             if (g_escalon == N_ESCALONES - 1) {
                 ESP_LOGW(TAG, "Uq max -> %.1f V = LIMITE DE PICO en los DOS: vuelve solo a %.1f V en %d s",
@@ -1770,16 +2072,16 @@ static void imprimir_avisos(void)
                      (int)a.valor / 60, PASO_OBJ_S);
             break;
         case AV_ENSAYO_FIN:
-            ESP_LOGW(TAG, "ENSAYO TERMINADO: motores deshabilitados, servos sin pulsos");
+            ESP_LOGW(TAG, "ENSAYO TERMINADO: motores deshabilitados; las patas siguen como estaban");
             break;
         case AV_SERVO: {
-            ESP_LOGW(TAG, "servos: S1 %s en %d us%s | S2 %s en %d us%s",
-                     SERVO_EST[0].activo ? "enganchado" : "SUELTO", SERVO_EST[0].actual_us,
-                     SERVO_EST[0].modo == SERVO_LENTO ? " (barrido lento)" :
-                     (SERVO_EST[0].modo == SERVO_RAPIDO ? " (barrido rapido)" : ""),
-                     SERVO_EST[1].activo ? "enganchado" : "SUELTO", SERVO_EST[1].actual_us,
-                     SERVO_EST[1].modo == SERVO_LENTO ? " (barrido lento)" :
-                     (SERVO_EST[1].modo == SERVO_RAPIDO ? " (barrido rapido)" : ""));
+            ESP_LOGW(TAG, "patas: L (S1) %s en %d us = theta %+.1f calc%s | R (S2) %s en %d us = theta %+.1f calc%s",
+                     SERVO_EST[0].activo ? "enganchada" : "SUELTA", SERVO_EST[0].actual_us,
+                     (double)servo_theta_de_us(0, SERVO_EST[0].actual_us),
+                     SERVO_EST[0].modo == SERVO_LENTO ? " (barrido lento de limite a limite)" : "",
+                     SERVO_EST[1].activo ? "enganchada" : "SUELTA", SERVO_EST[1].actual_us,
+                     (double)servo_theta_de_us(1, SERVO_EST[1].actual_us),
+                     SERVO_EST[1].modo == SERVO_LENTO ? " (barrido lento de limite a limite)" : "");
             break;
         }
         case AV_VIGILANTE:
@@ -1835,7 +2137,7 @@ static char en_mandada(int i)
 {
     (void)i;                                  /* en esta fase los dos van siempre juntos */
     if (g_estado == EST_REPOSO) return '-';
-    if ((g_estado == EST_LAZO || g_estado == EST_ARRANCANDO)) return '1';
+    if ((g_estado == EST_LAZO || g_estado == EST_ARRANCANDO || g_estado == EST_CALIBRANDO)) return '1';
     return '0';
 }
 
@@ -1849,6 +2151,55 @@ static void marca(void)
              PERIODO_MS[g_periodo], (double)UQ_ESCALON[g_escalon],
              SERVO_EST[0].actual_us, SERVO_EST[1].actual_us,
              g_ensayo ? "en marcha" : "parado", en_mandada(0), en_mandada(1), g_marcas);
+}
+
+/* ---- (robot) R2: pitch minimo/maximo de la ventana y prueba de signos 'u' ----
+ * Todo esto lo usa SOLO la tarea de informe (imu_tick() cada 10 ms, la tecla
+ * y la linea I), asi que no necesita mux propio. */
+static float       g_pitch_min = 999.0f, g_pitch_max = -999.0f;
+static bool        g_cap_activa = false;
+static int64_t     g_cap_fin_us = 0;
+static uint32_t    g_cap_n = 0;
+static bool        g_cap_ini_ok = false;
+static imu_robot_t g_cap_ini;
+static float       g_cap_pico[3];      /* gx, gy, gz: el valor de mayor |.| de la ventana, CON su signo */
+
+static void tecla_captura(void)
+{
+    if (g_cap_activa) { ESP_LOGW(TAG, "PRUEBA DE SIGNOS: ya hay una en marcha"); return; }
+    g_cap_ini_ok = imu_robot(&g_cap_ini);
+    g_cap_pico[0] = g_cap_pico[1] = g_cap_pico[2] = 0.0f;
+    g_cap_fin_us = esp_timer_get_time() + (int64_t)IMU_CAPTURA_MS * 1000;
+    g_cap_n++;
+    g_cap_activa = true;
+    ESP_LOGW(TAG, "PRUEBA DE SIGNOS u %" PRIu32 ": %d s de captura YA. Inclina el robot a la postura y quedate quieto "
+                  "en ella hasta que salga la linea 'IMU u %" PRIu32 "'", g_cap_n, IMU_CAPTURA_MS / 1000, g_cap_n);
+}
+
+static void imu_tick(void)
+{
+    imu_robot_t r;
+    if (!imu_robot(&r)) return;
+    if (r.pitch < g_pitch_min) g_pitch_min = r.pitch;
+    if (r.pitch > g_pitch_max) g_pitch_max = r.pitch;
+    if (!g_cap_activa) return;
+
+    const float g[3] = { r.gx, r.gy, r.gz };
+    for (int k = 0; k < 3; k++) if (fabsf(g[k]) > fabsf(g_cap_pico[k])) g_cap_pico[k] = g[k];
+    if (esp_timer_get_time() < g_cap_fin_us) return;
+
+    g_cap_activa = false;
+    const imu_robot_t &a = g_cap_ini;
+    /* UNA linea: los tres angulos de la postura final, lo que han cambiado
+     * desde que se pulso u, y las tres velocidades (el pico con signo de la
+     * ventana: en una postura quieta el giroscopo da ~0, el signo se ve
+     * mientras se inclina). */
+    ESP_LOGW(TAG, "IMU u %" PRIu32 " | FINAL pitch %+.1f roll %+.1f yaw %+.1f gr | CAMBIO pitch %+.1f roll %+.1f gr"
+                  " | PICO gx %+.3f gy %+.3f gz %+.3f rad/s | IMU_MONTAJE_180 %s | esperado: morro abajo -> pitch + y gy +;"
+                  " ladeado a la izquierda -> roll - y gx -",
+             g_cap_n, (double)r.pitch, (double)r.roll, (double)r.yaw,
+             g_cap_ini_ok ? (double)(r.pitch - a.pitch) : 0.0, g_cap_ini_ok ? (double)(r.roll - a.roll) : 0.0,
+             (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], IMU_MONTAJE_180 ? "SI" : "NO");
 }
 
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l)
@@ -1887,12 +2238,47 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
              v.i2c_max[0], v.lf_max[0], v.mv_max[0], v.i2c_max[1], v.lf_max[1], v.mv_max[1],
              v.resto_max, v.dt_max, v.sobre_T, v.sobre_08T, v.n, (double)hz, v.pasada_larga);
 
+    /* ---- (robot) linea M: lo que hacen los motores en la ventana (R4). pos =
+     * giro del eje respecto a donde estaba al pulsar g (grados de eje, con el
+     * sentido calibrado): media [min max] del segundo. |Uq| = la tension que
+     * el lazo ha tenido que poner (media y maxima del segundo). P y periodo
+     * en vigor van en la misma linea: un registro tiene que decir con que
+     * configuracion se tomo. ---- */
+    if (v.n > 0) {
+        const float k = RAD_A_GRADOS;
+        ESP_LOGI(TAG, "M n %" PRIu32 " | lazo %d ms P %.2f Uq max %.1f V | M1 pos %+.2f [%+.2f %+.2f] gr |Uq| %.2f max %.2f V"
+                      " | M2 pos %+.2f [%+.2f %+.2f] gr |Uq| %.2f max %.2f V | patas L %d R %d us",
+                 n, PERIODO_MS[g_periodo], (double)P_VEL_ESCALON[g_p_idx], (double)UQ_ESCALON[g_escalon],
+                 (double)(v.pos_sum[0] / v.n * k), (double)(v.pos_min[0] * k), (double)(v.pos_max[0] * k),
+                 (double)(v.uq_sum[0] / v.n), (double)v.uq_max[0],
+                 (double)(v.pos_sum[1] / v.n * k), (double)(v.pos_min[1] * k), (double)(v.pos_max[1] * k),
+                 (double)(v.uq_sum[1] / v.n), (double)v.uq_max[1],
+                 SERVO_EST[0].activo ? SERVO_EST[0].actual_us : 0, SERVO_EST[1].activo ? SERVO_EST[1].actual_us : 0);
+    }
+
     /* ---- linea B: sensores, servos, bateria y contadores ---- */
     /* (fase 12) el campo bat imprime la tension; en la fase 11 iba vacio si la
      * lectura era buena y habia que reconstruirla desde el pin */
     char bat_txt[16];
     if (isnan(bat)) snprintf(bat_txt, sizeof(bat_txt), "%s", l->error ? "ERROR" : "SATURADA");
     else            snprintf(bat_txt, sizeof(bat_txt), "%.2f V", (double)bat);
+
+    /* (robot) linea I: la IMU en los ejes del robot (R2), con el pitch
+     * minimo y maximo de la ventana (muestreado cada 10 ms por imu_tick()). */
+    imu_robot_t ir;
+    static uint32_t gyro_prev = 0;
+    const float hz_gyro = (ventana_us > 0) ? (float)(im.gyro_total - gyro_prev) * 1e6f / (float)ventana_us : 0.0f;
+    gyro_prev = im.gyro_total;
+    if (imu_robot(&ir)) {
+        ESP_LOGI(TAG, "I n %" PRIu32 " | pitch %+.2f [%+.2f %+.2f] roll %+.2f yaw %+.1f gr | gx %+.3f gy %+.3f gz %+.3f rad/s"
+                      " | giro %.1f Hz | IMU_MONTAJE_180 %s",
+                 n, (double)ir.pitch, (double)g_pitch_min, (double)g_pitch_max, (double)ir.roll, (double)ir.yaw,
+                 (double)ir.gx, (double)ir.gy, (double)ir.gz, (double)hz_gyro, IMU_MONTAJE_180 ? "SI" : "NO");
+    } else {
+        ESP_LOGI(TAG, "I n %" PRIu32 " | IMU SIN DATOS | IMU_MONTAJE_180 %s", n, IMU_MONTAJE_180 ? "SI" : "NO");
+    }
+    g_pitch_min = 999.0f;
+    g_pitch_max = -999.0f;
     ESP_LOGI(TAG, "B n %" PRIu32 " | ENC1 %+9.2f gr err %" PRIu32 " | ENC2 %+9.2f gr err %" PRIu32
                   " | IMU %.1f Hz (pedidos %d) huecos %" PRIu32 " desc %" PRIu32 " BAD_SN %" PRIu32 "(%" PRIu32
                   ") lat max %" PRIu32 " us | servos S1 %d us S2 %d us %s err LEDC %" PRIu32 "/%" PRIu32
@@ -1926,11 +2312,14 @@ static void enviar(orden_t o)
 
 static void ayuda(void)
 {
-    ESP_LOGI(TAG, "TECLAS: i ARMAR | n grabar NVS / N borrar NVS (motores parados) | g ARRANQUE DE PRODUCCION (con "
+    ESP_LOGI(TAG, "TECLAS: i ARMAR | c CALIBRAR initFOC los dos (RUEDAS EN EL AIRE) | k grabar en la NVS lo medido con c | "
+                  "n grabar NVS fase 10 / N borrar NVS (motores parados) | g ARRANQUE DE PRODUCCION (con "
                   "la NVS) + LAZO | t periodo (arranca en 3 ms; 3/5/1/2 ms) | a objetivo 0/+20 grados | "
                   "+/- Uq max (2,0/2,8/4,2 V) | b ENSAYO 10 MIN | 1 / 2 BLOQUEO de FOC1 / FOC2 (3 s, 2,8 V) | "
-                  "s servos enganchar/soltar | v barrido lento | w barrido rapido | z vigilante I2C ON/OFF | "
-                  "m MARCA | j resumen | P P panico de prueba (motores parados) | ESPACIO parar | h ayuda");
+                  "s patas enganchar (nominal L 1424 / R 1571 us) / soltar | v barrido lento de limite a limite | "
+                  "u PRUEBA DE SIGNOS DE LA IMU | z vigilante I2C ON/OFF | "
+                  "m MARCA | j resumen | P P panico de prueba (motores parados) | ESPACIO parar motores (las patas siguen "
+                  "sujetas) | h ayuda");
 }
 
 /* Fallo DELIBERADO para el ensayo de la red de seguridad (fase 12, criterio
@@ -1995,6 +2384,9 @@ static void tecla(char c)
     case '2': enviar(ORD_BLOQUEO2); break;
     case 'n': enviar(ORD_GRABAR_NVS); break;
     case 'N': enviar(ORD_BORRAR_NVS); break;
+    case 'c': enviar(ORD_CALIBRAR); break;       /* (robot) */
+    case 'k': enviar(ORD_GRABAR_CAL); break;     /* (robot) */
+    case 'u': tecla_captura(); break;            /* (robot) */
     case 'P': tecla_panico(); break;
     case 'p': enviar(ORD_P_BAJA); break;
     case 'o': enviar(ORD_P_SUBE); break;
@@ -2062,6 +2454,7 @@ static void tarea_informe(void *arg)
         leer_teclado();
         imprimir_avisos();
         servo_control_tick();          /* los servos, cada 10 ms */
+        imu_tick();                    /* (robot) pitch min/max y prueba de signos */
 
         const int64_t ahora = esp_timer_get_time();
 
@@ -2157,7 +2550,7 @@ extern "C" void app_main(void)
     esp_chip_info(&chip);
     const esp_reset_reason_t motivo = esp_reset_reason();
 
-    ESP_LOGI(TAG, "=== FASE 12: ESTRES Y PROTECCIONES (integracion de la fase 11 + NVS + bloqueo + panico de prueba; sin barridos I2C) ===");
+    ESP_LOGI(TAG, "=== ROBOT MONTADO (FASE 13): integracion de la fase 12 + patas reales + IMU corregida + calibracion c/k; SIN control de equilibrio ===");
     ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)", esp_get_idf_version(),
              (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100), (unsigned)chip.cores);
     ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s (si es 9 BROWNOUT, el riel bajo del umbral de 2,80 V +- 0,05 V)",
@@ -2192,12 +2585,17 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "corte: error > %.0f grados, |w| > %.0f rad/s %d ms, %d fallos I2C seguidos, pasada > %d ms",
              (double)(CORTE_ERR_RAD * RAD_A_GRADOS), (double)CORTE_VEL_RAD_S, CORTE_VEL_MS,
              CORTE_I2C_SEGUIDAS, CORTE_PASADA_US / 1000);
-    ESP_LOGI(TAG, "servos: S1 GPIO47 canal 2, S2 GPIO48 canal 3, LEDC_TIMER_2 a %d Hz | mapa medido: "
-                  "S1 us = %.1f + %.2f*theta, S2 us = %.1f + %.2f*theta (|theta| <= %.0f grados) | "
-                  "ventana de software %d-%d us",
-             SERVO_FREQ_HZ, (double)SERVO_BASE_US[0], (double)SERVO_US_POR_GRADO[0],
-             (double)SERVO_BASE_US[1], (double)SERVO_US_POR_GRADO[1], (double)SERVO_THETA_EXTREMO,
-             LIM_MIN_US, LIM_MAX_US);
+    for (int i = 0; i < 2; i++) {
+        ESP_LOGI(TAG, "pata %s: %s GPIO%d canal %d | limites %d..%d us (theta calc %+.1f..%+.1f) | nominal %d us "
+                      "(theta calc %+.1f) | subir us %s | ancla 1500 us = -55 grados, %.2f us/grado",
+                 SERVO_PATA[i], SERVO[i].nombre, SERVO[i].gpio, (int)SERVO[i].canal, SERVO_MIN_US[i], SERVO_MAX_US[i],
+                 (double)servo_theta_de_us(i, SERVO_MIN_US[i]), (double)servo_theta_de_us(i, SERVO_MAX_US[i]),
+                 SERVO_NOMINAL_US[i], (double)servo_theta_de_us(i, SERVO_NOMINAL_US[i]),
+                 SERVO_SIGNO[i] < 0 ? "EXTIENDE" : "RECOGE", (double)SERVO_US_POR_GRADO[i]);
+    }
+    ESP_LOGI(TAG, "servos: LEDC_TIMER_2 a %d Hz, SIN PULSOS hasta pulsar s | IMU_MONTAJE_180 %s (pitch y roll con signo "
+                  "cambiado, giro X e Y con signo cambiado, yaw +180)",
+             SERVO_FREQ_HZ, IMU_MONTAJE_180 ? "SI" : "NO");
     ESP_LOGI(TAG, "divisor de bateria: GPIO1 / ADC1_CH0, atenuacion 12 dB, ratio %.4f, techo de lectura %.2f V",
              (double)BAT_RATIO, (double)((ADC_TECHO_MV / 1000.0f) * BAT_RATIO));
     ESP_LOGI(TAG, "IMU: SPI%d a %d kHz, SCK %d MISO %d MOSI %d CS %d INT %d RST %d | vector de rotacion a %d Hz | "
@@ -2255,6 +2653,13 @@ extern "C" void app_main(void)
         if (sh2_setSensorConfig(SH2_ROTATION_VECTOR, &rv) != SH2_OK) {
             ESP_LOGE(TAG, "IMU: no se ha podido activar el vector de rotacion");
         } else {
+            /* (robot) giroscopo calibrado a 100 Hz: las velocidades de la
+             * prueba de signos y las que necesitara el control */
+            sh2_SensorConfig_t gy = {};
+            gy.reportInterval_us = IMU_GYRO_PERIOD_US;
+            if (sh2_setSensorConfig(SH2_GYROSCOPE_CALIBRATED, &gy) != SH2_OK) {
+                ESP_LOGE(TAG, "IMU: no se ha podido activar el giroscopo calibrado (las velocidades saldran a 0)");
+            }
             int64_t t0 = esp_timer_get_time();
             while (!IMU.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
                 sh2_service();
