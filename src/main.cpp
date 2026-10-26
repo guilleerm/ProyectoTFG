@@ -1,11 +1,67 @@
 /*
  * ===========================================================================
  *  TFG: robot bipedo con ruedas (ETSISI-UPM) - VEGA
- *  Programa del ROBOT MONTADO (plan, FASE 13): la integracion de la fase 12
- *  con la geometria real de las patas, la IMU al derecho, la calibracion de
- *  initFOC() repetible en el robot y las cifras que pide la primera
- *  sustentacion en el suelo. NO hay control de equilibrio: no existe todavia.
+ *  Programa del ROBOT MONTADO, FASE 14: el PRIMER LAZO DE EQUILIBRIO, encima
+ *  del programa de la fase 13 (integracion de la fase 12 con la geometria
+ *  real de las patas, la IMU al derecho, la calibracion de initFOC() en el
+ *  robot y la tabla de correccion de los encoders).
  * ===========================================================================
+ *
+ *  FASE 14 - MODO EQUILIBRIO
+ *  ---------------------------------------------------------------------------
+ *  El diseno (que se implementa y POR QUE) esta en
+ *  `_NOTAS_ASISTENTE/26_DISEÑO_EQUILIBRIO.md` (en adelante «26»). El
+ *  programa anterior (fase 13, sin equilibrio) sigue
+ *  recuperable con `git show a5faa50:src/main.cpp`.
+ *
+ *  ARQUITECTURA (26 par. 1): en equilibrio cada motor pasa a
+ *  MotionControlType::torque con TorqueControlType::voltage. Este programa NO
+ *  da phase_resistance al motor (BLDCMotor(PARES_POLOS)), y en ese caso la
+ *  libreria hace (managed_components/espressif__arduino-foc/src/BLDCMotor.cpp,
+ *  lineas 402-406, leidas el 26/10/2026):
+ *      case MotionControlType::torque:
+ *        if(torque_controller == TorqueControlType::voltage){
+ *          if(!_isset(phase_resistance))  voltage.q = target;
+ *          else  voltage.q =  target*phase_resistance + voltage_bemf;
+ *          voltage.q = _constrain(voltage.q, -voltage_limit, voltage_limit);
+ *  o sea: Uq = target (en voltios), recortado a +-voltage_limit. Uq es la
+ *  tension que el FOC pone "empujando" al rotor (la que da par); la ley la
+ *  calcula y la escribe en target. El modo angulo (P 0,15 a 3 ms, DECIDIDO
+ *  13/10/2026) NO se toca y sigue siendo el de las demas pruebas.
+ *
+ *  LA LEY (dentro de la tarea del lazo, cada 3 ms, solo con g_eq = 1). Signos
+ *  del convenio MEDIDO de la IMU (R2 mas abajo): pitch + = morro abajo, gy +
+ *  mientras el morro baja.
+ *      e    = (pitch - theta0)                       [rad]
+ *      wrel = 1/2 (s1 w1 + s2 w2)                    [rad/s, ruedas respecto al cuerpo, + = adelante]
+ *      ws   = wrel + gy                              [rad/s, rueda respecto al SUELO]
+ *      u    = Kp e + Kd gy + Kv ws                   [V, + = empujar adelante]
+ *      u    recortado a +-techo (rampa 0 -> 2,8 V en 500 ms al entrar)
+ *      target_i = s_i (u +- u_giro), con u_giro = 0 (reservado para el giro)
+ *  theta0 = punto de equilibrio (tecla e); s_i = signo "adelante" de cada
+ *  rueda (tecla r, MEDIDO rodando el robot a mano; no se supone). Kv lleva el
+ *  MISMO signo que Kp: para frenar, el robot tiene que inclinarse atras, y
+ *  para eso las ruedas aceleran primero adelante. Sin integrador ni termino
+ *  de posicion (26 par. 3). Ganancias en escaleras, nada en la NVS (26 par. 4).
+ *  La IMU NO se lee dentro del lazo: la tarea de la IMU deja una "foto" con
+ *  su hora y el lazo solo la copia (26 par. 2).
+ *
+ *  SEGURIDAD EN EQUILIBRIO (26 par. 5): cortes por caida (|pitch - theta0| >
+ *  20 gr 20 ms seguidos, o |roll| > 30 gr), IMU vieja (> 50 ms), saturacion
+ *  (300 ms seguidos), recorrido (> 720 gr de una rueda) y giro (> 180 gr de
+ *  diferencia). ESPACIO pone a 0 los EN de los drivers DESDE LA TAREA DE
+ *  TECLADO, sin esperar al lazo, y un perro guardian (tarea propia, cada
+ *  10 ms) hace lo mismo si el lazo lleva 50 ms sin dar una pasada. El corte
+ *  por error de posicion (modo angulo) baja de 180 a 40 grados.
+ *
+ *  TECLAS NUEVAS: r signos de las ruedas (ARMADO, rodar 10 cm adelante en
+ *  3 s) | e theta0 (1 s quieto en el punto en que no pesa) | q entrar / salir
+ *  del equilibrio | f/F Kp sube/baja | d/D Kd sube/baja | y/Y Kv sube/baja.
+ *  Orden de habilitacion: i -> s -> g -> r (antes de g, en ARMADO) -> e -> q.
+ *  Lineas nuevas: EQ r, EQ e, EQ ENTRA, EQ n (cada 100 ms), EQ FIN, EQ
+ *  ganancias, CORTE perro guardian. Filtro: grep -E "EQ |CORTE|LAZO".
+ *
+ *  ===== Lo que sigue es la cabecera de la fase 13, sin cambios de fondo =====
  *
  *  ESTE FICHERO SUSTITUYE AL PROGRAMA DE LA FASE 12 (`a35dfb4`, que sigue
  *  recuperable con `git show a35dfb4:src/main.cpp`). Las cifras de las fases
@@ -206,7 +262,8 @@
  *  ---------------------------------------------------------------------------
  *   - REPOSO al arrancar: EN1 (GPIO4) y EN2 (GPIO15) no se tocan.
  *   - CORTE AUTOMATICO (umbrales = eleccion del procedimiento): error de
- *     posicion > 180 grados, |w| > 20 rad/s 100 ms, 5 lecturas I2C fallidas
+ *     posicion > 40 grados (fase 14; 180 solo durante el bloqueo, y nada en
+ *     equilibrio), |w| > 20 rad/s 100 ms, 5 lecturas I2C fallidas
  *     seguidas, pasada de mas de 20 ms. Deshabilita los DOS motores.
  *     El corte quita el PAR, NO la tension: si algo huele, QUITAR LA BATERIA.
  *   - El bloqueo dura 3 s y lo termina el programa; ESPACIO lo para antes.
@@ -232,6 +289,11 @@
  *     x        (robot) PRUEBA DEL ENCODER: cada rueda da una vuelta en lazo
  *              abierto y se mide cada 1/11 de vuelta (RUEDAS EN EL AIRE)
  *     z        vigilante I2C (0x36) ON/OFF
+ *     r        (fase 14) SIGNOS DE LAS RUEDAS: en ARMADO, rodar 10 cm adelante en 3 s
+ *     e        (fase 14) THETA0: 1 s quieto en el punto de equilibrio
+ *     q        (fase 14) ENTRAR / SALIR del modo equilibrio
+ *     f / F    (fase 14) Kp sube / baja      d / D  Kd sube / baja
+ *     y / Y    (fase 14) Kv sube / baja
  *     m        MARCA numerada (se apunta junto a ella la lectura del multimetro)
  *     j        resumen
  *     P P      PANICO DE PRUEBA (dos veces entre 0,2 y 3 s; motores parados)
@@ -329,8 +391,15 @@ static const float P_VEL_ESCALON[] = { 0.9f, 0.6f, 0.4f, 0.25f, 0.15f };
 #define D_ANG              0.05f
 #define VEL_LIMITE_RAD_S   10.0f
 
-/* Corte automatico (eleccion del procedimiento) */
-#define CORTE_ERR_RAD      ((float)M_PI)
+/* Corte automatico (eleccion del procedimiento)
+ * (fase 14) CORTE_ERR_RAD baja de 180 a 40 grados: con el cero electrico malo
+ * FOC1 giro 95 grados sin cortar (tablero, par. 4), y con 180 el corte no
+ * servia de nada. 26 par. 5. El ensayo de bloqueo de la fase 12 manda un
+ * objetivo de +90 grados con el eje sujeto: mientras g_bloqueo != 0 rige
+ * CORTE_ERR_BLOQUEO_RAD (180). En equilibrio NO se evalua (target son
+ * voltios, no angulos). */
+#define CORTE_ERR_RAD      (40.0f * (float)M_PI / 180.0f)
+#define CORTE_ERR_BLOQUEO_RAD ((float)M_PI)
 #define CORTE_VEL_RAD_S    20.0f
 #define CORTE_VEL_MS       100
 #define CORTE_I2C_SEGUIDAS 5
@@ -444,6 +513,62 @@ static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
 #define OBJ_AMPLITUD_RAD   (20.0f * (float)M_PI / 180.0f)   /* +-20 grados */
 
 #define RAD_A_GRADOS       (180.0f / (float)M_PI)
+
+/* ---------------------- (FASE 14) Modo equilibrio ------------------------ */
+/* Todos estos numeros salen de _NOTAS_ASISTENTE/26_DISEÑO_EQUILIBRIO.md («26»);
+ * entre parentesis, el parrafo. Son eleccion del procedimiento salvo lo que
+ * se dice MEDIDO o CALCULADO.
+ *
+ * Escaleras de ganancias (26 par. 4). Una pulsacion = un escalon; en los
+ * topes la tecla no hace nada. Arranque 3 / 0 / 0 en CADA encendido: nada
+ * se guarda en la NVS. CALCULADO por el arquitecto (no medido): Kp_min =
+ * m g r / Ktau = 7,7-12,9 V/rad (m 1,380 kg y r 0,040 m MEDIDOS; Ktau
+ * 0,042-0,070 N m/V del datasheet y R_fase 2,8 ohm), Kp de trabajo esperado
+ * 15-26 (escalones 18 y 27); Kd de partida 1,4 Kp_min / w0 = 1,5-2,6
+ * V/(rad/s) con w0 = 7,0 rad/s MEDIDO (pendulo colgado, 26/10/2026); por eso
+ * la escalera de Kd llega a 3,0. */
+static const float EQ_KP[] = { 3.0f, 5.0f, 8.0f, 12.0f, 18.0f, 27.0f, 40.0f };        /* V/rad */
+static const float EQ_KD[] = { 0.0f, 0.1f, 0.2f, 0.35f, 0.5f, 0.8f, 1.2f, 2.0f, 3.0f }; /* V/(rad/s) */
+static const float EQ_KV[] = { 0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f };             /* V/(rad/s) */
+#define EQ_N_KP            ((int)(sizeof(EQ_KP) / sizeof(EQ_KP[0])))
+#define EQ_N_KD            ((int)(sizeof(EQ_KD) / sizeof(EQ_KD[0])))
+#define EQ_N_KV            ((int)(sizeof(EQ_KV) / sizeof(EQ_KV[0])))
+#define EQ_KP_INICIAL      0            /* Kp 3 */
+#define EQ_KD_INICIAL      0            /* Kd 0 */
+#define EQ_KV_INICIAL      0            /* Kv 0 */
+
+/* Techo de Uq (26 par. 5): 2,8 V = 1,0 A continuos con R_fase 2,8 ohm. El
+ * pico de 4,2 V NO se usa en esta fase. La rampa lleva el techo de 0 a 2,8 V
+ * en 500 ms al entrar, para que la primera pasada no de un golpe. */
+#define EQ_TECHO_V         2.8f
+#define EQ_RAMPA_MS        500
+/* Cortes en equilibrio (26 par. 5) */
+#define EQ_CAIDA_GR        20.0f        /* |pitch - theta0| > 20 gr ... */
+#define EQ_CAIDA_MS        20           /* ... durante 20 ms seguidos: CORTE_CAIDA */
+#define EQ_ROLL_GR         30.0f        /* |roll| > 30 gr: CORTE_CAIDA inmediato */
+#define EQ_IMU_EDAD_MAX_MS 50           /* foto de la IMU mas vieja que esto: CORTE_IMU */
+#define EQ_IMU_EDAD_ENTRAR_MS 30        /* para ENTRAR, la foto tiene que ser mas nueva que esto */
+#define EQ_SAT_FRAC        0.98f        /* "saturada" = |u_avance| >= 98 % del techo de 2,8 V */
+#define EQ_SAT_MS          300          /* saturada 300 ms seguidos: CORTE_SATURACION */
+#define EQ_RECORRIDO_GR    720.0f       /* una rueda > 720 gr desde la entrada (0,50 m con r 0,040 m): CORTE_RECORRIDO */
+#define EQ_DIFERENCIA_GR   180.0f       /* |avance FOC1 - avance FOC2| > 180 gr: CORTE_GIRO */
+/* Condiciones para entrar con q (26 par. 5) */
+#define EQ_ENTRAR_ERR_GR   5.0f         /* |pitch - theta0| < 5 gr */
+#define EQ_ENTRAR_ROLL_GR  10.0f        /* |roll| < 10 gr */
+/* Tecla e: theta0 = media del pitch durante 1 s (26 par. 3) */
+#define EQ_TH0_MAX_GR      15.0f        /* |media| <= 15 gr */
+#define EQ_TH0_DESV_MAX_GR 0.5f         /* desviacion <= 0,5 gr (si no, no estaba quieto) */
+#define EQ_TH0_MS          1000
+/* Tecla r: signos de las ruedas rodando el robot a mano (26 par. 3) */
+#define EQ_RUEDAS_MS       3000         /* ventana para rodarlo unos 10 cm hacia delante */
+#define EQ_RUEDAS_MIN_GR   60.0f        /* cada rueda tiene que girar al menos esto */
+#define EQ_RUEDAS_COC_MIN  0.8f         /* 0,8 <= |d1|/|d2| <= 1,25: las dos ruedas giran lo mismo */
+#define EQ_RUEDAS_COC_MAX  1.25f
+/* Registro y vigilancia */
+#define EQ_LINEA_MS        100          /* una linea EQ cada 100 ms en equilibrio */
+#define EQ_PERRO_MS        50           /* el lazo lleva 50 ms sin pasada: EN a 0 */
+#define EQ_PERRO_TICK_MS   10           /* el perro mira cada 10 ms */
+#define EQ_CRUCE_HIST_GR   0.3f         /* histeresis de los cruces por cero del error (que el ruido no cuente) */
 
 /* --------------------- Consola para los mensajes de la libreria ---------- */
 /* SimpleFOCDebug escribe en un objeto Print; el Serial del puerto es la UART0,
@@ -702,7 +827,10 @@ typedef enum {
     ORD_P_BAJA, ORD_P_SUBE, ORD_PARAR, ORD_BLOQUEO1, ORD_BLOQUEO2, ORD_GRABAR_NVS, ORD_BORRAR_NVS,
     ORD_CALIBRAR, ORD_GRABAR_CAL,                    /* (robot) R3 */
     ORD_LINEALIDAD,                                  /* (robot) prueba del encoder */
-    ORD_MEDIR_TABLA, ORD_GRABAR_TABLA                /* (robot) tabla de correccion */
+    ORD_MEDIR_TABLA, ORD_GRABAR_TABLA,               /* (robot) tabla de correccion */
+    ORD_EQ_SIGNOS, ORD_EQ_TH0, ORD_EQ_Q,             /* (fase 14) teclas r, e, q */
+    ORD_EQ_KP_SUBE, ORD_EQ_KP_BAJA, ORD_EQ_KD_SUBE,  /* (fase 14) f F d D y Y */
+    ORD_EQ_KD_BAJA, ORD_EQ_KV_SUBE, ORD_EQ_KV_BAJA
 } orden_t;
 
 typedef enum {
@@ -711,19 +839,39 @@ typedef enum {
     AV_SERVO, AV_VIGILANTE, AV_P, AV_BLOQUEO, AV_BLOQUEO_FIN, AV_NVS,
     AV_CAL_AVISO, AV_CAL_FIN,                        /* (robot) R3 */
     AV_LIN_AVISO, AV_LIN_FIN,                        /* (robot) prueba del encoder */
-    AV_TABLA_AVISO, AV_TABLA_FIN, AV_TABLA_NVS       /* (robot) tabla de correccion */
+    AV_TABLA_AVISO, AV_TABLA_FIN, AV_TABLA_NVS,      /* (robot) tabla de correccion */
+    AV_EQ_R_INICIO, AV_EQ_R_FIN, AV_EQ_E_INICIO,     /* (fase 14) */
+    AV_EQ_E_FIN, AV_EQ_ENTRA, AV_EQ_FIN, AV_EQ_RECHAZO, AV_EQ_GANANCIAS
 } aviso_cod_t;
 
 typedef enum {
     RZ_NO_ARMADO, RZ_EN_MARCHA, RZ_YA_ARMADO, RZ_NO_LAZO, RZ_TECHO, RZ_SUELO,
     RZ_SIN_PRODUCCION, RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
-    RZ_PATAS_LAZO, RZ_SIN_RAPIDO, RZ_SIN_CAL         /* (robot) */
+    RZ_PATAS_LAZO, RZ_SIN_RAPIDO, RZ_SIN_CAL,        /* (robot) */
+    RZ_EQ, RZ_R_EN_MARCHA                            /* (fase 14) */
 } rechazo_t;
+
+/* (fase 14) Motivos de rechazo de las teclas r, e y q (aviso AV_EQ_RECHAZO;
+ * la tecla va en el campo motor del aviso). Cada uno dice QUE falta. */
+typedef enum {
+    EQRZ_NO_LAZO = 1, EQRZ_ENSAYO, EQRZ_BLOQUEO, EQRZ_SIN_SIGNOS, EQRZ_SENTIDO, EQRZ_SIN_TH0,
+    EQRZ_IMU, EQRZ_IMU_EDAD, EQRZ_ERR, EQRZ_ROLL, EQRZ_PATAS,
+    EQRZ_R_ESTADO, EQRZ_R_YA, EQRZ_R_SIN_NVS, EQRZ_E_ESTADO, EQRZ_E_YA
+} eq_rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
 typedef enum { NVS_GRABADO = 1, NVS_GRABADO_FALLO, NVS_BORRADO, NVS_BORRADO_FALLO } nvs_res_t;
 
-typedef enum { CORTE_ERROR = 1, CORTE_VELOCIDAD, CORTE_I2C, CORTE_PASADA } corte_t;
+typedef enum {
+    CORTE_ERROR = 1, CORTE_VELOCIDAD, CORTE_I2C, CORTE_PASADA,
+    /* (fase 14) cortes del modo equilibrio (26 par. 5) */
+    CORTE_CAIDA, CORTE_CAIDA_ROLL, CORTE_IMU, CORTE_SATURACION, CORTE_RECORRIDO, CORTE_GIRO, CORTE_PERRO
+} corte_t;
+
+/* (fase 14) Motivo de la linea EQ FIN: 0 tecla q, 1 ESPACIO, EQM_CORTE + corte_t */
+#define EQM_TECLA_Q        0
+#define EQM_ESPACIO        1
+#define EQM_CORTE          16
 
 typedef struct {
     uint8_t cod;      /* aviso_cod_t */
@@ -792,6 +940,12 @@ typedef struct {
     float    gx, gy, gz;        /* giroscopo calibrado, rad/s */
     uint32_t gyro_total;        /* informes del giroscopo desde el arranque */
     bool     hay_gyro;
+    /* (fase 14) hora (esp_timer, us) a la que llego el ULTIMO informe de cada
+     * tipo. Es la hora a la que on_sensor() lo decodifica, no la de la
+     * muestra: la latencia de H_INTN y la de la fusion del BNO085 (no medida,
+     * 26 par. 2) no estan dentro, asi que la edad que sale es una cota baja. */
+    int64_t  t_rv_us;
+    int64_t  t_gyro_us;
 } imu_est_t;
 static portMUX_TYPE mux_imu = portMUX_INITIALIZER_UNLOCKED;
 static imu_est_t IMU;
@@ -829,6 +983,108 @@ static int      g_pin_max_mv = 0;
 static uint32_t g_bat_sat = 0, g_bat_err = 0;
 static uint32_t g_aviso_bat = 0;
 
+/* =================== (FASE 14) Estado del modo equilibrio ================== */
+/* Quien escribe cada cosa (para que nadie pise a nadie):
+ *  - la tarea del LAZO (nucleo 0) es la duena de todo lo del equilibrio: entra,
+ *    sale, cambia ganancias, mide r y e, calcula la ley y los cortes;
+ *  - la tarea de la IMU (nucleo 1) solo escribe g_eq_imu (bajo mux_imu);
+ *  - el PERRO GUARDIAN (nucleo 1) solo puede poner g_eq a 0 y levantar
+ *    g_perro_pend (y bajar los EN);
+ *  - la tarea de informe solo LEE (y vacia EQV bajo mux_lazo). */
+
+/* Foto de la IMU para el lazo (26 par. 2). La IMU NO se lee dentro del lazo:
+ * el SH-2 no es reentrante (solo lo atiende la tarea de la IMU) y una
+ * transaccion SPI se comeria parte de los ~50 us de margen que quedan a 3 ms
+ * (CALCULO max 2350 de 2400 us). La tarea de la IMU deja aqui, tras cada
+ * vaciado, los angulos y gy YA en ejes del robot y la hora de cada informe;
+ * el lazo la copia bajo mux_imu y calcula la edad = ahora - la mas vieja de
+ * las dos horas. */
+typedef struct {
+    float   pitch_gr, roll_gr;  /* ejes del robot (R2): pitch + = morro abajo */
+    float   gy;                 /* rad/s, + mientras el morro baja */
+    int64_t t_rv_us, t_gyro_us; /* hora de llegada del vector de rotacion y del giroscopo */
+    bool    valida;             /* ya ha llegado al menos un vector de rotacion */
+} eq_imu_t;
+static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false };   /* SIEMPRE bajo mux_imu */
+
+static volatile int   g_eq = 0;                     /* 1 = la ley de equilibrio manda los motores */
+static bool           s_eq_sesion = false;          /* SOLO el lazo: hay una sesion abierta cuyo EQ FIN
+                                                     * aun no ha salido (el perro puede bajar g_eq, pero
+                                                     * quien cierra la sesion y avisa es el lazo) */
+static volatile int   g_eq_kp_idx = EQ_KP_INICIAL;  /* indices en las escaleras (26 par. 4) */
+static volatile int   g_eq_kd_idx = EQ_KD_INICIAL;
+static volatile int   g_eq_kv_idx = EQ_KV_INICIAL;
+static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilibrio (tecla e), grados */
+static volatile bool  g_eq_th0_ok = false;          /* theta0 aceptado EN ESTE ARRANQUE (no se guarda) */
+static volatile int   g_eq_signo[2] = { 0, 0 };     /* signo "adelante" de cada rueda (tecla r); 0 = sin medir */
+static volatile int   g_eq_dir_r[2] = { 0, 0 };     /* sentido del encoder con el que se midio r (el de la NVS):
+                                                     * si al entrar el motor tiene otro, r ya no vale */
+static volatile int64_t g_eq_t0_us = 0;             /* hora de la entrada (la rampa y el campo t) */
+static float          g_eq_pos0[2] = { 0.0f, 0.0f };/* shaft_angle de cada rueda al entrar (rad) */
+static volatile int64_t g_eq_caida_desde_us = 0;    /* desde cuando |pitch - theta0| > 20 gr (0 = no) */
+static volatile int64_t g_eq_sat_desde_us = 0;      /* desde cuando |u_avance| >= 0,98 x 2,8 V (0 = no) */
+static int            s_eq_cruce_lado = 0;          /* SOLO el lazo: -1 / +1 = lado del ultimo error fuera
+                                                     * de la histeresis de +-0,3 gr; 0 = aun ninguno */
+static volatile int   g_perro_pend = 0;             /* el perro ha cortado: el lazo cierra la sesion */
+static volatile uint32_t g_perro_disparos = 0;      /* cortes del perro desde el arranque (lo imprime el informe) */
+
+/* Ventana de las lineas EQ (cada 100 ms, como VENT pero propia) y acumulado
+ * de la sesion (para EQ FIN). Las escribe el lazo al final de cada pasada en
+ * equilibrio, dentro de mux_lazo; la de informe copia y vacia EQV. */
+typedef struct {
+    uint32_t n;                                    /* pasadas en equilibrio */
+    float    err_min, err_max, err_sum, err_sum2;  /* pitch - theta0 (grados) */
+    float    gy_min, gy_max, gy_sum, gy_sum2;      /* rad/s */
+    float    u_min, u_max, u_sum, u_sum2;          /* u ya recortado (V) */
+    uint32_t n_sat;                                /* pasadas con |u_avance| >= 0,98 x 2,8 V */
+    float    ws_sum;                               /* rueda respecto al suelo (rad/s) */
+    float    av[2];                                /* avance de cada rueda en la ULTIMA pasada (grados, + adelante) */
+    float    av_max[2];                            /* |avance| maximo (grados) */
+    uint32_t cruces;                               /* cruces por cero del error con histeresis */
+    uint32_t edad_max_us;                          /* edad maxima de la foto de la IMU */
+    uint32_t dt_max, calc_max;                     /* us */
+    float    techo;                                /* techo en la ULTIMA pasada (V) */
+} eqv_t;
+static eqv_t EQV;                                  /* ventana de la linea EQ (mux_lazo) */
+static eqv_t EQS;                                  /* sesion entera (mux_lazo) */
+
+/* Lo que imprime EQ FIN: copia de EQS al cerrar, con el motivo y las
+ * ganancias en vigor. La escribe el lazo (mux_lazo) y la lee el informe. */
+typedef struct {
+    eqv_t   s;
+    uint8_t motivo;
+    float   dur_s;
+    float   kp, kd, kv, th0;
+} eqfin_t;
+static eqfin_t EQF;
+
+/* Teclas r y e: las mide el lazo (sin bloquearse) y la de informe imprime el
+ * resultado al llegar el aviso. Entre el aviso y otra pulsacion de la misma
+ * tecla nadie las cambia. */
+typedef struct {
+    int      activo;
+    int64_t  t0_us;
+    float    a0[2];               /* angulo del encoder al pulsar r (rad, sin el sentido) */
+    int      dir[2];              /* sentido del encoder de la NVS (+1 / -1) */
+    float    d_gr[2];             /* giro de cada rueda en el sentido del eje del motor (grados) */
+    int      ok;
+    float    cociente;            /* |d1| / |d2| */
+    const char *motivo;
+} eq_r_t;
+static eq_r_t EQR;
+
+typedef struct {
+    int      activo;
+    int64_t  t0_us;
+    int64_t  ult_t_rv;            /* hora del ultimo informe contado (solo cuenta los NUEVOS) */
+    uint32_t n;
+    float    ref, s, s2;          /* sumas respecto a la primera muestra (precision en float) */
+    float    media, desv;
+    int      ok;
+    const char *motivo;
+} eq_e_t;
+static eq_e_t EQE;
+
 /* ========================= Utilidades ==================================== */
 
 static const char *nombre_reset(esp_reset_reason_t r)
@@ -864,10 +1120,67 @@ static const char *nombre_sentido(int s)
 static const char *texto_corte(uint8_t m)
 {
     switch (m) {
-    case CORTE_ERROR:     return "error de posicion de mas de media vuelta (sentido o cero mal?)";
+    case CORTE_ERROR:     return "error de posicion de mas de 40 grados (180 durante el bloqueo): sentido o cero mal?";
     case CORTE_VELOCIDAD: return "velocidad por encima de 20 rad/s durante 100 ms (EMBALADO)";
     case CORTE_I2C:       return "lecturas I2C fallidas seguidas en el encoder de ese motor";
     case CORTE_PASADA:    return "PASADA LARGA: el lazo se ha quedado bloqueado (lectura I2C)";
+    /* (fase 14) */
+    case CORTE_CAIDA:      return "CORTE_CAIDA: |pitch - theta0| por encima de 20 grados durante 20 ms (valor = pitch - theta0, gr)";
+    case CORTE_CAIDA_ROLL: return "CORTE_CAIDA: |roll| por encima de 30 grados (valor = roll, gr)";
+    case CORTE_IMU:        return "CORTE_IMU: la foto de la IMU tiene mas de 50 ms o no es valida (valor = edad en ms; -1 = sin foto)";
+    case CORTE_SATURACION: return "CORTE_SATURACION: u pegado al techo de 2,8 V durante 300 ms (falta fuerza; valor = ms)";
+    case CORTE_RECORRIDO:  return "CORTE_RECORRIDO: una rueda ha avanzado mas de 720 grados (0,50 m) desde la entrada (valor = grados)";
+    case CORTE_GIRO:       return "CORTE_GIRO: las dos ruedas se han separado mas de 180 grados (valor = FOC1 - FOC2, grados)";
+    case CORTE_PERRO:      return "CORTE perro guardian: el lazo llevaba 50 ms sin pasada (EN ya a 0 desde la tarea del perro)";
+    default:              return "?";
+    }
+}
+
+/* (fase 14) Nombre corto para el campo motivo de EQ FIN */
+static const char *nombre_corte(uint8_t m)
+{
+    switch (m) {
+    case CORTE_ERROR:      return "CORTE_ERROR";
+    case CORTE_VELOCIDAD:  return "CORTE_VELOCIDAD";
+    case CORTE_I2C:        return "CORTE_I2C";
+    case CORTE_PASADA:     return "CORTE_PASADA";
+    case CORTE_CAIDA:      return "CORTE_CAIDA";
+    case CORTE_CAIDA_ROLL: return "CORTE_CAIDA (roll)";
+    case CORTE_IMU:        return "CORTE_IMU";
+    case CORTE_SATURACION: return "CORTE_SATURACION";
+    case CORTE_RECORRIDO:  return "CORTE_RECORRIDO";
+    case CORTE_GIRO:       return "CORTE_GIRO";
+    case CORTE_PERRO:      return "CORTE_PERRO (perro guardian)";
+    default:               return "CORTE_?";
+    }
+}
+
+static const char *texto_eq_motivo(uint8_t m)
+{
+    if (m == EQM_TECLA_Q) return "tecla q";
+    if (m == EQM_ESPACIO) return "ESPACIO";
+    return nombre_corte((uint8_t)(m - EQM_CORTE));
+}
+
+static const char *texto_eq_rechazo(uint8_t m)
+{
+    switch (m) {
+    case EQRZ_NO_LAZO:    return "el lazo no esta cerrado: pulsa g";
+    case EQRZ_ENSAYO:     return "hay un ensayo de 10 min (b) en marcha: ESPACIO primero";
+    case EQRZ_BLOQUEO:    return "hay un ensayo de bloqueo en marcha";
+    case EQRZ_SIN_SIGNOS: return "faltan los signos de las ruedas: ESPACIO, r en ARMADO (rodar 10 cm adelante) y g otra vez";
+    case EQRZ_SENTIDO:    return "el sentido del encoder ha cambiado desde que se midio r (NVS regrabada): repite r";
+    case EQRZ_SIN_TH0:    return "falta theta0 de este arranque: sujeta el robot en el punto en que no pesa y pulsa e";
+    case EQRZ_IMU:        return "la IMU no tiene foto valida (sin informes)";
+    case EQRZ_IMU_EDAD:   return "la foto de la IMU es vieja (valor = edad en ms, tiene que ser < 30)";
+    case EQRZ_ERR:        return "el robot no esta cerca del equilibrio (valor = pitch - theta0 en gr, tiene que ser |.| < 5)";
+    case EQRZ_ROLL:       return "el robot esta ladeado (valor = roll en gr, tiene que ser |.| < 10)";
+    case EQRZ_PATAS:      return "las dos patas tienen que estar enganchadas (s, con el lazo abierto: ESPACIO, s, g)";
+    case EQRZ_R_ESTADO:   return "r solo con los motores sin fuerza (ARMADO): pulsa i; si el lazo esta cerrado, ESPACIO primero";
+    case EQRZ_R_YA:       return "ya hay una medida r en marcha (3 s)";
+    case EQRZ_R_SIN_NVS:  return "no hay datos de produccion validos en la NVS (hace falta el sentido de cada encoder)";
+    case EQRZ_E_ESTADO:   return "e solo en ARMADO o con el lazo cerrado, y fuera del equilibrio";
+    case EQRZ_E_YA:       return "ya hay una medida e en marcha (1 s)";
     default:              return "?";
     }
 }
@@ -890,6 +1203,8 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_PATAS_LAZO:      return "con el lazo cerrado las patas no se sueltan ni se barren (el robot puede estar de pie): ESPACIO primero";
     case RZ_SIN_RAPIDO:      return "el barrido rapido de las patas esta retirado en el robot montado (v = lento, de limite a limite)";
     case RZ_SIN_CAL:         return "no hay una calibracion buena de los DOS motores en esta sesion: pulsa c primero";
+    case RZ_EQ:              return "en EQUILIBRIO no se acepta esta tecla (solo ESPACIO, q, f F d D y Y, m, j, u, z, h): sal con q o ESPACIO";
+    case RZ_R_EN_MARCHA:     return "hay una medida r en marcha (3 s): espera a la linea EQ r";
     default:                 return "?";
     }
 }
@@ -1052,6 +1367,110 @@ static esp_err_t borrar_nvs_produccion(void)
     return r;
 }
 
+/* ===================== (FASE 14) Modo equilibrio: utilidades ============== */
+
+/* Copia de la foto de la IMU (la deja la tarea de la IMU; aqui solo se lee). */
+static void eq_foto(eq_imu_t *f)
+{
+    portENTER_CRITICAL(&mux_imu);
+    *f = g_eq_imu;
+    portEXIT_CRITICAL(&mux_imu);
+}
+
+/* Edad de la foto en us = ahora - la hora MAS VIEJA de los dos informes que
+ * usa la ley (vector de rotacion para el pitch, giroscopo para gy). Sin
+ * giroscopo (t_gyro_us = 0) sale enorme: corte / rechazo, que es lo que
+ * toca, porque sin gy la ley no tiene su termino derivativo. */
+static uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
+{
+    const int64_t t_viejo = (f->t_rv_us < f->t_gyro_us) ? f->t_rv_us : f->t_gyro_us;
+    int64_t e = ahora - t_viejo;
+    if (e < 0) e = 0;                       /* la foto puede ser de despues de 'ahora' (otro nucleo) */
+    if (e > 0x7FFFFFFF) e = 0x7FFFFFFF;
+    return (uint32_t)e;
+}
+
+/* Cierra la sesion de equilibrio (SOLO desde la tarea del lazo): devuelve los
+ * dos motores al modo angulo sujetando donde estan (lo que hace 'q' al
+ * salir, 26 par. 5), deja la copia para EQ FIN y avisa. Lo llaman la tecla q,
+ * ESPACIO (ORD_PARAR), cortar() (cualquier corte con la sesion abierta) y el
+ * perro guardian a traves del lazo. g_eq baja LO PRIMERO: asi el perro deja
+ * de vigilar antes de cualquier escritura en la flash (parar_todo() escribe
+ * la marca en_marcha y eso para la cache unos ms). En un corte, despues de
+ * esto cortar() deshabilita los motores: el modo angulo queda preparado para
+ * el siguiente 'g'. */
+static void eq_cerrar(uint8_t motivo)
+{
+    g_eq = 0;
+    s_eq_sesion = false;
+    const int64_t ahora = esp_timer_get_time();
+    for (int i = 0; i < 2; i++) {
+        BLDCMotor *m = MOT[i];
+        m->controller = MotionControlType::angle;
+        m->target = m->shaft_angle;                      /* sujeta donde esta, sin salto */
+        m->PID_velocity.reset();
+        m->P_angle.reset();
+        fijar_uq_max(m, UQ_ESCALON[ESCALON_CONTINUO]);
+        /* La referencia de 'a', 'b' y de la linea M pasa a ser donde ha
+         * quedado la rueda: tras rodar hasta 720 gr, volver a la de 'g'
+         * daria un error de posicion de mas de 40 gr y un CORTE_ERROR nada
+         * mas pulsar 'a'. */
+        g_base[i] = m->shaft_angle;
+    }
+    g_escalon = ESCALON_CONTINUO;
+    g_obj_20 = 0;
+    portENTER_CRITICAL(&mux_lazo);
+    EQF.s      = EQS;
+    EQF.motivo = motivo;
+    EQF.dur_s  = (float)(ahora - g_eq_t0_us) / 1e6f;
+    EQF.kp     = EQ_KP[g_eq_kp_idx];
+    EQF.kd     = EQ_KD[g_eq_kd_idx];
+    EQF.kv     = EQ_KV[g_eq_kv_idx];
+    EQF.th0    = g_eq_th0_gr;
+    portEXIT_CRITICAL(&mux_lazo);
+    avisar(AV_EQ_FIN, -1, motivo, EQF.dur_s);
+}
+
+/* Suma una pasada a una ventana (EQV o EQS). Dentro de mux_lazo. */
+typedef struct {
+    bool     hecha;               /* la ley ha corrido en esta pasada */
+    float    err_gr, gy, u, ws, techo;
+    float    av_gr[2];
+    bool     sat, cruce;
+    uint32_t edad_us;
+} eq_pasada_t;
+
+static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
+{
+    if (v->n == 0) {
+        v->err_min = v->err_max = p->err_gr;
+        v->gy_min  = v->gy_max  = p->gy;
+        v->u_min   = v->u_max   = p->u;
+    } else {
+        if (p->err_gr < v->err_min) v->err_min = p->err_gr;
+        if (p->err_gr > v->err_max) v->err_max = p->err_gr;
+        if (p->gy < v->gy_min) v->gy_min = p->gy;
+        if (p->gy > v->gy_max) v->gy_max = p->gy;
+        if (p->u < v->u_min) v->u_min = p->u;
+        if (p->u > v->u_max) v->u_max = p->u;
+    }
+    v->n++;
+    v->err_sum += p->err_gr;  v->err_sum2 += p->err_gr * p->err_gr;
+    v->gy_sum  += p->gy;      v->gy_sum2  += p->gy * p->gy;
+    v->u_sum   += p->u;       v->u_sum2   += p->u * p->u;
+    if (p->sat)   v->n_sat++;
+    if (p->cruce) v->cruces++;
+    v->ws_sum += p->ws;
+    for (int i = 0; i < 2; i++) {
+        v->av[i] = p->av_gr[i];
+        if (fabsf(p->av_gr[i]) > v->av_max[i]) v->av_max[i] = fabsf(p->av_gr[i]);
+    }
+    if (p->edad_us > v->edad_max_us) v->edad_max_us = p->edad_us;
+    if (dt > v->dt_max)     v->dt_max = dt;
+    if (calc > v->calc_max) v->calc_max = calc;
+    v->techo = p->techo;
+}
+
 static void parar_todo(void)
 {
     motor1.disable();      /* PWM a 0 y EN a 0 (BLDCMotor.cpp:103-111) */
@@ -1073,14 +1492,251 @@ static void parar_todo(void)
 
 static int g_vel_alta_ms[2] = { 0, 0 };
 
-/* Corte automatico: deshabilita los dos, vuelve a ARMADO y lo dice. */
+/* Corte automatico: deshabilita los dos, vuelve a ARMADO y lo dice.
+ * (fase 14) Si habia una sesion de equilibrio abierta, la cierra ANTES (modo
+ * angulo, g_eq a 0, EQ FIN con el motivo del corte): todos los cortes, los
+ * nuevos y los de siempre, pasan por aqui. */
 static void cortar(int m, corte_t motivo, float valor)
 {
+    if (s_eq_sesion) eq_cerrar((uint8_t)(EQM_CORTE + (int)motivo));
     parar_todo();
     g_ensayo = 0;
     g_estado = EST_ARMADO;
     g_cortes = g_cortes + 1;
     avisar(AV_CORTE, m, (uint8_t)motivo, valor);
+}
+
+/* ===================== (FASE 14) La ley de equilibrio =====================
+ * Corre en la tarea del lazo, dentro de if (en_lazo), ANTES de loopFOC() /
+ * move(), solo con la sesion abierta. Nada de imprimir aqui: lo que hay que
+ * contar se deja en *p y se suma a EQV/EQS al final de la pasada. Los
+ * numeros de cada paso son los de la cabecera (26 par. 3 y 5).
+ *
+ * shaft_angle y shaft_velocity son los de la PASADA ANTERIOR (los actualiza
+ * move(), que viene despues): un retraso de una pasada, 3 ms. OJO, dato de la
+ * libreria (FOCMotor.cpp:67-71): shaft_velocity = sensor_direction x
+ * LPF_velocity(sensor->getVelocity()), o sea, la velocidad de la rueda que
+ * usa wrel pasa por el MISMO filtro de Tf = TF_VEL_S = 0,05 s que el PID de
+ * velocidad (congelado, no se toca). gy no pasa por ningun filtro. */
+static void eq_ley(int64_t ahora, eq_pasada_t *p)
+{
+    eq_imu_t f;
+    eq_foto(&f);
+    const uint32_t edad = eq_edad_us(&f, ahora);
+    const float s0 = (float)g_eq_signo[0];
+    const float s1 = (float)g_eq_signo[1];
+
+    /* Avance de cada rueda desde la entrada, en grados, + = adelante */
+    float av[2];
+    for (int i = 0; i < 2; i++) {
+        av[i] = (float)g_eq_signo[i] * (MOT[i]->shaft_angle - g_eq_pos0[i]) * RAD_A_GRADOS;
+    }
+
+    /* CORTE_IMU: sin foto valida o mas vieja de 50 ms, la ley no tiene con
+     * que trabajar. Antes que nada. */
+    if (!f.valida || edad > (uint32_t)EQ_IMU_EDAD_MAX_MS * 1000u) {
+        cortar(-1, CORTE_IMU, f.valida ? (float)edad / 1000.0f : -1.0f);
+        return;
+    }
+
+    /* 1. Error de angulo respecto al punto de equilibrio */
+    const float err_gr = f.pitch_gr - g_eq_th0_gr;
+    const float e_rad  = err_gr / RAD_A_GRADOS;
+    /* 2. Ruedas respecto al cuerpo (+ = rodando adelante): el signo de cada
+     *    rueda lo midio r, asi que s_i x w_i es "cuanto rueda adelante" */
+    const float w_rel = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
+    /* 3. Rueda respecto al SUELO: la rueda gira con el cuerpo (gy) mas lo que
+     *    gira respecto a el. Pitch + y rodar adelante son el mismo sentido de
+     *    giro alrededor del eje y del robot (izquierda), por eso se suman. */
+    const float w_s = w_rel + f.gy;
+    /* 4. La ley. Kv con el MISMO signo que Kp (cabecera): NO invertirlo. */
+    const float kp = EQ_KP[g_eq_kp_idx];
+    const float kd = EQ_KD[g_eq_kd_idx];
+    const float kv = EQ_KV[g_eq_kv_idx];
+    const float u_avance = kp * e_rad + kd * f.gy + kv * w_s;
+    /* 5. Giro: reservado para una fase posterior (26 par. 8) */
+    const float u_giro = 0.0f;
+    /* 6. Techo con rampa de 500 ms desde la entrada, y recorte */
+    float frac = (float)(ahora - g_eq_t0_us) / ((float)EQ_RAMPA_MS * 1000.0f);
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    const float techo = EQ_TECHO_V * frac;
+    float u = u_avance;
+    if (u >  techo) u =  techo;
+    if (u < -techo) u = -techo;
+    /* 7. A cada motor, con su signo (Uq en voltios: modo torque) */
+    MOT[0]->target = s0 * (u + u_giro);
+    MOT[1]->target = s1 * (u - u_giro);
+
+    /* 8. Lo que se cuenta (se suma al final de la pasada) */
+    const bool sat = fabsf(u_avance) >= EQ_SAT_FRAC * EQ_TECHO_V;
+    bool cruce = false;                     /* cruce por cero con histeresis de +-0,3 gr */
+    if (err_gr > EQ_CRUCE_HIST_GR) {
+        if (s_eq_cruce_lado < 0) cruce = true;
+        s_eq_cruce_lado = 1;
+    } else if (err_gr < -EQ_CRUCE_HIST_GR) {
+        if (s_eq_cruce_lado > 0) cruce = true;
+        s_eq_cruce_lado = -1;
+    }
+    p->hecha   = true;
+    p->err_gr  = err_gr;
+    p->gy      = f.gy;
+    p->u       = u;
+    p->ws      = w_s;
+    p->techo   = techo;
+    p->av_gr[0] = av[0];
+    p->av_gr[1] = av[1];
+    p->sat     = sat;
+    p->cruce   = cruce;
+    p->edad_us = edad;
+
+    /* ---- Cortes del equilibrio (26 par. 5). Cada uno llama a cortar(),
+     * que cierra la sesion (EQ FIN con el motivo) y quita el par. ---- */
+    if (fabsf(f.roll_gr) > EQ_ROLL_GR) { cortar(-1, CORTE_CAIDA_ROLL, f.roll_gr); return; }
+    if (fabsf(err_gr) > EQ_CAIDA_GR) {
+        if (g_eq_caida_desde_us == 0) g_eq_caida_desde_us = ahora;
+        else if (ahora - g_eq_caida_desde_us >= (int64_t)EQ_CAIDA_MS * 1000) {
+            cortar(-1, CORTE_CAIDA, err_gr);
+            return;
+        }
+    } else {
+        g_eq_caida_desde_us = 0;
+    }
+    if (sat) {
+        if (g_eq_sat_desde_us == 0) g_eq_sat_desde_us = ahora;
+        else if (ahora - g_eq_sat_desde_us >= (int64_t)EQ_SAT_MS * 1000) {
+            cortar(-1, CORTE_SATURACION, (float)(ahora - g_eq_sat_desde_us) / 1000.0f);
+            return;
+        }
+    } else {
+        g_eq_sat_desde_us = 0;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (fabsf(av[i]) > EQ_RECORRIDO_GR) { cortar(i, CORTE_RECORRIDO, av[i]); return; }
+    }
+    if (fabsf(av[0] - av[1]) > EQ_DIFERENCIA_GR) { cortar(-1, CORTE_GIRO, av[0] - av[1]); return; }
+}
+
+/* Tecla q, ENTRAR (dentro de aplicar_orden, en la tarea del lazo). Devuelve
+ * 0 si entra o el motivo del rechazo (y en *valor, el numero que lo decide). */
+static uint8_t eq_entrar(int est, float *valor)
+{
+    *valor = 0.0f;
+    if (est != EST_LAZO) return EQRZ_NO_LAZO;
+    if (g_ensayo)        return EQRZ_ENSAYO;
+    if (g_bloqueo)       return EQRZ_BLOQUEO;
+    if (g_eq_signo[0] == 0 || g_eq_signo[1] == 0) return EQRZ_SIN_SIGNOS;
+    for (int i = 0; i < 2; i++) {
+        if ((int)MOT[i]->sensor_direction != g_eq_dir_r[i]) return EQRZ_SENTIDO;
+    }
+    if (!g_eq_th0_ok) return EQRZ_SIN_TH0;
+    eq_imu_t f;
+    eq_foto(&f);
+    const int64_t ahora = esp_timer_get_time();
+    if (!f.valida) return EQRZ_IMU;
+    const uint32_t edad = eq_edad_us(&f, ahora);
+    if (edad >= (uint32_t)EQ_IMU_EDAD_ENTRAR_MS * 1000u) { *valor = (float)edad / 1000.0f; return EQRZ_IMU_EDAD; }
+    if (fabsf(f.pitch_gr - g_eq_th0_gr) >= EQ_ENTRAR_ERR_GR) { *valor = f.pitch_gr - g_eq_th0_gr; return EQRZ_ERR; }
+    if (fabsf(f.roll_gr) >= EQ_ENTRAR_ROLL_GR) { *valor = f.roll_gr; return EQRZ_ROLL; }
+    /* Patas enganchadas = el servo recibe pulsos (servo_est_t.activo, el
+     * mismo campo que la linea "patas" imprime como "enganchada"). */
+    if (!SERVO_EST[0].activo || !SERVO_EST[1].activo) return EQRZ_PATAS;
+
+    /* ---- Entra ---- */
+    g_escalon = ESCALON_CONTINUO;                        /* el techo es 2,8 V; fuera el pico */
+    g_pico_queda_s = 0;
+    for (int i = 0; i < 2; i++) {
+        BLDCMotor *m = MOT[i];
+        fijar_uq_max(m, EQ_TECHO_V);                     /* voltage_limit = 2,8 V: segundo recorte, el de la libreria */
+        m->target = 0.0f;                                /* 0 V antes de cambiar de modo: sin golpe */
+        m->controller = MotionControlType::torque;       /* torque_controller sigue en voltage (ARMAR) */
+        g_eq_pos0[i] = m->shaft_angle;
+    }
+    g_eq_caida_desde_us = 0;
+    g_eq_sat_desde_us = 0;
+    s_eq_cruce_lado = 0;
+    portENTER_CRITICAL(&mux_lazo);
+    memset(&EQV, 0, sizeof(EQV));
+    memset(&EQS, 0, sizeof(EQS));
+    portEXIT_CRITICAL(&mux_lazo);
+    g_eq_t0_us = ahora;
+    s_eq_sesion = true;
+    g_eq = 1;
+    avisar(AV_EQ_ENTRA, -1, 0, 0.0f);
+    return 0;
+}
+
+/* Tecla r: lo que queda tras pulsarla. Corre en la tarea del lazo, en ARMADO,
+ * justo despues de la lectura de los encoders de cada 10 pasadas. Pasados
+ * 3 s compara cuanto ha girado cada rueda. El giro se expresa en el sentido
+ * del EJE DEL MOTOR (el de shaft_angle y el de target), que es el sentido del
+ * encoder por el sentido calibrado de la NVS: es el mismo que usara 'g'. */
+static void eq_r_revisar(int64_t ahora)
+{
+    if (!EQR.activo || (ahora - EQR.t0_us) < (int64_t)EQ_RUEDAS_MS * 1000) return;
+    EQR.activo = 0;
+    for (int i = 0; i < 2; i++) {
+        EQR.d_gr[i] = (float)EQR.dir[i] * (ENC[i]->getAngle() - EQR.a0[i]) * RAD_A_GRADOS;
+    }
+    const float a1 = fabsf(EQR.d_gr[0]), a2 = fabsf(EQR.d_gr[1]);
+    EQR.cociente = (a2 > 0.0f) ? a1 / a2 : 0.0f;
+    EQR.ok = 0;
+    if (a1 < EQ_RUEDAS_MIN_GR || a2 < EQ_RUEDAS_MIN_GR) {
+        EQR.motivo = "alguna rueda ha girado menos de 60 gr: rueda el robot unos 10 cm hacia delante dentro de los 3 s";
+    } else if ((EQR.d_gr[0] > 0.0f) == (EQR.d_gr[1] > 0.0f)) {
+        EQR.motivo = "mismo signo: contradice el espejo. PARA EL BANCO y trae el log";
+    } else if (EQR.cociente < EQ_RUEDAS_COC_MIN || EQR.cociente > EQ_RUEDAS_COC_MAX) {
+        EQR.motivo = "las dos ruedas no han girado lo mismo (|d1|/|d2| fuera de 0,8-1,25): ha patinado o girado; repite r en linea recta";
+    } else {
+        EQR.ok = 1;
+        EQR.motivo = "ACEPTADO";
+        for (int i = 0; i < 2; i++) {
+            g_eq_signo[i] = (EQR.d_gr[i] > 0.0f) ? 1 : -1;
+            g_eq_dir_r[i] = EQR.dir[i];
+        }
+    }
+    avisar(AV_EQ_R_FIN, -1, (uint8_t)EQR.ok, 0.0f);
+}
+
+/* Tecla e: cada pasada (ARMADO o LAZO) mira si la foto de la IMU trae un
+ * informe NUEVO y lo suma; pasado 1 s decide. Las sumas van respecto a la
+ * primera muestra para no perder precision en float. */
+static void eq_e_muestrear(int64_t ahora)
+{
+    if (!EQE.activo) return;
+    eq_imu_t f;
+    eq_foto(&f);
+    if (f.valida && f.t_rv_us != EQE.ult_t_rv) {
+        EQE.ult_t_rv = f.t_rv_us;
+        if (EQE.n == 0) EQE.ref = f.pitch_gr;
+        const float d = f.pitch_gr - EQE.ref;
+        EQE.s  += d;
+        EQE.s2 += d * d;
+        EQE.n++;
+    }
+    if ((ahora - EQE.t0_us) < (int64_t)EQ_TH0_MS * 1000) return;
+    EQE.activo = 0;
+    EQE.ok = 0;
+    if (EQE.n < 2) {
+        EQE.media = 0.0f;
+        EQE.desv = 0.0f;
+        EQE.motivo = "la IMU no ha dado informes en 1 s";
+    } else {
+        const float m = EQE.s / (float)EQE.n;
+        float var = EQE.s2 / (float)EQE.n - m * m;
+        if (var < 0.0f) var = 0.0f;
+        EQE.media = EQE.ref + m;
+        EQE.desv  = sqrtf(var);
+        if (fabsf(EQE.media) > EQ_TH0_MAX_GR)        EQE.motivo = "|theta0| mayor de 15 gr: no estaba en el punto de equilibrio";
+        else if (EQE.desv > EQ_TH0_DESV_MAX_GR)      EQE.motivo = "desviacion mayor de 0,5 gr: no estaba quieto";
+        else {
+            EQE.ok = 1;
+            EQE.motivo = "ACEPTADO";
+            g_eq_th0_gr = EQE.media;
+            g_eq_th0_ok = true;
+        }
+    }
+    avisar(AV_EQ_E_FIN, -1, (uint8_t)EQE.ok, 0.0f);
 }
 
 /* Arranque de produccion: initFOC(cero, sentido) con lo medido en la fase 10.
@@ -1320,7 +1976,101 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = g_estado;
 
+    /* (fase 14) En equilibrio solo se aceptan ESPACIO, q y las ganancias (y
+     * lo que no toca los motores: z). Todo lo que mueve los motores por otro
+     * camino, cambia el techo, el periodo o la P, escribe la flash o mueve las
+     * patas se rechaza. '-' tambien: bajaria voltage_limit a 2,0 V por debajo
+     * del techo de 2,8 V de la ley y la saturacion saldria mal contada. */
+    if (s_eq_sesion) {
+        switch (o) {
+        case ORD_SUBIR: case ORD_BAJAR: case ORD_OBJ: case ORD_ENSAYO:
+        case ORD_BLOQUEO1: case ORD_BLOQUEO2: case ORD_PERIODO: case ORD_P_BAJA: case ORD_P_SUBE:
+        case ORD_CALIBRAR: case ORD_LINEALIDAD: case ORD_MEDIR_TABLA: case ORD_GRABAR_TABLA:
+        case ORD_GRABAR_NVS: case ORD_BORRAR_NVS: case ORD_GRABAR_CAL:
+        case ORD_SERVO_ENGANCHAR: case ORD_SERVO_LENTO: case ORD_SERVO_RAPIDO:
+            avisar(AV_RECHAZO, -1, RZ_EQ, 0);
+            return;
+        case ORD_EQ_TH0:
+            avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0);
+            return;
+        case ORD_EQ_SIGNOS:
+            avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0);
+            return;
+        default:
+            break;
+        }
+    }
+    /* (fase 14) Mientras dura la medida r (3 s, el alumno rodando el robot)
+     * no se arranca ni se mueve ningun motor. */
+    if (EQR.activo && (o == ORD_ARRANCAR || o == ORD_CALIBRAR || o == ORD_LINEALIDAD || o == ORD_MEDIR_TABLA)) {
+        avisar(AV_RECHAZO, -1, RZ_R_EN_MARCHA, 0);
+        return;
+    }
+
     switch (o) {
+    case ORD_EQ_SIGNOS:
+        /* (fase 14) Tecla r: signo "adelante" de cada rueda, con los motores
+         * SIN FUERZA (ARMADO). Fuera del lazo los encoders se leen cada 10
+         * pasadas; aqui se toma el angulo de partida y eq_r_revisar() cierra
+         * la medida a los 3 s. */
+        if (est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0); break; }
+        if (EQR.activo)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_YA, 0); break; }
+        if (!g_prod_ok)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_SIN_NVS, 0); break; }
+        g_eq_signo[0] = 0;                               /* una r nueva invalida la anterior */
+        g_eq_signo[1] = 0;
+        for (int i = 0; i < 2; i++) {
+            ENC[i]->update();
+            EQR.a0[i]  = ENC[i]->getAngle();
+            EQR.dir[i] = (int)g_prod_nvs.sentido[i];
+        }
+        EQR.t0_us  = esp_timer_get_time();
+        EQR.activo = 1;
+        avisar(AV_EQ_R_INICIO, -1, 0, 0.0f);
+        break;
+
+    case ORD_EQ_TH0: {
+        /* (fase 14) Tecla e: theta0 = media del pitch durante 1 s */
+        if (est != EST_ARMADO && est != EST_LAZO) { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); break; }
+        if (EQE.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); break; }
+        eq_imu_t f;
+        eq_foto(&f);
+        g_eq_th0_ok = false;                             /* una e nueva invalida la anterior */
+        memset(&EQE, 0, sizeof(EQE));
+        EQE.ult_t_rv = f.t_rv_us;                        /* solo cuentan los informes que lleguen DESPUES */
+        EQE.t0_us    = esp_timer_get_time();
+        EQE.activo   = 1;
+        avisar(AV_EQ_E_INICIO, -1, 0, 0.0f);
+        break;
+    }
+
+    case ORD_EQ_Q: {
+        /* (fase 14) Tecla q: con la sesion abierta, SALIR (modo angulo
+         * sujetando donde esta); si no, intentar ENTRAR. */
+        if (s_eq_sesion) { eq_cerrar(EQM_TECLA_Q); break; }
+        float valor = 0.0f;
+        const uint8_t rz = eq_entrar(est, &valor);
+        if (rz != 0) avisar(AV_EQ_RECHAZO, 'q', rz, valor);
+        break;
+    }
+
+    case ORD_EQ_KP_SUBE: case ORD_EQ_KP_BAJA:
+    case ORD_EQ_KD_SUBE: case ORD_EQ_KD_BAJA:
+    case ORD_EQ_KV_SUBE: case ORD_EQ_KV_BAJA: {
+        /* (fase 14) Un escalon por pulsacion, tambien en marcha. En los topes
+         * no hace nada. */
+        volatile int *idx;
+        int n;
+        if (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KP_BAJA)      { idx = &g_eq_kp_idx; n = EQ_N_KP; }
+        else if (o == ORD_EQ_KD_SUBE || o == ORD_EQ_KD_BAJA) { idx = &g_eq_kd_idx; n = EQ_N_KD; }
+        else                                                 { idx = &g_eq_kv_idx; n = EQ_N_KV; }
+        const bool sube = (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KD_SUBE || o == ORD_EQ_KV_SUBE);
+        const int k = *idx + (sube ? 1 : -1);
+        if (k < 0 || k >= n) break;
+        *idx = k;
+        avisar(AV_EQ_GANANCIAS, -1, 0, 0.0f);
+        break;
+    }
+
     case ORD_MEDIR_TABLA:
         if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
         if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
@@ -1572,6 +2322,10 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 
     case ORD_PARAR:
         if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
+        /* (fase 14) Los EN ya los ha bajado la tarea de teclado al pulsar
+         * ESPACIO. Aqui se cierra la sesion ANTES de parar_todo() (que
+         * escribe la flash): modo angulo, g_eq = 0 y EQ FIN "ESPACIO". */
+        if (s_eq_sesion) eq_cerrar(EQM_ESPACIO);
         parar_todo();
         g_ensayo = 0;
         /* (robot) R5: los barridos se paran, pero las patas SIGUEN SUJETAS
@@ -1606,10 +2360,23 @@ static void tarea_lazo(void *arg)
         const bool orden_larga = (t0 - t_ord0) > 5000;
         if (orden_larga) t_prev = t0;
 
+        /* (fase 14) El perro guardian ha bajado los EN porque el lazo llevaba
+         * 50 ms sin pasada: ahora que el lazo vuelve a correr, se deja todo
+         * coherente (motores deshabilitados, ARMADO, modo angulo, EQ FIN). */
+        if (g_perro_pend) {
+            g_perro_pend = 0;
+            if (g_estado == EST_LAZO) cortar(-1, CORTE_PERRO, (float)EQ_PERRO_MS);
+            else if (s_eq_sesion)     eq_cerrar((uint8_t)(EQM_CORTE + CORTE_PERRO));
+        }
+        /* (fase 14) Tecla e: muestrear la foto de la IMU (ARMADO o LAZO) */
+        eq_e_muestrear(t0);
+
         /* En que estado corre ESTA pasada (los cortes pueden cambiarlo a mitad) */
         const bool en_lazo = (g_estado == EST_LAZO);
         uint32_t lf[2] = { 0, 0 }, mv[2] = { 0, 0 }, i2c[2] = { 0, 0 };
         uint32_t pasada_larga = 0;
+        eq_pasada_t eqp;                                  /* (fase 14) lo que la ley deja para contar */
+        memset(&eqp, 0, sizeof(eqp));
 
         if (en_lazo) {
             /* Objetivo del ensayo: los dos motores cambian de extremo a la vez
@@ -1622,6 +2389,10 @@ static void tarea_lazo(void *arg)
                     MOT[i]->target = g_base[i] + (alto ? OBJ_AMPLITUD_RAD : 0.0f);
                 }
             }
+
+            /* (fase 14) LA LEY DE EQUILIBRIO, antes de loopFOC()/move(): deja
+             * en target la Uq de cada motor (y puede cortar). */
+            if (s_eq_sesion && g_eq) eq_ley(t0, &eqp);
 
             /* ---- EL DESGLOSE: cada trozo con sus marcas de esp_timer ---- */
             for (int i = 0; i < 2; i++) {
@@ -1664,11 +2435,15 @@ static void tarea_lazo(void *arg)
                 }
             }
 
-            /* ---- Cortes automaticos (ver la cabecera) ---- */
+            /* ---- Cortes automaticos (ver la cabecera) ----
+             * (fase 14) El de error de posicion NO se evalua en equilibrio
+             * (target son voltios, no angulos); fuera de el, 40 grados, o 180
+             * mientras dura el ensayo de bloqueo (objetivo +90 grados). */
             for (int i = 0; i < 2 && g_estado == EST_LAZO; i++) {
                 BLDCMotor *m = MOT[i];
                 const float err = m->target - m->shaft_angle;
-                if (fabsf(err) > CORTE_ERR_RAD) {
+                const float lim_err = g_bloqueo ? CORTE_ERR_BLOQUEO_RAD : CORTE_ERR_RAD;
+                if (!s_eq_sesion && fabsf(err) > lim_err) {
                     cortar(i, CORTE_ERROR, err * RAD_A_GRADOS);
                 } else if (ENC[i]->seguidos >= CORTE_I2C_SEGUIDAS) {
                     cortar(i, CORTE_I2C, (float)ENC[i]->seguidos);
@@ -1698,6 +2473,7 @@ static void tarea_lazo(void *arg)
              * la fase 10 esa lectura extra era parte del pico de 1,13 ms. */
             enc1.update();
             enc2.update();
+            eq_r_revisar(t0);                             /* (fase 14) tecla r */
         }
         const int64_t t1 = esp_timer_get_time();
 
@@ -1757,6 +2533,17 @@ static void tarea_lazo(void *arg)
             portEXIT_CRITICAL(&mux_lazo);
         }
 
+        /* (fase 14) Lo que ha hecho la ley en esta pasada, a la ventana de la
+         * linea EQ y al acumulado de la sesion (como VENT: al final de la
+         * pasada, con su dt y su calculo). Si un corte ha cerrado la sesion en
+         * esta misma pasada, no se suma (EQ FIN ya tiene su copia). */
+        if (eqp.hecha && s_eq_sesion) {
+            portENTER_CRITICAL(&mux_lazo);
+            eqv_sumar(&EQV, &eqp, dt, calc);
+            eqv_sumar(&EQS, &eqp, dt, calc);
+            portEXIT_CRITICAL(&mux_lazo);
+        }
+
         /* La pasada larga se corta FUERA del mux y fuera de la contabilidad
          * (cortar() avisa por la cola). */
         if (pasada_larga && g_estado == EST_LAZO) {
@@ -1799,12 +2586,14 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     /* (robot) giroscopo calibrado: se guarda tal cual llega, en ejes del
      * sensor; la correccion del montaje se hace al leerlo (imu_robot()). */
     if (v.sensorId == SH2_GYROSCOPE_CALIBRATED) {
+        const int64_t t = esp_timer_get_time();          /* (fase 14) hora de llegada */
         portENTER_CRITICAL(&mux_imu);
         IMU.gx = v.un.gyroscope.x;
         IMU.gy = v.un.gyroscope.y;
         IMU.gz = v.un.gyroscope.z;
         IMU.gyro_total++;
         IMU.hay_gyro = true;
+        IMU.t_gyro_us = t;
         portEXIT_CRITICAL(&mux_imu);
         return;
     }
@@ -1812,6 +2601,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
 
     static uint8_t last_seq = 0;
     static bool    seq_ok   = false;
+    const int64_t t = esp_timer_get_time();              /* (fase 14) hora de llegada */
     portENTER_CRITICAL(&mux_imu);
     if (seq_ok && (uint8_t)(v.sequence - last_seq) != 1) IMU.huecos++;
     last_seq = v.sequence;
@@ -1822,6 +2612,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     IMU.qi = v.un.rotationVector.i;
     IMU.qj = v.un.rotationVector.j;
     IMU.qk = v.un.rotationVector.k;
+    IMU.t_rv_us = t;
     portEXIT_CRITICAL(&mux_imu);
 }
 
@@ -1852,7 +2643,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
  *    convenio.
  * Con estos ejes: morro abajo = pitch positivo; ladeado a la izquierda (lado
  * izquierdo abajo) = roll negativo. Devuelve false si aun no hay datos. */
-typedef struct { float pitch, roll, yaw, gx, gy, gz; } imu_robot_t;
+typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us; } imu_robot_t;
 
 static bool imu_robot(imu_robot_t *r)
 {
@@ -1862,6 +2653,8 @@ static bool imu_robot(imu_robot_t *r)
     w0 = IMU.qw; i0 = IMU.qi; j0 = IMU.qj; k0 = IMU.qk;
     gxs = IMU.gx; gys = IMU.gy; gz = IMU.gz;
     ok = IMU.primer_informe;
+    r->t_rv_us = IMU.t_rv_us;          /* (fase 14) las horas, en la MISMA copia que los datos */
+    r->t_gyro_us = IMU.t_gyro_us;
     portEXIT_CRITICAL(&mux_imu);
     if (!ok) return false;
 
@@ -1910,11 +2703,30 @@ static void drain_pending_reports(void)
     sh2_service();
 }
 
+/* (fase 14) Foto para el lazo, tras cada vaciado (26 par. 2): los angulos y
+ * gy en ejes del robot y la hora de cada informe, copiados bajo mux_imu. El
+ * coste (la cuenta de imu_robot(), unas decenas de us) va en el nucleo 1, no
+ * en el lazo. */
+static void eq_foto_publicar(void)
+{
+    imu_robot_t r;
+    if (!imu_robot(&r)) return;
+    portENTER_CRITICAL(&mux_imu);
+    g_eq_imu.pitch_gr  = r.pitch;
+    g_eq_imu.roll_gr   = r.roll;
+    g_eq_imu.gy        = r.gy;
+    g_eq_imu.t_rv_us   = r.t_rv_us;
+    g_eq_imu.t_gyro_us = r.t_gyro_us;
+    g_eq_imu.valida    = true;
+    portEXIT_CRITICAL(&mux_imu);
+}
+
 static void tarea_imu(void *arg)
 {
     (void)arg;
     bno08x_hal_spi_set_int_task(xTaskGetCurrentTaskHandle());
     drain_pending_reports();
+    eq_foto_publicar();
 
     while (true) {
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
@@ -1924,6 +2736,42 @@ static void tarea_imu(void *arg)
             ESP_LOGW(TAG, "IMU: 1 s sin flanco en H_INTN (¿sensor parado o interrupcion perdida?)");
         }
         drain_pending_reports();
+        eq_foto_publicar();
+    }
+}
+
+/* ================ (FASE 14) PERRO GUARDIAN (nucleo 1) ======================
+ * Si la ley esta mandando (g_eq = 1) y el lazo lleva 50 ms sin dar una pasada
+ * (g_pasadas_total no avanza), baja los EN de los dos drivers desde AQUI, sin
+ * esperar a que el lazo vuelva. Tarea propia y no la de teclado: la de
+ * teclado (tarea_informe) imprime en linea -- el resumen 'j' son una docena
+ * de lineas largas, el informe de cada segundo cuatro, y al acabar el ensayo
+ * espera 100 ms -- asi que no esta garantizado que mire cada 10 ms. Esta no
+ * hace otra cosa ni imprime nada (la linea la saca la de informe). Prioridad
+ * 11, por encima de la tarea de la IMU (10), en el nucleo 1.
+ * Los EN solo los vuelve a subir motor.enable() (arranque 'g'): con
+ * SinePWM, loopFOC() no toca los EN (BLDCDriver3PWM::setPhaseState solo se
+ * llama en los modos trapezoidales y solo con tres pines EN; aqui hay uno). */
+static void tarea_perro(void *arg)
+{
+    (void)arg;
+    uint32_t ult = 0;
+    int64_t  t_cambio = esp_timer_get_time();
+    TickType_t tick = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&tick, pdMS_TO_TICKS(EQ_PERRO_TICK_MS));
+        /* lectura volatil: g_pasadas_total la escribe el lazo en el otro nucleo */
+        const uint32_t p = *(volatile uint32_t *)&g_pasadas_total;
+        const int64_t ahora = esp_timer_get_time();
+        if (p != ult || !g_eq) { ult = p; t_cambio = ahora; continue; }
+        if (ahora - t_cambio >= (int64_t)EQ_PERRO_MS * 1000) {
+            gpio_set_level((gpio_num_t)FOC[0].en, 0);
+            gpio_set_level((gpio_num_t)FOC[1].en, 0);
+            g_eq = 0;
+            g_perro_pend = 1;
+            g_perro_disparos = g_perro_disparos + 1;
+            t_cambio = ahora;
+        }
     }
 }
 
@@ -2467,6 +3315,63 @@ static void imprimir_avisos(void)
             ESP_LOGW(TAG, "P del PID de velocidad -> %.2f (I %.1f sin cambio)", (double)P_VEL_ESCALON[g_p_idx],
                      (double)I_VEL);
             break;
+        case AV_EQ_R_INICIO:
+            ESP_LOGW(TAG, "EQ r: midiendo %d s YA -> con el robot DE PIE y sujeto recto con las dos manos, ruedalo unos "
+                          "10 cm HACIA DELANTE (motores sin fuerza) y para", EQ_RUEDAS_MS / 1000);
+            break;
+        case AV_EQ_R_FIN:
+            /* El giro va en el sentido del eje del motor (el de target): el
+             * signo de cada rueda es el que usara la ley. */
+            ESP_LOGW(TAG, "EQ r | d FOC1 %+.1f FOC2 %+.1f gr | signo adelante FOC1 %+d FOC2 %+d | %s%s",
+                     (double)EQR.d_gr[0], (double)EQR.d_gr[1],
+                     EQR.ok ? (int)g_eq_signo[0] : 0, EQR.ok ? (int)g_eq_signo[1] : 0,
+                     EQR.ok ? "" : "RECHAZADO: ", EQR.motivo);
+            break;
+        case AV_EQ_E_INICIO:
+            ESP_LOGW(TAG, "EQ e: midiendo theta0 %d s YA -> sujeta el robot QUIETO en el punto en que no pesa",
+                     EQ_TH0_MS / 1000);
+            break;
+        case AV_EQ_E_FIN:
+            ESP_LOGW(TAG, "EQ e | th0 %+.2f gr | n %" PRIu32 " desv %.2f gr | %s%s",
+                     (double)EQE.media, EQE.n, (double)EQE.desv, EQE.ok ? "" : "RECHAZADO: ", EQE.motivo);
+            break;
+        case AV_EQ_ENTRA:
+            ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
+                          "techo %.1f V con rampa de %d ms | ESPACIO para, q sale", (double)EQ_KP[g_eq_kp_idx],
+                     (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
+                     (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS);
+            break;
+        case AV_EQ_FIN: {
+            eqfin_t f;
+            portENTER_CRITICAL(&mux_lazo);
+            f = EQF;
+            portEXIT_CRITICAL(&mux_lazo);
+            const eqv_t &s = f.s;
+            const float nn = s.n ? (float)s.n : 1.0f;
+            const float err_max = fmaxf(fabsf(s.err_min), fabsf(s.err_max));
+            const float u_max   = fmaxf(fabsf(s.u_min), fabsf(s.u_max));
+            const float vbat = g_bat_ultima;
+            ESP_LOGW(TAG, "EQ FIN | motivo %s | dur %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err rms %.2f max %.2f gr | "
+                          "cruces/s %.1f | u rms %.2f max %.2f V | sat %.1f %% | ws media %+.1f rad/s | "
+                          "av max FOC1 %.0f FOC2 %.0f gr | imu edad max %" PRIu32 " ms | dt max %" PRIu32 " us | "
+                          "calc max %" PRIu32 " us | bat %.2f V | pasadas %" PRIu32,
+                     texto_eq_motivo(f.motivo), (double)f.dur_s, (double)f.kp, (double)f.kd, (double)f.kv,
+                     (double)f.th0, (double)sqrtf(s.err_sum2 / nn), (double)(s.n ? err_max : 0.0f),
+                     (double)(f.dur_s > 0.0f ? (float)s.cruces / f.dur_s : 0.0f),
+                     (double)sqrtf(s.u_sum2 / nn), (double)(s.n ? u_max : 0.0f),
+                     (double)(100.0f * (float)s.n_sat / nn), (double)(s.ws_sum / nn),
+                     (double)s.av_max[0], (double)s.av_max[1], s.edad_max_us / 1000u, s.dt_max, s.calc_max,
+                     (double)vbat, s.n);
+            break;
+        }
+        case AV_EQ_RECHAZO:
+            ESP_LOGW(TAG, "EQ %c RECHAZADO: %s (valor %.1f)", (char)a.motor, texto_eq_rechazo(a.motivo),
+                     (double)a.valor);
+            break;
+        case AV_EQ_GANANCIAS:
+            ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s)", (double)EQ_KP[g_eq_kp_idx],
+                     (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx]);
+            break;
         case AV_CORTE:
             ESP_LOGE(TAG, "CORTE AUTOMATICO %s: %s (valor %.2f). Los dos motores deshabilitados. "
                           "Si el motor se embalo: BATERIA FUERA y trae el volcado", mot,
@@ -2550,6 +3455,34 @@ static void imu_tick(void)
              (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], (int)IMU_GIRO_MONTAJE_GRADOS);
 }
 
+/* (fase 14) Linea EQ: cada 100 ms mientras la ley manda. Copia y vacia la
+ * ventana EQV bajo mux_lazo (como recoger_ventana con VENT). */
+static void eq_linea(void)
+{
+    static uint32_t n_linea = 0;
+    static int64_t  t0_visto = -1;
+    eqv_t v;
+    portENTER_CRITICAL(&mux_lazo);
+    v = EQV;
+    memset(&EQV, 0, sizeof(EQV));
+    portEXIT_CRITICAL(&mux_lazo);
+    if (v.n == 0) return;
+    const int64_t t0 = g_eq_t0_us;
+    if (t0 != t0_visto) { t0_visto = t0; n_linea = 0; }   /* la cuenta empieza en cada entrada */
+    n_linea++;
+    const float nn = (float)v.n;
+    ESP_LOGI(TAG, "EQ n %" PRIu32 " | t %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err %+.2f [%+.2f %+.2f] gr | "
+                  "gy %+.3f rad/s | u %+.2f [%+.2f %+.2f] V techo %.2f sat %" PRIu32 " | ws %+.1f rad/s | "
+                  "av FOC1 %+.0f FOC2 %+.0f gr | cruces %" PRIu32 " | imu edad max %" PRIu32 " ms | "
+                  "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V",
+             n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
+             (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
+             (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
+             (double)(v.u_sum / nn), (double)v.u_min, (double)v.u_max, (double)v.techo, v.n_sat,
+             (double)(v.ws_sum / nn), (double)v.av[0], (double)v.av[1], v.cruces, v.edad_max_us / 1000u,
+             v.dt_max, v.calc_max, (double)g_bat_ultima);
+}
+
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l)
 {
     vent_t v;
@@ -2577,14 +3510,15 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
                   "| CALCULO max %" PRIu32 " us (%.0f %% de T) | DESGLOSE max us: i2c1 %" PRIu32 " lf1 %" PRIu32
                   " mv1 %" PRIu32 " | i2c2 %" PRIu32 " lf2 %" PRIu32 " mv2 %" PRIu32 " | resto %" PRIu32
                   " | dt max %" PRIu32 " | no caben (T / 0,8T): %" PRIu32 "/%" PRIu32 " de %" PRIu32
-                  " | lazo medio %.0f Hz | largas %" PRIu32,
+                  " | lazo medio %.0f Hz | largas %" PRIu32 " | EQ %s",
              n, (double)(esp_timer_get_time() / 1e6), NOMBRE_ESTADO[g_estado], PERIODO_MS[g_periodo],
              1000 / PERIODO_MS[g_periodo], v.n ? "" : "SIN PASADAS DE LAZO ",
              cabe, (double)UQ_ESCALON[g_escalon],
              g_pico_queda_s > 0 ? " PICO" : "", g_ensayo ? " ENSAYO" : "", g_bloqueo ? " BLOQUEO " : " ",
              calc, 100.0f * (float)calc / (float)periodo_us,
              v.i2c_max[0], v.lf_max[0], v.mv_max[0], v.i2c_max[1], v.lf_max[1], v.mv_max[1],
-             v.resto_max, v.dt_max, v.sobre_T, v.sobre_08T, v.n, (double)hz, v.pasada_larga);
+             v.resto_max, v.dt_max, v.sobre_T, v.sobre_08T, v.n, (double)hz, v.pasada_larga,
+             g_eq ? "si" : "no");
 
     /* ---- (robot) linea M: lo que hacen los motores en la ventana (R4). pos =
      * giro del eje respecto a donde estaba al pulsar g (grados de eje, con el
@@ -2668,6 +3602,10 @@ static void ayuda(void)
                   "u PRUEBA DE SIGNOS DE LA IMU | x PRUEBA DEL ENCODER (una vuelta de cada rueda) | l MEDIR TABLA DEL ENCODER / L grabarla | z vigilante I2C ON/OFF | "
                   "m MARCA | j resumen | P P panico de prueba (motores parados) | ESPACIO parar motores (las patas siguen "
                   "sujetas) | h ayuda");
+    ESP_LOGI(TAG, "TECLAS EQUILIBRIO (fase 14): r SIGNOS DE LAS RUEDAS (en ARMADO: rodar el robot 10 cm adelante en 3 s) | "
+                  "e THETA0 (1 s quieto en el punto en que no pesa) | q ENTRAR / SALIR del equilibrio | f/F Kp sube/baja | "
+                  "d/D Kd sube/baja | y/Y Kv sube/baja | orden: i, s, r, g, e, q | en equilibrio solo valen ESPACIO, q, "
+                  "f F d D y Y, m, j, u, z, h | ESPACIO baja los EN de los drivers desde el teclado");
 }
 
 /* Fallo DELIBERADO para el ensayo de la red de seguridad (fase 12, criterio
@@ -2741,7 +3679,29 @@ static void tecla(char c)
     case 'P': tecla_panico(); break;
     case 'p': enviar(ORD_P_BAJA); break;
     case 'o': enviar(ORD_P_SUBE); break;
-    case ' ': enviar(ORD_PARAR); break;
+    /* (fase 14) modo equilibrio: por la cola de ordenes, como las demas */
+    case 'r': enviar(ORD_EQ_SIGNOS); break;
+    case 'e': enviar(ORD_EQ_TH0); break;
+    case 'q': enviar(ORD_EQ_Q); break;
+    case 'f': enviar(ORD_EQ_KP_SUBE); break;
+    case 'F': enviar(ORD_EQ_KP_BAJA); break;
+    case 'd': enviar(ORD_EQ_KD_SUBE); break;
+    case 'D': enviar(ORD_EQ_KD_BAJA); break;
+    case 'y': enviar(ORD_EQ_KV_SUBE); break;
+    case 'Y': enviar(ORD_EQ_KV_BAJA); break;
+    case ' ':
+        /* (fase 14) PARADA QUE NO DEPENDE DEL LAZO (26 par. 5): los EN de los
+         * dos drivers a 0 AQUI, desde la tarea de teclado, antes de mandar la
+         * orden. Sin EN el driver deja las tres fases al aire (sin par) aunque
+         * el lazo siga calculando o se haya quedado colgado. Despues ORD_PARAR
+         * hace lo de siempre (parar_todo) y cierra el equilibrio. En REPOSO
+         * los EN no son salidas todavia y no se tocan (REPOSO de la cabecera). */
+        if (g_estado != EST_REPOSO) {
+            gpio_set_level((gpio_num_t)FOC[0].en, 0);
+            gpio_set_level((gpio_num_t)FOC[1].en, 0);
+        }
+        enviar(ORD_PARAR);
+        break;
     case 'm': marca(); break;
     case 'j': resumen("a peticion", (uint32_t)(esp_timer_get_time() / 1000000)); break;
     case 'h':
@@ -2808,6 +3768,20 @@ static void tarea_informe(void *arg)
         imu_tick();                    /* (robot) pitch min/max y prueba de signos */
 
         const int64_t ahora = esp_timer_get_time();
+
+        /* (fase 14) El perro guardian no imprime: la linea sale aqui */
+        static uint32_t perro_visto = 0;
+        if (g_perro_disparos != perro_visto) {
+            perro_visto = g_perro_disparos;
+            ESP_LOGE(TAG, "CORTE perro guardian: el lazo lleva %d ms sin pasada. EN de FOC1 y FOC2 a 0 desde la tarea "
+                          "del perro; equilibrio fuera. Trae el log", EQ_PERRO_MS);
+        }
+        /* (fase 14) Linea EQ cada 100 ms mientras la ley manda */
+        static int64_t t_eq = 0;
+        if (g_eq && (ahora - t_eq) >= (int64_t)EQ_LINEA_MS * 1000) {
+            eq_linea();
+            t_eq = ahora;
+        }
 
         /* Motor bloqueado: una linea cada 250 ms mientras dura */
         static int64_t t_blq = 0;
@@ -2901,7 +3875,7 @@ extern "C" void app_main(void)
     esp_chip_info(&chip);
     const esp_reset_reason_t motivo = esp_reset_reason();
 
-    ESP_LOGI(TAG, "=== ROBOT MONTADO (FASE 13): integracion de la fase 12 + patas reales + IMU corregida + calibracion c/k; SIN control de equilibrio ===");
+    ESP_LOGI(TAG, "=== ROBOT MONTADO (FASE 14): primer lazo de EQUILIBRIO (Uq directo, teclas r e q) sobre la fase 13 ===");
     ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)", esp_get_idf_version(),
              (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100), (unsigned)chip.cores);
     ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s (si es 9 BROWNOUT, el riel bajo del umbral de 2,80 V +- 0,05 V)",
@@ -2933,9 +3907,16 @@ extern "C" void app_main(void)
              (double)UQ_ESCALON[ESCALON_ARRANQUE], T_PICO_MS / 1000, (double)V_ALIM_DECLARADA,
              (double)V_LIMITE_DRIVER, (double)P_VEL_ESCALON[P_VEL_INICIAL], (double)I_VEL, (double)TF_VEL_S,
              (double)P_ANG, (double)D_ANG, (double)VEL_LIMITE_RAD_S);
-    ESP_LOGI(TAG, "corte: error > %.0f grados, |w| > %.0f rad/s %d ms, %d fallos I2C seguidos, pasada > %d ms",
-             (double)(CORTE_ERR_RAD * RAD_A_GRADOS), (double)CORTE_VEL_RAD_S, CORTE_VEL_MS,
-             CORTE_I2C_SEGUIDAS, CORTE_PASADA_US / 1000);
+    ESP_LOGI(TAG, "corte: error > %.0f grados (%.0f durante el bloqueo; no en equilibrio), |w| > %.0f rad/s %d pasadas, "
+                  "%d fallos I2C seguidos, pasada > %d ms",
+             (double)(CORTE_ERR_RAD * RAD_A_GRADOS), (double)(CORTE_ERR_BLOQUEO_RAD * RAD_A_GRADOS),
+             (double)CORTE_VEL_RAD_S, CORTE_VEL_MS, CORTE_I2C_SEGUIDAS, CORTE_PASADA_US / 1000);
+    ESP_LOGI(TAG, "EQUILIBRIO (fase 14, 26_DISEÑO_EQUILIBRIO.md): u = Kp e + Kd gy + Kv ws, techo %.1f V (rampa %d ms) | "
+                  "arranque Kp %.1f Kd %.2f Kv %.2f | cortes: caida %.0f gr %d ms o roll %.0f gr, IMU > %d ms, saturacion "
+                  "%d ms, recorrido %.0f gr, giro %.0f gr, perro %d ms",
+             (double)EQ_TECHO_V, EQ_RAMPA_MS, (double)EQ_KP[EQ_KP_INICIAL], (double)EQ_KD[EQ_KD_INICIAL],
+             (double)EQ_KV[EQ_KV_INICIAL], (double)EQ_CAIDA_GR, EQ_CAIDA_MS, (double)EQ_ROLL_GR, EQ_IMU_EDAD_MAX_MS,
+             EQ_SAT_MS, (double)EQ_RECORRIDO_GR, (double)EQ_DIFERENCIA_GR, EQ_PERRO_MS);
     for (int i = 0; i < 2; i++) {
         ESP_LOGI(TAG, "pata %s: %s GPIO%d canal %d | limites %d..%d us (theta calc %+.1f..%+.1f) | nominal %d us "
                       "(theta calc %+.1f) | subir us %s | ancla 1500 us = -55 grados, %.2f us/grado",
@@ -3041,6 +4022,7 @@ extern "C" void app_main(void)
     if (xTaskCreatePinnedToCore(tarea_lazo, "lazo", 8192, NULL, 5, NULL, 0) != pdPASS ||
         xTaskCreatePinnedToCore(tarea_informe, "informe", 6144, NULL, 2, NULL, 1) != pdPASS ||
         xTaskCreatePinnedToCore(tarea_imu, "imu", 4096, NULL, 10, NULL, 1) != pdPASS ||
+        xTaskCreatePinnedToCore(tarea_perro, "perro", 2048, NULL, 11, NULL, 1) != pdPASS ||   /* (fase 14) */
         xTaskCreatePinnedToCore(tarea_vigilante, "vigilante", 3072, NULL, 1, NULL, 1) != pdPASS) {
         ESP_LOGE(TAG, "no se han podido crear las tareas");
         return;
