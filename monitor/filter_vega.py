@@ -108,16 +108,16 @@ class VegaBanco(DeviceMonitorFilterBase):
             return None
 
         # --- en equilibrio: la linea viva
-        m = re.search(r"EQ n (\d+) \| t ([\d.]+) s .*?err ([-+\d.]+) \[([-+\d.]+) ([-+\d.]+)\].*?"
+        m = re.search(r"EQ n (\d+) \| t ([\d.]+) s .*?th0 ([-+\d.]+) \| err ([-+\d.]+) \[([-+\d.]+) ([-+\d.]+)\].*?"
                       r"u ([-+\d.]+) \[.*?\] V techo [\d.]+ sat (\d+)", l)
         if m:
             self.n_eq += 1
             if self.n_eq % 5:
                 return None                      # 2 lineas por segundo
-            err = _f(m, 3)
-            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V%s" % (
-                _f(m, 2), err, self._barra(err), _f(m, 6),
-                " | SATURADO" if int(m.group(7)) > 0 else "")
+            err = _f(m, 4)
+            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s" % (
+                _f(m, 2), err, self._barra(err), _f(m, 7), _f(m, 3),
+                " | SATURADO" if int(m.group(8)) > 0 else "")
 
         # --- avisos que deciden algo
         if "robot: ARMADO:" in l:
@@ -144,6 +144,12 @@ class VegaBanco(DeviceMonitorFilterBase):
         if m:
             return "[%s] r: los signos de las ruedas coinciden con los guardados: %s" % (
                 "OK" if m.group(1).strip() == "si" else "NO", m.group(1).strip())
+        m = re.search(r"EQ auto-th0 \| ([\d.]+)", l)
+        if m:
+            return "[..] th0 AUTOMATICO: %s" % ("APAGADO" if float(m.group(1)) == 0 else m.group(1))
+        m = re.search(r"EQ rumbo \| sujecion de rumbo (\w+)", l)
+        if m:
+            return "[..] SUJECION DE RUMBO: %s" % m.group(1)
         m = re.search(r"EQ ganancias \| Kp ([\d.]+) V/rad Kd ([\d.]+) Kv ([\d.]+)", l)
         if m:
             self.kp, self.kd, self.kv = _f(m, 1), _f(m, 2), _f(m, 3)
@@ -251,7 +257,8 @@ class VegaBanco(DeviceMonitorFilterBase):
         elif cps >= 1.0 and emax >= 2.0:
             lect, tecla = "VAIVEN (oscila adelante y atras)", "d (mas freno)"
         elif deriva:
-            lect, tecla = "SE VA RODANDO (deriva y acelera)", "y (sube Kv)"
+            lect, tecla = "SE VA RODANDO (deriva y acelera)", (
+                "y (sube Kv)" if self.kv < 0.29 else "repite (th0 automatico ya corrige); si sigue, A")
         elif emax > 5.0 or corte:
             lect, tecla = "LENTO (se cae hacia un lado)", "f (mas fuerza)"
         elif rms <= 1.0 and emax <= 2.0 and sat <= 5.0 and dur >= 10.0:
