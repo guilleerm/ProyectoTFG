@@ -231,19 +231,27 @@ class VegaBanco(DeviceMonitorFilterBase):
         cps = g(r"cruces/s ([\d.]+)")
         sat = g(r"sat ([\d.]+) %")
         corte = motivo.startswith("CORTE")
-        # Lectura automatica: criterios de 26_DISENO_EQUILIBRIO.md par. 4
-        if cps >= 10:
+        # Lectura automatica. CORREGIDO 27/10/2026 (tiradas del log 261027-200614):
+        # el umbral de vaiven estaba en 2 cruces/s y el robot oscila a ~0,7-1 Hz
+        # (1,3-1,9 cruces/s), asi que esas tiradas salian como LENTO y la
+        # lectura mandaba subir Kp en vez del freno. Ahora: vaiven desde 1
+        # cruce/s, y con Kp >= 12 (por encima de Kp_min calculado, 7,7-12,9) y
+        # el freno por debajo de 1,2 la tecla es siempre d.
+        if "CORTE_GIRO" in motivo:
+            lect, tecla = "GIRA sobre si mismo (una rueda empuja menos)", "repite; si vuelve a pasar, avisa"
+        elif cps >= 10:
             lect, tecla = "ZUMBA (vibra rapido)", "D (menos freno); si sigue, F"
-        elif cps >= 2 and emax >= 1.0:
-            lect, tecla = "VAIVEN (oscila)", "d (mas freno)"
+        elif cps >= 1.0 and emax >= 2.0:
+            lect, tecla = "VAIVEN (oscila adelante y atras)", "d (mas freno)"
         elif emax > 5.0 or corte:
             lect, tecla = "LENTO (se cae hacia un lado)", "f (mas fuerza)"
         elif rms <= 1.0 and emax <= 2.0 and sat <= 5.0 and dur >= 10.0:
             lect, tecla = "BIEN", "ninguna: para y avisa"
         else:
             lect, tecla = "casi (sin llegar a BIEN)", "repite la tirada (10 s, mano solo rozando)"
-        if not corte and lect.startswith(("VAIVEN", "casi")) and self.kd < KD_OBJETIVO_INICIAL:
-            tecla = "d hasta FRENO Kd 1.20 (primero sube el freno)"
+        if (self.kp >= 12.0 and self.kd < KD_OBJETIVO_INICIAL
+                and not lect.startswith(("ZUMBA", "BIEN", "GIRA"))):
+            tecla = "d (sube el FRENO hasta Kd 1.20 antes de tocar la fuerza)"
         if sat > 20.0:
             lect += " | SATURA mucho (%.0f %%): avisa" % sat
         return ("\r\n======== FIN DE TIRADA: %s | duro %.1f s ========\r\n"
