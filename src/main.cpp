@@ -61,6 +61,11 @@
  *  de las ruedas van fijos en EQ_SIGNO_INICIAL (medidos tres veces con r, ver
  *  la constante): r ya no hace falta en cada arranque y queda como
  *  comprobacion (en ARMADO, antes de g); su linea dice si coincide.
+ *  27/10/2026 (banco del Bloque 2): THETA0 AUTOMATICO (tecla A, 0,4 al
+ *  encender) y SUJECION DE RUMBO (tecla G, encendida). Motivo y numeros en
+ *  las constantes EQ_TRIM y EQ_GIRO_*: el pitch ya se sujetaba pero el robot
+ *  se iba rodando (theta0 de la e nunca exacto) y giraba sobre si mismo.
+ *  CORTE_GIRO pasa de 180 a 360 gr.
  *  Lineas nuevas: EQ r, EQ e, EQ ENTRA, EQ n (cada 100 ms), EQ FIN, EQ
  *  ganancias, CORTE perro guardian. Filtro: grep -E "EQ |CORTE|LAZO".
  *
@@ -554,7 +559,38 @@ static const float EQ_KV[] = { 0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f };       
 #define EQ_SAT_FRAC        0.98f        /* "saturada" = |u_avance| >= 98 % del techo de 2,8 V */
 #define EQ_SAT_MS          300          /* saturada 300 ms seguidos: CORTE_SATURACION */
 #define EQ_RECORRIDO_GR    720.0f       /* una rueda > 720 gr desde la entrada (0,50 m con r 0,040 m): CORTE_RECORRIDO */
-#define EQ_DIFERENCIA_GR   180.0f       /* |avance FOC1 - avance FOC2| > 180 gr: CORTE_GIRO */
+#define EQ_DIFERENCIA_GR   360.0f       /* |avance FOC1 - avance FOC2| > 360 gr: CORTE_GIRO.
+                                         * CORREGIDO 27/10/2026: era 180. Sin control de giro el robot
+                                         * gira libre hacia cualquier lado (FOC1 74/FOC2 254 y FOC1 198/
+                                         * FOC2 18 en el mismo log 261027-204521) y el corte acababa la
+                                         * mitad de las tiradas; ahora hay sujecion de rumbo (abajo) y
+                                         * el corte queda solo para un giro de verdad (~media vuelta). */
+/* (27/10/2026) THETA0 AUTOMATICO. Con Kp 27, Kd 3 y Kv 0,30 el pitch ya se
+ * sujeta (err rms 0,39-0,73 gr) pero el robot se va rodando a velocidad
+ * casi constante (ws 1-2,7 rad/s, log 261027-204521): el theta0 de la tecla
+ * e no es el punto de equilibrio de verdad (una diferencia de decimas de
+ * grado basta) y, sin termino de posicion, la ley lo compensa rodando. La
+ * correccion: mientras equilibra, theta0 se mueve despacio en contra del
+ * rodar: theta0 -= K_trim x ws x dt (si rueda adelante, theta0 baja, el error
+ * sube y la ley empuja mas adelante para echar el cuerpo atras y frenar).
+ * Es lo mismo que un termino de POSICION de la rueda con el mismo signo que
+ * Kp (Kx = Kp x K_trim, en rad: con Kp 27 y K_trim 0,4 gr/rad, 0,19 V por
+ * radian de rueda). Se limita a +-5 gr del theta0 de la e, y el valor
+ * corregido se queda para la tirada siguiente (no hace falta repetir e).
+ * Tecla A: 0 -> 0,2 -> 0,4 -> 0,8 -> 0 (gr/s por rad/s). */
+static const float EQ_TRIM[] = { 0.0f, 0.2f, 0.4f, 0.8f };   /* (gr/s)/(rad/s) = gr por rad de rueda */
+#define EQ_N_TRIM          4
+#define EQ_TRIM_INICIAL    2            /* 0,4 */
+#define EQ_TRIM_MAX_GR     5.0f         /* theta0 no se aleja mas de 5 gr del de la e */
+/* (27/10/2026) SUJECION DE RUMBO (el u_giro reservado en 26 par. 8). Lleva
+ * las dos ruedas a avanzar lo mismo: u_giro = -(KP x a_d + KD x w_d), con
+ * a_d = (avance FOC1 - avance FOC2)/2 en rad y w_d igual con las velocidades
+ * (las dos en el sentido "adelante" de cada rueda). Si FOC1 va por delante,
+ * u_giro < 0: FOC1 empuja menos y FOC2 mas. Tope de 0,8 V, con la misma rampa
+ * de entrada. Tecla G: encender / apagar. */
+#define EQ_GIRO_KP         1.0f         /* V/rad */
+#define EQ_GIRO_KD         0.2f         /* V/(rad/s) */
+#define EQ_GIRO_MAX_V      0.8f
 /* Condiciones para entrar con q (26 par. 5) */
 #define EQ_ENTRAR_ERR_GR   5.0f         /* |pitch - theta0| < 5 gr */
 #define EQ_ENTRAR_ROLL_GR  10.0f        /* |roll| < 10 gr */
@@ -1032,7 +1068,12 @@ static bool           s_eq_sesion = false;          /* SOLO el lazo: hay una ses
 static volatile int   g_eq_kp_idx = EQ_KP_INICIAL;  /* indices en las escaleras (26 par. 4) */
 static volatile int   g_eq_kd_idx = EQ_KD_INICIAL;
 static volatile int   g_eq_kv_idx = EQ_KV_INICIAL;
-static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilibrio (tecla e), grados */
+static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilibrio (tecla e), grados;
+                                                     * en equilibrio lo corrige el theta0 automatico */
+static volatile float g_eq_th0_ref = 0.0f;          /* el theta0 de la ultima e aceptada (el automatico no se aleja mas de 5 gr) */
+static volatile int   g_eq_trim_idx = EQ_TRIM_INICIAL;  /* theta0 automatico (tecla A) */
+static volatile bool  g_eq_giro_on = true;          /* sujecion de rumbo (tecla G) */
+static int64_t        s_eq_trim_ult_us = 0;         /* ultima pasada del theta0 automatico (solo la tarea del lazo) */
 static volatile bool  g_eq_th0_ok = false;          /* theta0 aceptado EN ESTE ARRANQUE (no se guarda) */
 static volatile int   g_eq_signo[2] = { EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1] };  /* signo "adelante" de cada rueda: los medidos (commit 2); una r aceptada los sustituye */
 static volatile int   g_eq_dir_r[2] = { EQ_SIGNO_DIR_INICIAL[0], EQ_SIGNO_DIR_INICIAL[1] };     /* sentido del encoder con el que se midio r (el de la NVS):
@@ -1148,7 +1189,7 @@ static const char *texto_corte(uint8_t m)
     case CORTE_IMU:        return "CORTE_IMU: la foto de la IMU tiene mas de 50 ms o no es valida (valor = edad en ms; -1 = sin foto)";
     case CORTE_SATURACION: return "CORTE_SATURACION: u pegado al techo de 2,8 V durante 300 ms (falta fuerza; valor = ms)";
     case CORTE_RECORRIDO:  return "CORTE_RECORRIDO: una rueda ha avanzado mas de 720 grados (0,50 m) desde la entrada (valor = grados)";
-    case CORTE_GIRO:       return "CORTE_GIRO: las dos ruedas se han separado mas de 180 grados (valor = FOC1 - FOC2, grados)";
+    case CORTE_GIRO:       return "CORTE_GIRO: las dos ruedas se han separado mas de 360 grados (valor = FOC1 - FOC2, grados)";
     case CORTE_PERRO:      return "CORTE perro guardian: el lazo llevaba 50 ms sin pasada (EN ya a 0 desde la tarea del perro)";
     default:              return "?";
     }
@@ -1557,9 +1598,12 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         return;
     }
 
-    /* 1. Error de angulo respecto al punto de equilibrio */
-    const float err_gr = f.pitch_gr - g_eq_th0_gr;
-    const float e_rad  = err_gr / RAD_A_GRADOS;
+    /* Rampa de entrada (paso 6), calculada aqui porque la usan tambien el
+     * theta0 automatico y el rumbo */
+    float frac = (float)(ahora - g_eq_t0_us) / ((float)EQ_RAMPA_MS * 1000.0f);
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
     /* 2. Ruedas respecto al cuerpo (+ = rodando adelante): el signo de cada
      *    rueda lo midio r, asi que s_i x w_i es "cuanto rueda adelante" */
     const float w_rel = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
@@ -1567,24 +1611,58 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
      *    gira respecto a el. Pitch + y rodar adelante son el mismo sentido de
      *    giro alrededor del eje y del robot (izquierda), por eso se suman. */
     const float w_s = w_rel + f.gy;
+    /* 3b. (27/10/2026) theta0 automatico: se mueve en contra del rodar, solo
+     *     con la rampa ya completa, y sin alejarse 5 gr del de la e. El dt es el
+     *     real entre pasadas (tope 10 ms, para que una pasada larga no de un
+     *     salto); la primera pasada de cada entrada no suma nada. */
+    {
+        if (s_eq_trim_ult_us < g_eq_t0_us) s_eq_trim_ult_us = ahora;
+        float dt_s = (float)(ahora - s_eq_trim_ult_us) / 1e6f;
+        s_eq_trim_ult_us = ahora;
+        if (dt_s > 0.01f) dt_s = 0.01f;
+        const float k_trim = EQ_TRIM[g_eq_trim_idx];
+        if (k_trim > 0.0f && frac >= 1.0f) {
+            float th = g_eq_th0_gr - k_trim * w_s * dt_s;
+            const float ref = g_eq_th0_ref;
+            if (th > ref + EQ_TRIM_MAX_GR) th = ref + EQ_TRIM_MAX_GR;
+            if (th < ref - EQ_TRIM_MAX_GR) th = ref - EQ_TRIM_MAX_GR;
+            g_eq_th0_gr = th;
+        }
+    }
+    /* 1. Error de angulo respecto al punto de equilibrio */
+    const float err_gr = f.pitch_gr - g_eq_th0_gr;
+    const float e_rad  = err_gr / RAD_A_GRADOS;
     /* 4. La ley. Kv con el MISMO signo que Kp (cabecera): NO invertirlo. */
     const float kp = EQ_KP[g_eq_kp_idx];
     const float kd = EQ_KD[g_eq_kd_idx];
     const float kv = EQ_KV[g_eq_kv_idx];
     const float u_avance = kp * e_rad + kd * f.gy + kv * w_s;
-    /* 5. Giro: reservado para una fase posterior (26 par. 8) */
-    const float u_giro = 0.0f;
+    /* 5. (27/10/2026) Sujecion de rumbo: las dos ruedas tienen que avanzar
+     *    lo mismo. a_d y w_d: mitad de la diferencia FOC1 - FOC2 en el sentido
+     *    "adelante" de cada rueda. Si FOC1 va por delante, u_giro < 0. */
+    float u_giro = 0.0f;
+    if (g_eq_giro_on) {
+        const float a_d = 0.5f * (av[0] - av[1]) / RAD_A_GRADOS;
+        const float w_d = 0.5f * (s0 * MOT[0]->shaft_velocity - s1 * MOT[1]->shaft_velocity);
+        u_giro = -(EQ_GIRO_KP * a_d + EQ_GIRO_KD * w_d);
+        const float tope_g = EQ_GIRO_MAX_V * frac;
+        if (u_giro >  tope_g) u_giro =  tope_g;
+        if (u_giro < -tope_g) u_giro = -tope_g;
+    }
     /* 6. Techo con rampa de 500 ms desde la entrada, y recorte */
-    float frac = (float)(ahora - g_eq_t0_us) / ((float)EQ_RAMPA_MS * 1000.0f);
-    if (frac < 0.0f) frac = 0.0f;
-    if (frac > 1.0f) frac = 1.0f;
     const float techo = EQ_TECHO_V * frac;
     float u = u_avance;
     if (u >  techo) u =  techo;
     if (u < -techo) u = -techo;
-    /* 7. A cada motor, con su signo (Uq en voltios: modo torque) */
-    MOT[0]->target = s0 * (u + u_giro);
-    MOT[1]->target = s1 * (u - u_giro);
+    /* 7. A cada motor, con su signo (Uq en voltios: modo torque). Cada motor
+     *    se recorta al techo tambien con el giro sumado. */
+    float c0 = u + u_giro, c1 = u - u_giro;
+    if (c0 >  techo) c0 =  techo;
+    if (c0 < -techo) c0 = -techo;
+    if (c1 >  techo) c1 =  techo;
+    if (c1 < -techo) c1 = -techo;
+    MOT[0]->target = s0 * c0;
+    MOT[1]->target = s1 * c1;
 
     /* 8. Lo que se cuenta (se suma al final de la pasada) */
     const bool sat = fabsf(u_avance) >= EQ_SAT_FRAC * EQ_TECHO_V;
@@ -1751,6 +1829,7 @@ static void eq_e_muestrear(int64_t ahora)
             EQE.ok = 1;
             EQE.motivo = "ACEPTADO";
             g_eq_th0_gr = EQE.media;
+            g_eq_th0_ref = EQE.media;
             g_eq_th0_ok = true;
         }
     }
@@ -3366,9 +3445,11 @@ static void imprimir_avisos(void)
             break;
         case AV_EQ_ENTRA:
             ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
-                          "techo %.1f V con rampa de %d ms | ESPACIO para, q sale", (double)EQ_KP[g_eq_kp_idx],
+                          "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s | ESPACIO para, q sale",
+                     (double)EQ_KP[g_eq_kp_idx],
                      (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
-                     (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS);
+                     (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS,
+                     (double)EQ_TRIM[g_eq_trim_idx], g_eq_giro_on ? "si" : "no");
             break;
         case AV_EQ_FIN: {
             eqfin_t f;
@@ -3633,7 +3714,7 @@ static void ayuda(void)
                   "sujetas) | h ayuda");
     ESP_LOGI(TAG, "TECLAS EQUILIBRIO (fase 14): r SIGNOS DE LAS RUEDAS (en ARMADO: rodar el robot 10 cm adelante en 3 s) | "
                   "e THETA0 (1 s quieto en el punto en que no pesa) | q ENTRAR / SALIR del equilibrio | f/F Kp sube/baja | "
-                  "d/D Kd sube/baja | y/Y Kv sube/baja | orden: i, s, g, e, q (los signos de las ruedas ya van fijos: r solo los comprueba) | en equilibrio solo valen ESPACIO, q, "
+                  "d/D Kd sube/baja | y/Y Kv sube/baja | A theta0 automatico 0/0,2/0,4/0,8 | G sujecion de rumbo si/no | orden: i, s, g, e, q (los signos de las ruedas ya van fijos: r solo los comprueba) | en equilibrio solo valen ESPACIO, q, "
                   "f F d D y Y, m, j, u, z, h | ESPACIO baja los EN de los drivers desde el teclado");
 }
 
@@ -3718,6 +3799,17 @@ static void tecla(char c)
     case 'D': enviar(ORD_EQ_KD_BAJA); break;
     case 'y': enviar(ORD_EQ_KV_SUBE); break;
     case 'Y': enviar(ORD_EQ_KV_BAJA); break;
+    case 'A':
+        /* (27/10/2026) theta0 automatico: 0 -> 0,2 -> 0,4 -> 0,8 -> 0. Solo
+         * cambia un indice que el lazo lee (un int: escritura atomica). */
+        g_eq_trim_idx = (g_eq_trim_idx + 1) % EQ_N_TRIM;
+        ESP_LOGW(TAG, "EQ auto-th0 | %.1f gr/s por rad/s%s", (double)EQ_TRIM[g_eq_trim_idx],
+                 EQ_TRIM[g_eq_trim_idx] > 0.0f ? "" : " (APAGADO)");
+        break;
+    case 'G':
+        g_eq_giro_on = !g_eq_giro_on;
+        ESP_LOGW(TAG, "EQ rumbo | sujecion de rumbo %s", g_eq_giro_on ? "ENCENDIDA" : "APAGADA");
+        break;
     case ' ':
         /* (fase 14) PARADA QUE NO DEPENDE DEL LAZO (26 par. 5): los EN de los
          * dos drivers a 0 AQUI, desde la tarea de teclado, antes de mandar la
