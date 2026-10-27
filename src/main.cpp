@@ -57,7 +57,10 @@
  *  TECLAS NUEVAS: r signos de las ruedas (ARMADO, rodar 10 cm adelante en
  *  3 s) | e theta0 (1 s quieto en el punto en que no pesa) | q entrar / salir
  *  del equilibrio | f/F Kp sube/baja | d/D Kd sube/baja | y/Y Kv sube/baja.
- *  Orden de habilitacion: i -> s -> g -> r (antes de g, en ARMADO) -> e -> q.
+ *  Orden de habilitacion: i -> s -> g -> e -> q. DESDE EL COMMIT 2 los signos
+ *  de las ruedas van fijos en EQ_SIGNO_INICIAL (medidos tres veces con r, ver
+ *  la constante): r ya no hace falta en cada arranque y queda como
+ *  comprobacion (en ARMADO, antes de g); su linea dice si coincide.
  *  Lineas nuevas: EQ r, EQ e, EQ ENTRA, EQ n (cada 100 ms), EQ FIN, EQ
  *  ganancias, CORTE perro guardian. Filtro: grep -E "EQ |CORTE|LAZO".
  *
@@ -564,6 +567,21 @@ static const float EQ_KV[] = { 0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f };       
 #define EQ_RUEDAS_MIN_GR   60.0f        /* cada rueda tiene que girar al menos esto */
 #define EQ_RUEDAS_COC_MIN  0.8f         /* 0,8 <= |d1|/|d2| <= 1,25: las dos ruedas giran lo mismo */
 #define EQ_RUEDAS_COC_MAX  1.25f
+/* (fase 14, commit 2) SIGNOS "ADELANTE" DE LAS RUEDAS, MEDIDOS: ya no hace
+ * falta la tecla r en cada arranque. Medidos con r tres veces con el mismo
+ * resultado (FOC1 hacia atras = -1, FOC2 hacia delante = +1, por el espejo):
+ * logs device-monitor-261027-185623 (Bloque 0, d -174,4 / +191,8 gr),
+ * 261027-191141 (-194,2 / +212,4) y 261027-191733 (-202,5 / +238,4), y el
+ * Bloque 1 (inclinar morro abajo) llevo las dos ruedas hacia delante con
+ * ellos (261027-191141 y -191733). Valen con el sentido del encoder de la
+ * NVS con el que se midieron: CCW (-1) en los dos; si la NVS se regraba con
+ * otro sentido, q lo rechaza (EQRZ_SENTIDO) y hay que volver a medir con r.
+ * La tecla r queda como COMPROBACION: dice si lo medido coincide con esto.
+ * Nota (26/10-27/10/2026): en las seis r, FOC2 giro siempre un 10-30 % mas
+ * que FOC1 (|d1|/|d2| 0,68-0,91): el robot se curva hacia FOC1 al rodarlo o
+ * las ruedas no son iguales; sin explicar, se vigila en el equilibrio. */
+static const int EQ_SIGNO_INICIAL[2]     = { -1, +1 };
+static const int EQ_SIGNO_DIR_INICIAL[2] = { -1, -1 };   /* sentido de la NVS al medirlos (CCW) */
 /* Registro y vigilancia */
 #define EQ_LINEA_MS        100          /* una linea EQ cada 100 ms en equilibrio */
 #define EQ_PERRO_MS        50           /* el lazo lleva 50 ms sin pasada: EN a 0 */
@@ -1016,8 +1034,8 @@ static volatile int   g_eq_kd_idx = EQ_KD_INICIAL;
 static volatile int   g_eq_kv_idx = EQ_KV_INICIAL;
 static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilibrio (tecla e), grados */
 static volatile bool  g_eq_th0_ok = false;          /* theta0 aceptado EN ESTE ARRANQUE (no se guarda) */
-static volatile int   g_eq_signo[2] = { 0, 0 };     /* signo "adelante" de cada rueda (tecla r); 0 = sin medir */
-static volatile int   g_eq_dir_r[2] = { 0, 0 };     /* sentido del encoder con el que se midio r (el de la NVS):
+static volatile int   g_eq_signo[2] = { EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1] };  /* signo "adelante" de cada rueda: los medidos (commit 2); una r aceptada los sustituye */
+static volatile int   g_eq_dir_r[2] = { EQ_SIGNO_DIR_INICIAL[0], EQ_SIGNO_DIR_INICIAL[1] };     /* sentido del encoder con el que se midio r (el de la NVS):
                                                      * si al entrar el motor tiene otro, r ya no vale */
 static volatile int64_t g_eq_t0_us = 0;             /* hora de la entrada (la rampa y el campo t) */
 static float          g_eq_pos0[2] = { 0.0f, 0.0f };/* shaft_angle de cada rueda al entrar (rad) */
@@ -2016,8 +2034,9 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         if (est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0); break; }
         if (EQR.activo)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_YA, 0); break; }
         if (!g_prod_ok)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_SIN_NVS, 0); break; }
-        g_eq_signo[0] = 0;                               /* una r nueva invalida la anterior */
-        g_eq_signo[1] = 0;
+        /* (commit 2) r ya NO borra los signos al empezar: si sale rechazada se
+         * quedan los que habia (los medidos de EQ_SIGNO_INICIAL o los de la
+         * ultima r aceptada); solo una r aceptada los sustituye. */
         for (int i = 0; i < 2; i++) {
             ENC[i]->update();
             EQR.a0[i]  = ENC[i]->getAngle();
@@ -3322,10 +3341,20 @@ static void imprimir_avisos(void)
         case AV_EQ_R_FIN:
             /* El giro va en el sentido del eje del motor (el de target): el
              * signo de cada rueda es el que usara la ley. */
-            ESP_LOGW(TAG, "EQ r | d FOC1 %+.1f FOC2 %+.1f gr | signo adelante FOC1 %+d FOC2 %+d | %s%s",
-                     (double)EQR.d_gr[0], (double)EQR.d_gr[1],
-                     EQR.ok ? (int)g_eq_signo[0] : 0, EQR.ok ? (int)g_eq_signo[1] : 0,
-                     EQR.ok ? "" : "RECHAZADO: ", EQR.motivo);
+            {
+                /* (commit 2) comprobacion contra los signos fijos: se mira el
+                 * signo de lo girado aunque la r salga rechazada por el cociente */
+                const int m0 = (EQR.d_gr[0] > 0.0f) ? 1 : -1, m1 = (EQR.d_gr[1] > 0.0f) ? 1 : -1;
+                const bool giro = fabsf(EQR.d_gr[0]) >= EQ_RUEDAS_MIN_GR && fabsf(EQR.d_gr[1]) >= EQ_RUEDAS_MIN_GR;
+                const char *coinc = !giro ? "sin saber (ha girado poco)"
+                                  : (m0 == EQ_SIGNO_INICIAL[0] && m1 == EQ_SIGNO_INICIAL[1]) ? "si" : "NO (PARA y trae el log)";
+                ESP_LOGW(TAG, "EQ r | d FOC1 %+.1f FOC2 %+.1f gr | signo adelante FOC1 %+d FOC2 %+d | %s%s | "
+                              "coincide con EQ_SIGNO_INICIAL: %s | en uso FOC1 %+d FOC2 %+d",
+                         (double)EQR.d_gr[0], (double)EQR.d_gr[1],
+                         EQR.ok ? (int)g_eq_signo[0] : 0, EQR.ok ? (int)g_eq_signo[1] : 0,
+                         EQR.ok ? "" : "RECHAZADO: ", EQR.motivo, coinc,
+                         (int)g_eq_signo[0], (int)g_eq_signo[1]);
+            }
             break;
         case AV_EQ_E_INICIO:
             ESP_LOGW(TAG, "EQ e: midiendo theta0 %d s YA -> sujeta el robot QUIETO en el punto en que no pesa",
@@ -3604,7 +3633,7 @@ static void ayuda(void)
                   "sujetas) | h ayuda");
     ESP_LOGI(TAG, "TECLAS EQUILIBRIO (fase 14): r SIGNOS DE LAS RUEDAS (en ARMADO: rodar el robot 10 cm adelante en 3 s) | "
                   "e THETA0 (1 s quieto en el punto en que no pesa) | q ENTRAR / SALIR del equilibrio | f/F Kp sube/baja | "
-                  "d/D Kd sube/baja | y/Y Kv sube/baja | orden: i, s, r, g, e, q | en equilibrio solo valen ESPACIO, q, "
+                  "d/D Kd sube/baja | y/Y Kv sube/baja | orden: i, s, g, e, q (los signos de las ruedas ya van fijos: r solo los comprueba) | en equilibrio solo valen ESPACIO, q, "
                   "f F d D y Y, m, j, u, z, h | ESPACIO baja los EN de los drivers desde el teclado");
 }
 
