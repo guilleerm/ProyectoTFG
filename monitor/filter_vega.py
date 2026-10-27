@@ -237,12 +237,21 @@ class VegaBanco(DeviceMonitorFilterBase):
         # lectura mandaba subir Kp en vez del freno. Ahora: vaiven desde 1
         # cruce/s, y con Kp >= 12 (por encima de Kp_min calculado, 7,7-12,9) y
         # el freno por debajo de 1,2 la tecla es siempre d.
+        wsm = abs(g(r"ws media ([-+\d.]+)"))
+        # (27/10/2026, log 261027-202003) con freno (Kd >= 1,2) el vaiven
+        # desaparece (0,2-0,5 cruces/s) y lo que acaba la tirada es que el robot
+        # se va rodando cada vez mas deprisa (ws media 1-2 rad/s, recorrido o
+        # saturacion): eso lo corrige Kv (26 par. 3), no Kp.
+        deriva = self.kd >= KD_OBJETIVO_INICIAL and cps < 1.0 and (
+            "CORTE_RECORRIDO" in motivo or "CORTE_SATURACION" in motivo or wsm >= 1.0)
         if "CORTE_GIRO" in motivo:
             lect, tecla = "GIRA sobre si mismo (una rueda empuja menos)", "repite; si vuelve a pasar, avisa"
         elif cps >= 10:
             lect, tecla = "ZUMBA (vibra rapido)", "D (menos freno); si sigue, F"
         elif cps >= 1.0 and emax >= 2.0:
             lect, tecla = "VAIVEN (oscila adelante y atras)", "d (mas freno)"
+        elif deriva:
+            lect, tecla = "SE VA RODANDO (deriva y acelera)", "y (sube Kv)"
         elif emax > 5.0 or corte:
             lect, tecla = "LENTO (se cae hacia un lado)", "f (mas fuerza)"
         elif rms <= 1.0 and emax <= 2.0 and sat <= 5.0 and dur >= 10.0:
@@ -250,7 +259,7 @@ class VegaBanco(DeviceMonitorFilterBase):
         else:
             lect, tecla = "casi (sin llegar a BIEN)", "repite la tirada (10 s, mano solo rozando)"
         if (self.kp >= 12.0 and self.kd < KD_OBJETIVO_INICIAL
-                and not lect.startswith(("ZUMBA", "BIEN", "GIRA"))):
+                and not lect.startswith(("ZUMBA", "BIEN", "GIRA", "SE VA"))):
             tecla = "d (sube el FRENO hasta Kd 1.20 antes de tocar la fuerza)"
         if sat > 20.0:
             lect += " | SATURA mucho (%.0f %%): avisa" % sat
