@@ -55,9 +55,9 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.patas = False
         self.th0 = None
         self.eq = False
-        self.kp = 3.0
-        self.kd = 0.0
-        self.kv = 0.0
+        self.kp = 27.0             # los de arranque del programa (DECIDIDO 27/10/2026)
+        self.kd = 3.0
+        self.kv = 0.30
         self.bat = None
         self.n_eq = 0
         self.ult_estado_txt = ""
