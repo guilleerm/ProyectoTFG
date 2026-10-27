@@ -1,0 +1,254 @@
+# -*- coding: utf-8 -*-
+"""Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14).
+
+POR QUE EXISTE: la consola del programa imprime cuatro lineas de informe por
+segundo (A, B, I, M) y, en equilibrio, diez lineas EQ por segundo. Todo eso hace
+falta para el analisis (se guarda entero en logs/ con el filtro log2file), pero
+en la pantalla del banco no deja ver lo que importa: si una tecla se ha
+aceptado o rechazado, en que estado esta el robot y que hay que pulsar despues.
+
+QUE HACE: NO toca el programa de la placa ni el fichero de log. En
+platformio.ini va DESPUES de log2file, y PlatformIO aplica los filtros de
+recepcion en el orden de la lista: log2file guarda el texto completo y este
+filtro solo decide que se ve en la pantalla:
+  - los avisos que deciden algo (ARMADO, patas, LAZO, EQ e / r / ENTRA / FIN,
+    ganancias, CORTE, RECHAZADO, MARCA, errores y panicos), traducidos a una
+    linea corta;
+  - en equilibrio, dos lineas por segundo con la inclinacion y una barra;
+  - fuera del equilibrio, una linea de ESTADO con la tecla siguiente, solo
+    cuando cambia o cada 10 s;
+  - al acabar cada tirada, una lectura automatica (LENTO / VAIVEN / ZUMBA /
+    BIEN) con los criterios de 26_DISENO_EQUILIBRIO.md par. 4, y que tecla toca.
+Para ver la consola completa como antes:
+  ~/.platformio/penv/bin/pio device monitor -f default -f esp32_exception_decoder -f log2file
+"""
+
+import re
+import time
+
+from platformio.device.monitor.filters.base import DeviceMonitorFilterBase
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+# Escaleras del programa (src/main.cpp, EQ_KP / EQ_KD): solo para los consejos
+KD_OBJETIVO_INICIAL = 1.2   # 26 par. 4: subir Kd hasta 1,2 antes de juzgar la oscilacion
+
+
+def _f(m, i, defecto=0.0):
+    try:
+        return float(m.group(i))
+    except (TypeError, ValueError, IndexError):
+        return defecto
+
+
+class VegaBanco(DeviceMonitorFilterBase):
+    NAME = "vega"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._buf = ""
+        self._reiniciar()
+
+    def _reiniciar(self):
+        """Estado que se pierde al reiniciar la placa."""
+        self.estado = "?"
+        self.patas = False
+        self.th0 = None
+        self.eq = False
+        self.kp = 3.0
+        self.kd = 0.0
+        self.kv = 0.0
+        self.bat = None
+        self.n_eq = 0
+        self.ult_estado_txt = ""
+        self.ult_estado_t = 0.0
+
+    # ------------------------------------------------------------------ rx
+    def rx(self, text):
+        self._buf += text
+        salida = []
+        while "\n" in self._buf:
+            linea, self._buf = self._buf.split("\n", 1)
+            linea = ANSI.sub("", linea).rstrip("\r")
+            r = self._linea(linea)
+            if r:
+                salida.append(r)
+        return "".join(s + "\r\n" for s in salida)
+
+    # -------------------------------------------------------------- lineas
+    def _linea(self, l):
+        # --- arranque, reinicios y panicos: siempre a la vista, tal cual
+        if l.startswith("ESP-ROM") or l.startswith("rst:"):
+            self._reiniciar()
+            return "!!! LA PLACA SE HA REINICIADO: " + l.strip()
+        if any(k in l for k in ("Guru Meditation", "Backtrace:", "abort() was called", "Rebooting...")):
+            return "!!! " + l
+        if "app_main termina" in l:
+            self._reiniciar()
+            self.estado = "REPOSO"
+            return ("\r\n===================== VEGA LISTO =====================\r\n"
+                    "Ya puedes pulsar teclas. Siguiente: i")
+        if "DESCARTADOS" in l:
+            m = re.search(r"DESCARTADOS (\d+) bytes", l)
+            if m and int(m.group(1)) <= 3:
+                return "[!] TECLA PERDIDA: la pulsaste antes de tiempo. Repitela."
+            return None
+
+        # --- lineas de informe periodicas: alimentan el estado, no se ven
+        m = re.search(r"robot: A n \d+ \| t [\d.]+ s \| ([A-Z]+)", l)
+        if m:
+            self.estado = m.group(1)
+            return self._estado_periodico()
+        m = re.search(r"robot: B n \d+ .*?servos S1 (\d+) us S2 (\d+) us.*?\| bat ([\d.]+) V", l)
+        if m:
+            self.patas = int(m.group(1)) > 0 and int(m.group(2)) > 0
+            self.bat = _f(m, 3)
+            return None
+        if re.search(r"robot: (I|M) n \d+", l):
+            return None
+
+        # --- en equilibrio: la linea viva
+        m = re.search(r"EQ n (\d+) \| t ([\d.]+) s .*?err ([-+\d.]+) \[([-+\d.]+) ([-+\d.]+)\].*?"
+                      r"u ([-+\d.]+) \[.*?\] V techo [\d.]+ sat (\d+)", l)
+        if m:
+            self.n_eq += 1
+            if self.n_eq % 5:
+                return None                      # 2 lineas por segundo
+            err = _f(m, 3)
+            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V%s" % (
+                _f(m, 2), err, self._barra(err), _f(m, 6),
+                " | SATURADO" if int(m.group(7)) > 0 else "")
+
+        # --- avisos que deciden algo
+        if "robot: ARMADO:" in l:
+            self.estado = "ARMADO"
+            return "[OK] ARMADO: motores SIN fuerza. Siguiente: s"
+        if "robot: patas:" in l and "enganchada" in l:
+            self.patas = True
+            return "[OK] PATAS sujetas en su posicion normal. Siguiente: robot de pie en el suelo, g"
+        if "LAZO CERRADO" in l:
+            self.estado = "LAZO"
+            return ("[OK] LAZO: ruedas RIGIDAS (modo angulo, todavia NO equilibra).\r\n"
+                    "     Siguiente: pon el robot en el punto en que no pesa y pulsa e")
+        if "EQ r:" in l and "midiendo" in l:
+            return "[..] r: RUEDALO 10 cm HACIA DELANTE ahora (3 s)"
+        if "EQ e:" in l and "midiendo" in l:
+            return "[..] e: midiendo 1 s, NO lo muevas"
+        m = re.search(r"EQ e \| th0 ([-+\d.]+) gr .*\| (ACEPTADO|RECHAZADO.*)$", l)
+        if m:
+            if m.group(2) == "ACEPTADO":
+                self.th0 = _f(m, 1)
+                return "[OK] PUNTO DE EQUILIBRIO guardado: %+.1f gr. Siguiente: q (con Kp %.0f)" % (self.th0, self.kp)
+            return "[NO] e RECHAZADA: " + m.group(2).replace("RECHAZADO: ", "") + ". Repite e."
+        m = re.search(r"EQ r \|.*coincide con EQ_SIGNO_INICIAL: ([^|]+)", l)
+        if m:
+            return "[%s] r: los signos de las ruedas coinciden con los guardados: %s" % (
+                "OK" if m.group(1).strip() == "si" else "NO", m.group(1).strip())
+        m = re.search(r"EQ ganancias \| Kp ([\d.]+) V/rad Kd ([\d.]+) Kv ([\d.]+)", l)
+        if m:
+            self.kp, self.kd, self.kv = _f(m, 1), _f(m, 2), _f(m, 3)
+            return "[..] FUERZA Kp %.0f | FRENO Kd %.2f | Kv %.2f" % (self.kp, self.kd, self.kv)
+        m = re.search(r"EQ ENTRA \| Kp ([\d.]+) V/rad Kd ([\d.]+) Kv ([\d.]+)", l)
+        if m:
+            self.kp, self.kd, self.kv = _f(m, 1), _f(m, 2), _f(m, 3)
+            self.eq = True
+            self.n_eq = 0
+            return ("\r\n######## EQUILIBRIO ACTIVO | Kp %.0f  Kd %.2f  Kv %.2f ########\r\n"
+                    "     Las ruedas ya se mueven solas. m para marcar, q para acabar la tirada."
+                    % (self.kp, self.kd, self.kv))
+        if "EQ FIN" in l:
+            self.eq = False
+            return self._fin(l)
+        if "CORTE" in l and ("CORTE AUTOMATICO" in l or "perro guardian" in l):
+            self.eq = False
+            self.estado = "ARMADO"
+            motivo = l.split("robot:", 1)[-1].strip()
+            motivo = re.sub(r"\(valor[^)]*\)", "", motivo)
+            motivo = motivo.split(". Los dos motores")[0]
+            return ("!!!!!!!! CORTE: %s\r\n"
+                    "!!!!!!!! El robot queda SIN fuerza (recogelo). Para seguir: g, y luego q" % motivo)
+        if "RECHAZADO" in l:
+            m = re.search(r"EQ (\w) RECHAZADO: (.*?)(\(valor.*)?$", l)
+            if m:
+                return "[NO] tecla %s RECHAZADA: %s" % (m.group(1), m.group(2).strip())
+            return "[NO] " + l.split("robot:", 1)[-1].strip()
+        m = re.search(r"MARCA (\d+) \|", l)
+        if m:
+            return "[--] MARCA %s" % m.group(1)
+        if "i2c.master: this port has not been initialized" in l:
+            return None                          # sale en TODOS los arranques y es inofensivo (el vigilante usa el bus antes de que lo abra la clase AS5600)
+        if re.match(r"E \(\d+\)", l):
+            return "!!! ERROR: " + l
+        return None
+
+    # ---------------------------------------------------------- utilidades
+    @staticmethod
+    def _barra(err, ancho=10, tope=10.0):
+        """Barra de -10 a +10 grados: el | es la vertical, el # la inclinacion."""
+        pos = int(round(max(-tope, min(tope, err)) / tope * ancho))
+        celdas = ["-"] * (2 * ancho + 1)
+        celdas[ancho] = "|"
+        celdas[ancho + pos] = "#"
+        return "atras [" + "".join(celdas) + "] delante"
+
+    def _siguiente(self):
+        e = self.estado
+        if e == "REPOSO":
+            return "pulsa i"
+        if e == "ARMADO":
+            return "pulsa s (patas)" if not self.patas else "robot de pie en el suelo, pulsa g"
+        if e == "ARRANCANDO":
+            return "espera unos 2 s..."
+        if e == "LAZO":
+            if self.eq:
+                return "equilibrando"
+            if self.th0 is None:
+                return "pon el robot en el punto en que no pesa y pulsa e"
+            return "pulsa q para equilibrar (Kp %.0f, Kd %.2f)" % (self.kp, self.kd)
+        return "-"
+
+    def _estado_periodico(self):
+        if self.eq:
+            return None
+        nombre = {"REPOSO": "REPOSO (nada encendido)", "ARMADO": "ARMADO (motores sin fuerza)",
+                  "ARRANCANDO": "ARRANCANDO", "LAZO": "LAZO (ruedas rigidas, NO equilibra)",
+                  "CALIBRANDO": "CALIBRANDO"}.get(self.estado, self.estado)
+        txt = "ESTADO: %s | siguiente: %s" % (nombre, self._siguiente())
+        ahora = time.time()
+        if txt != self.ult_estado_txt or ahora - self.ult_estado_t > 10:
+            self.ult_estado_txt, self.ult_estado_t = txt, ahora
+            bat = " | bateria %.2f V" % self.bat if self.bat else ""
+            return "-- " + txt + bat
+        return None
+
+    def _fin(self, l):
+        g = lambda pat, d=0.0: (lambda m: _f(m, 1, d) if m else d)(re.search(pat, l))
+        mm = re.search(r"motivo ([^|]+)", l)
+        motivo = mm.group(1).strip() if mm else "?"
+        dur = g(r"dur ([\d.]+) s")
+        rms = g(r"err rms ([\d.]+)")
+        emax = g(r"err rms [\d.]+ max ([\d.]+)")
+        cps = g(r"cruces/s ([\d.]+)")
+        sat = g(r"sat ([\d.]+) %")
+        corte = motivo.startswith("CORTE")
+        # Lectura automatica: criterios de 26_DISENO_EQUILIBRIO.md par. 4
+        if cps >= 10:
+            lect, tecla = "ZUMBA (vibra rapido)", "D (menos freno); si sigue, F"
+        elif cps >= 2 and emax >= 1.0:
+            lect, tecla = "VAIVEN (oscila)", "d (mas freno)"
+        elif emax > 5.0 or corte:
+            lect, tecla = "LENTO (se cae hacia un lado)", "f (mas fuerza)"
+        elif rms <= 1.0 and emax <= 2.0 and sat <= 5.0 and dur >= 10.0:
+            lect, tecla = "BIEN", "ninguna: para y avisa"
+        else:
+            lect, tecla = "casi (sin llegar a BIEN)", "repite la tirada (10 s, mano solo rozando)"
+        if not corte and lect.startswith(("VAIVEN", "casi")) and self.kd < KD_OBJETIVO_INICIAL:
+            tecla = "d hasta FRENO Kd 1.20 (primero sube el freno)"
+        if sat > 20.0:
+            lect += " | SATURA mucho (%.0f %%): avisa" % sat
+        return ("\r\n======== FIN DE TIRADA: %s | duro %.1f s ========\r\n"
+                "   inclinacion: media %.1f gr, maxima %.1f gr | oscilaciones %.1f/s | saturado %.0f %%\r\n"
+                "   LECTURA: %s  ->  siguiente tecla: %s\r\n"
+                "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)"
+                % (motivo, dur, rms, emax, cps, sat, lect, tecla, self.kp, self.kd, self.kv,
+                   "g y luego q" if corte else "q"))
