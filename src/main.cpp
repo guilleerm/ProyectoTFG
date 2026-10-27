@@ -541,9 +541,17 @@ static const float EQ_KV[] = { 0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f };       
 #define EQ_N_KP            ((int)(sizeof(EQ_KP) / sizeof(EQ_KP[0])))
 #define EQ_N_KD            ((int)(sizeof(EQ_KD) / sizeof(EQ_KD[0])))
 #define EQ_N_KV            ((int)(sizeof(EQ_KV) / sizeof(EQ_KV[0])))
-#define EQ_KP_INICIAL      0            /* Kp 3 */
-#define EQ_KD_INICIAL      0            /* Kd 0 */
-#define EQ_KV_INICIAL      0            /* Kv 0 */
+/* DECIDIDO 27/10/2026 (alumno): las ganancias con las que el robot se
+ * sostuvo 155 s sin caerse (log 261027-205857: err rms 0,54 gr, max 1,48 gr,
+ * 0 % saturado, recorrido -9..+5 cm, rumbo FOC1 130 / FOC2 133 gr; la mano lo
+ * rozo al principio y despues nada, segun el alumno) pasan a ser las de
+ * arranque, con el theta0 automatico a 0,4 y la sujecion de rumbo encendida.
+ * Antes: indices 0/0/0 (Kp 3, Kd 0, Kv 0), la escalera de 26 par. 4. Las
+ * teclas f/F d/D y/Y A G siguen cambiandolas en marcha; nada se guarda en
+ * la NVS. */
+#define EQ_KP_INICIAL      5            /* Kp 27 */
+#define EQ_KD_INICIAL      8            /* Kd 3,0 */
+#define EQ_KV_INICIAL      5            /* Kv 0,30 */
 
 /* Techo de Uq (26 par. 5): 2,8 V = 1,0 A continuos con R_fase 2,8 ohm. El
  * pico de 4,2 V NO se usa en esta fase. La rampa lleva el techo de 0 a 2,8 V
