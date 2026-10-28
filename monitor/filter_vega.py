@@ -260,6 +260,18 @@ class VegaBanco(DeviceMonitorFilterBase):
             if m:
                 return "[NO] tecla %s RECHAZADA: %s" % (m.group(1), m.group(2).strip())
             return "[NO] " + l.split("robot:", 1)[-1].strip()
+        if "orden rechazada: el ensayo de arranque (M) va en LAZO" in l:
+            # (fase 17, log 261028-155108) el texto del programa decia "i, s, g primero" y con el robot
+            # en ARMADO solo faltaba g: se dice lo que falta segun el estado, y que la Z no se toca
+            if self.estado == "ARMADO":
+                falta = "las ruedas estan SIN FUERZA (ARMADO). Pulsa g, espera [OK] LAZO y M otra vez"
+            elif self.estado == "REPOSO":
+                falta = "no esta armado. Pulsa i, s, g y M"
+            elif self.eq:
+                falta = "estas equilibrando. q para salir (con la mano) y M"
+            else:
+                falta = "espera a que el estado sea LAZO y M otra vez"
+            return "[NO] M RECHAZADA: %s. NO pulses Z: sigue elegido %s" % (falta, self.arr_obj)
         if "orden rechazada:" in l:               # (fase 17) antes no salia en pantalla
             return "[NO] " + l.split("robot:", 1)[-1].strip()
         m = re.search(r"MARCA (\d+) \|", l)
@@ -279,8 +291,14 @@ class VegaBanco(DeviceMonitorFilterBase):
             return "[NO] Z RECHAZADA: hay un ensayo de arranque en marcha (espera a la linea de fin o ESPACIO)"
         m = re.search(r"ARR rueda \| ([A-Z0-9 ]+?) \((.*?)\) \| M lanza", l)
         if m:
-            self.arr_obj = m.group(1)
-            return "[..] ENSAYO DE ARRANQUE: %s (%s). Siguiente: M" % (m.group(1), m.group(2))
+            antes, self.arr_obj = self.arr_obj, m.group(1)
+            # (log 261028-155108) Z es un ciclo FOC1 -> FOC2 -> LAS DOS -> FOC1: una Z de mas
+            # con el robot en el suelo dejo elegida una rueda sola y M la lanzo en el suelo
+            ojo = ""
+            if antes == "LAS DOS" and self.arr_obj != "LAS DOS":
+                ojo = ("\r\n[!!] OJO: has pasado de LAS DOS a %s, que es para el robot EN EL AIRE. Si esta en el suelo: "
+                       "Z Z hasta que diga LAS DOS, y entonces M" % self.arr_obj)
+            return "[..] ENSAYO DE ARRANQUE elegido: %s (%s). Siguiente: M%s" % (m.group(1), m.group(2), ojo)
         m = re.search(r"ARR INICIO \| ([A-Z0-9 ]+?) \| ([^|]+)\|", l)
         if m:
             return ("[..] ARRANQUE %s (%s): 6 rampas + - + - + -, cada una sube a 20 mV hasta que gira y baja hasta que "
@@ -294,9 +312,12 @@ class VegaBanco(DeviceMonitorFilterBase):
         m = re.search(r"ARR (\d+) \| ([A-Z0-9 ]+?) \| sentido ([-+]\d) \| arranca ([\d.]+) V a ([\d.]+) s \| "
                       r"para ([\d.]+) V([^|]*)\| histeresis ([-\d.]+) V \| ruido w reposo ([\d.]+) rad/s", l)
         if m:
-            return ("[OK] rampa %s/6 %s %s: ARRANCA a %s V, SE PARA a %s V (histeresis %s V)%s | ruido de w quieta %s rad/s"
+            # (log 261028-155108) el "ruido en reposo" de las rampas 2-6 se mide justo despues de
+            # la anterior y lleva su cola (0,24-0,67 rad/s): solo el de la rampa 1 es la rueda quieta
+            ruido = (" | ruido de w quieta %s rad/s" % m.group(9)) if m.group(1) == "1" else ""
+            return ("[OK] rampa %s/6 %s %s: ARRANCA a %s V, SE PARA a %s V (histeresis %s V)%s%s"
                     % (m.group(1), m.group(2), "adelante" if m.group(3) == "+1" else "atras", m.group(4), m.group(6),
-                       m.group(8), " (siguio girando hasta 0 V)" if "inercia" in m.group(7) else "", m.group(9)))
+                       m.group(8), " (siguio girando hasta 0 V)" if "inercia" in m.group(7) else "", ruido))
         m = re.search(r"ARR FIN \| ([A-Z0-9 ]+?) \| ([^|]+) \| rampas (\d+) de (\d+) \|.*?media arranca \+ ([-\d.]+) "
                       r"- ([-\d.]+) V \| media para \+ ([-\d.]+) - ([-\d.]+) V \| ruido w max ([\d.]+) rad/s", l)
         if m:
@@ -518,6 +539,8 @@ class VegaBanco(DeviceMonitorFilterBase):
                   "ARRANCANDO": "ARRANCANDO", "LAZO": "LAZO (ruedas rigidas, NO equilibra)",
                   "CALIBRANDO": "CALIBRANDO"}.get(self.estado, self.estado)
         txt = "ESTADO: %s | siguiente: %s" % (nombre, self._siguiente())
+        if self.estado in ("ARMADO", "LAZO"):     # (fase 17) lo que lanzaria M
+            txt += " | ensayo M: %s" % self.arr_obj
         ahora = time.time()
         if txt != self.ult_estado_txt or ahora - self.ult_estado_t > 10:
             self.ult_estado_txt, self.ult_estado_t = txt, ahora
