@@ -46,7 +46,7 @@
  *      con el filtro de 0,05 s de la libreria) y no el de ws: la friccion del
  *      motor frena el giro rotor-estator, y con la rueda parada ws = gy es casi
  *      solo la vibracion de las patas (DECIDIDO 28/10/2026, alumno). U_f arranca
- *      en 0,00 V y la fija sola una serie ARR de LAS DOS completa (en el suelo):
+ *      en 0,30 V (medida del Bloque 2, log 261028-160441) y la fija sola una serie ARR de LAS DOS completa (en el suelo):
  *      la media de las tensiones de PARADA, que es la friccion de rodar;
  *      compensar con la de ARRANQUE sobrecompensaria con la rueda en marcha. La
  *      compensacion arranca APAGADA. Zona muerta: 0,15 rad/s es el 12 % del pico
@@ -839,6 +839,11 @@ static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x e
 /* (fase 17, cabecera G2) Compensacion de la friccion */
 #define F17_UF_PASO_V      0.020f       /* teclas 8 / 9 */
 #define F17_UF_MAX_V       1.00f        /* tope de seguridad de U_f (elegido, no medido) */
+/* U_f de arranque (28/10/2026, Bloque 2, log 261028-160441): tension de PARADA de las dos ruedas en el
+ * suelo, media de las 8 rampas no descartadas = 0,30 V (sin las 2 dudosas, 0,37). Se toma la
+ * baja: quedarse corto es seguro, pasarse puede crear un ciclo limite. La compensacion sigue APAGADA al
+ * arrancar (tecla O): esto solo ahorra 15 pulsaciones de 9 tras cada apagado. */
+#define F17_UF_INICIAL_V   0.30f
 #define F17_ZM_ENTRA_RAD_S 0.15f        /* |wrel| por encima: la compensacion toma el signo */
 #define F17_ZM_SALE_RAD_S  0.075f       /* |wrel| por debajo: vuelve a 0 (histeresis: no castanetea en reposo) */
 /* (fase 17, cabecera G3) Estimador dx/dt sobre 10 pasadas */
@@ -1430,7 +1435,7 @@ static volatile int64_t g_eq_t0_us = 0;             /* hora de la entrada (la ra
  * el giro del cuerpo (G4). El teclado solo cambia estos tres valores (int y
  * float alineado: escritura atomica); el resto es SOLO del lazo. ---- */
 static volatile int   g_f17_comp_on = 0;            /* tecla O: compensacion encendida (arranca APAGADA) */
-static volatile float g_f17_uf_v = 0.0f;            /* U_f (V): 8 / 9, o la fija una serie ARR de LAS DOS */
+static volatile float g_f17_uf_v = F17_UF_INICIAL_V;   /* U_f (V): 8 / 9, o la fija una serie ARR de LAS DOS */
 static volatile int   g_f17_vel10 = 0;              /* tecla W: 1 = wrel del termino Kv por dx/dt de 10 pasadas */
 static volatile int   g_f17_uf_auto = 0;            /* 1 = U_f la ha puesto una serie ARR (para la linea) */
 static int            s_f17_lado = 0;               /* SOLO el lazo: signo de la compensacion (-1, 0, +1) */
