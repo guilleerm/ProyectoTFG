@@ -717,9 +717,12 @@ static const float EQ_TRIM[] = { 0.0f, 0.2f, 0.4f, 0.8f };   /* (gr/s)/(rad/s) =
 static const float EQ_KX[] = { 0.01f, 0.02f, 0.05f, 0.10f, 0.20f, 0.30f, 0.40f };   /* gr / cm */
 #define EQ_N_KX            ((int)(sizeof(EQ_KX) / sizeof(EQ_KX[0])))
 #define EQ_KX_INICIAL      1            /* 0,02 gr/cm */
-static const float EQ_KXD_FACTOR[] = { 1.0f, 0.0f, 0.5f };   /* x el critico; tecla B cicla en este orden */
-#define EQ_N_KXD           3
-#define EQ_KXD_INICIAL     EQ_POS_KXD_INICIAL   /* factor 0,0: medido que con 1,0 el robot se cae a Kx 0,30 */
+/* (28/10/2026, banco) El critico del modelo es DEMASIADO para este robot: con
+ * factor 1,0 y Kx 0,30 se cae (theta0 salta 12 gr en 0,6 s). La escalera de la
+ * tecla B baja hasta 0,1 para poder meter amortiguamiento sin tumbar el lazo. */
+static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x el critico; tecla B cicla en este orden */
+#define EQ_N_KXD           5
+#define EQ_KXD_INICIAL     EQ_POS_KXD_INICIAL   /* indice 0 = factor 0,0: medido que con 1,0 el robot se cae */
 #define EQ_POS_SIGNO_INICIAL (+1)       /* el del theta0 automatico; se comprueba en el banco (tecla S) */
 /* Filtro de la velocidad para el amortiguamiento Kxd (28/10/2026, banco de la
  * fase 16): la velocidad de la rueda que sale del encoder es ruidosa (+-1 rad/s
@@ -744,7 +747,7 @@ static const float EQ_KXD_FACTOR[] = { 1.0f, 0.0f, 0.5f };   /* x el critico; te
  * Kx 0,20). Tiempo integral 20 s (cinco veces el periodo del lazo, para que no
  * anime la oscilacion) y tope de +-3 gr, con el mismo signo que la P. Se pone
  * a cero al entrar y cada vez que se mueve x_ref. */
-#define EQ_POS_KXD_INICIAL 1            /* factor 0,0: Kxd apagado (medido) */
+#define EQ_POS_KXD_INICIAL 0            /* indice 0 de EQ_KXD_FACTOR = factor 0,0: Kxd apagado (medido) */
 #define EQ_POS_TI_S        20.0f
 #define EQ_POS_INT_MAX_GR  3.0f
 #define EQ_POS_TH0_MAX_GR  8.0f
