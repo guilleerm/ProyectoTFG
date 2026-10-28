@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14; fase 15: teclas H, U, T;
 fase 16: posicion x, teclas X K J B S R E y la linea EQ POS; fase 17: ensayo de arranque Z / M con
-las lineas ARR, compensacion O / 8 / 9 y estimador W, que salen en la linea viva y en el fin de tirada).
+las lineas ARR, compensacion O / 8 / 9 y estimador W, que salen en la linea viva y en el fin de tirada;
+fase 18: rumbo mandado, teclas 0 3 4 5 6 C V . , I, las lineas EQ giro / EQ GIRO k / SOSTENIDO, la serie
+GIRO de Z / M y la prueba u con el cambio de yaw).
 
 POR QUE EXISTE: la consola del programa imprime cuatro lineas de informe por
 segundo (A, B, I, M) y, en equilibrio, diez lineas EQ por segundo. Todo eso hace
@@ -74,15 +76,20 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.pulsos = {}           # (imu Hz, Kd, amplitud) -> [validos, cumplen]
         # (fase 16) termino de posicion y cuenta de escalones por Kx
         self.pos_on = False
-        self.kx = 0.02             # el de arranque del programa
+        self.kx = 0.40             # (fase 18) el de arranque del programa: DECIDIDO 28/10/2026 (era 0,02)
         self.signo = 1
         self.escalones = {}        # ("E", Kx) -> [validos, cumplen]
         # (fase 17) ensayo de arranque y configuracion de la compensacion / estimador
         self.arr_obj = "FOC1"      # el de arranque del programa (tecla Z)
         self.arr_series = {}       # objetivo -> series completas
-        self.comp = "off"
-        self.uf = 0.0
+        self.comp = "on"           # (fase 18) arranca ENCENDIDA a 0,30 V (DECIDIDO 28/10/2026)
+        self.uf = 0.30
         self.vel = "lib"
+        # (fase 18) rumbo: ganancias, fuente y cuenta de escalones por (Kpsi, Kr, |escalon|)
+        self.kpsi = 3.0
+        self.kr = 0.6
+        self.fuente = "IMU"
+        self.giros = {}            # (Kpsi, Kr, |escalon|) -> [validos, cumplen]
 
     # ------------------------------------------------------------------ rx
     def rx(self, text):
@@ -171,10 +178,26 @@ class VegaBanco(DeviceMonitorFilterBase):
                     pos += " | COMP %.2f V (empuja %s %%)" % (self.uf, mc.group(4))
                 if self.vel == "10p":
                     pos += " | VEL 10p"
+            # (fase 18) rumbo: error, referencia y el giro mandado
+            mr = re.search(r"\| rumbo (\w+) psi ([-+\d.]+) ref ([-+\d.]+) e ([-+\d.]+) max ([\d.]+) gr \| "
+                           r"ug rms ([\d.]+) \[([-+\d.]+) ([-+\d.]+)\] V tope (\d+) presu (\d+) .*?\| GIRO (\d+)", l)
+            if mr:
+                if mr.group(1) == "off":
+                    pos += " | RUMBO libre (G apagada)"
+                else:
+                    pos += " | RUMBO e %+5.1f gr (ref %+.0f) giro %+.2f..%+.2f V%s%s" % (
+                        _f(mr, 4), _f(mr, 3), _f(mr, 7), _f(mr, 8),
+                        " SIN PRESUPUESTO" if int(mr.group(10)) > 0 else "",
+                        (" | ESCALON %s" % mr.group(11)) if int(mr.group(11)) > 0 else "")
             return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s%s%s" % (
                 _f(m, 2), err, self._barra(err), _f(m, 7), _f(m, 3),
                 " | SATURADO" if int(m.group(8)) > 0 else "",
                 (" | PULSO T%s grabando" % mt.group(1)) if en_pulso else "", pos)
+
+        # --- (fase 18) rumbo mandado
+        r18 = self._fase18(l)
+        if r18:
+            return r18
 
         # --- (fase 17) ensayo de arranque (ARR), compensacion y estimador (F17)
         r17 = self._fase17(l)
@@ -282,6 +305,86 @@ class VegaBanco(DeviceMonitorFilterBase):
         if re.match(r"E \(\d+\)", l):
             return "!!! ERROR: " + l
         return None
+
+    # ------------------------------------------- (fase 18) 0 3 4 5 6 C V . , I
+    def _fase18(self, l):
+        """Lineas nuevas de la fase 18: rumbo pedido / aplicado, las dos lineas del seguimiento
+        EQ GIRO, ganancias y fuente del rumbo, la prueba u con el yaw y el banner de arranque."""
+        m = re.search(r"FASE 18 RUMBO MANDADO \| (.*)$", l)
+        if m:
+            return "[..] FASE 18: " + m.group(1).split(" | CORTE_GIRO")[0]
+        m = re.search(r"EQ giro pedido \| desfase ([-+]\d+) gr .*?\((.*?)\)", l)
+        if m:
+            return "[..] RUMBO pedido %s gr (%s): espera a [OK] RUMBO" % (m.group(1), m.group(2))
+        m = re.search(r"EQ giro ref \| desfase ([-+]\d+) gr \(antes ([-+]\d+)\) \| rumbo de entrada ([-+\d.]+) gr -> "
+                      r"referencia ([-+\d.]+) gr \| escalon ([-+]\d+) gr .*?EQ GIRO (\d+)", l)
+        if m:
+            return ("[OK] RUMBO: escalon %s gr (de %s a %s) -> referencia %s gr. NO lo toques (la mano cerca): "
+                    "la linea del escalon sale a los 6 s y la del sostenido a los 36 s"
+                    % (m.group(5), m.group(2), m.group(1), m.group(4)))
+        m = re.search(r"EQ GIRO (\d+) \| escalon ([-+\d.]+) gr .*?Kpsi ([\d.]+) Kr ([\d.]+) \| llega a 2 gr ([^|]+) \| "
+                      r"asentado en 2 gr ([^|]+) \| sobrepaso ([\d.]+) gr \((\d+) %\) \| cruza 180 (\w+) .*?"
+                      r"pitch rms ([\d.]+) .*?sat ([\d.]+) % tope ([\d.]+) % presu ([\d.]+) % \| dx max ([\d.]+) cm \| "
+                      r"(CUMPLE|NO CUMPLE|INTERRUMPIDO[^(]*)", l)
+        if m:
+            esc = abs(_f(m, 2))
+            veredicto = m.group(15).strip()
+            clave = (_f(m, 3), _f(m, 4), esc)
+            if esc >= 1.0 and not veredicto.startswith("INTERRUMPIDO"):
+                c = self.giros.setdefault(clave, [0, 0])
+                c[0] += 1
+                if veredicto == "CUMPLE":
+                    c[1] += 1
+            cuenta = self.giros.get(clave, [0, 0])
+            ok = "OK" if veredicto == "CUMPLE" else ("!!" if veredicto.startswith("INTERRUMPIDO") else "NO")
+            pitch = _f(m, 10)
+            aviso = ""
+            if pitch > 1.0:
+                aviso = "\r\n[!!] el pitch se ha movido %.2f gr rms en el giro (criterio <= 1): NO subas el giro, avisa" % pitch
+            elif _f(m, 13) > 0:
+                aviso = "\r\n[!!] el equilibrio se ha comido el giro %s %% de las pasadas (presupuesto): avisa" % m.group(13)
+            return ("[%s] ESCALON %s de %s gr (Kpsi %s Kr %s): llega %s, asentado %s, sobrepaso %s %%, cruza 180 %s, "
+                    "pitch rms %s gr, saturado %s %%, dx %s cm -> %s | con estas ganancias %d de %d cumplen. "
+                    "Siguiente: espera 30 s quieto (sostenido)%s"
+                    % (ok, m.group(1), m.group(2), m.group(3), m.group(4), m.group(5).strip(), m.group(6).strip(),
+                       m.group(8), m.group(9), m.group(10), m.group(11), m.group(14), veredicto,
+                       cuenta[1], cuenta[0], aviso))
+        m = re.search(r"EQ GIRO (\d+) SOSTENIDO \| ([\d.]+) s de \d+ .*?e max ([\d.]+) rms ([\d.]+) media ([-+\d.]+) gr "
+                      r".*?pitch rms ([\d.]+) gr .*?dx max ([\d.]+) cm \| (CUMPLE|NO CUMPLE|INTERRUMPIDO[^(]*)", l)
+        if m:
+            v = m.group(8).strip()
+            return ("[%s] SOSTENIDO %s: %s s, error max %s gr (rms %s, media %s), pitch rms %s gr, dx %s cm -> %s"
+                    % ("OK" if v == "CUMPLE" else ("!!" if v.startswith("INTERRUMPIDO") else "NO"), m.group(1),
+                       m.group(2), m.group(3), m.group(4), m.group(5), m.group(6), m.group(7), v))
+        m = re.search(r"EQ giro ganancias \| Kpsi ([\d.]+) V/rad .*?Kr ([\d.]+) V/\(rad/s\) \| fuente (\w+)(.*)$", l)
+        if m:
+            self.kpsi, self.kr, self.fuente = _f(m, 1), _f(m, 2), m.group(3)
+            tope = " (ya estaba en el tope/suelo)" if "ya estaba" in m.group(4) else ""
+            return "[..] GIRO: Kpsi %.1f | Kr %.2f | fuente %s%s" % (self.kpsi, self.kr, self.fuente, tope)
+        m = re.search(r"EQ giro fuente \| (\w+) \((.*?)\)", l)
+        if m:
+            self.fuente = m.group(1)
+            return "[..] FUENTE DEL RUMBO: %s (%s). Se aplica al entrar con q" % (m.group(1), m.group(2))
+        m = re.search(r"IMU u (\d+) \| FINAL pitch ([-+\d.]+) roll ([-+\d.]+) yaw ([-+\d.]+) gr \| CAMBIO pitch ([-+\d.]+) "
+                      r"roll ([-+\d.]+) gr \| PICO gx ([-+\d.]+) gy ([-+\d.]+) gz ([-+\d.]+) rad/s .*?CAMBIO yaw ([-+\d.]+) gr "
+                      r"yaw_g ([-+\d.]+) gr", l)
+        if m:
+            return ("[..] PRUEBA u %s: CAMBIO yaw %s gr (giroscopo %s) | pico gz %s rad/s | (pitch %s, roll %s) | "
+                    "girado a SU izquierda tiene que dar los dos +"
+                    % (m.group(1), m.group(10), m.group(11), m.group(9), m.group(5), m.group(6)))
+        if "PRUEBA DE SIGNOS u" in l:
+            return "[..] PRUEBA u: 3 s de captura YA. Gira el robot y dejalo quieto hasta que salga la linea"
+        return None
+
+    def _fin18(self, l):
+        """(fase 18) el rumbo de la tirada (EQ FIN)."""
+        m = re.search(r"\| rumbo (\w+) fuente (\w+) Kpsi ([\d.]+) Kr ([\d.]+) \| e rumbo rms ([\d.]+) max ([\d.]+) gr \| "
+                      r"ug rms ([\d.]+) V \| giro tope ([\d.]+) % presu ([\d.]+) %", l)
+        if not m:
+            return ""
+        return ("\r\n   RUMBO %s (%s, Kpsi %s Kr %s): error rms %s gr, max %s gr | giro en su tope %s %% | "
+                "sin presupuesto %s %%" % (m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6),
+                                           m.group(8), m.group(9)))
 
     # --------------------------------------------- (fase 17) Z M O 8 9 W
     def _fase17(self, l):
@@ -582,7 +685,10 @@ class VegaBanco(DeviceMonitorFilterBase):
         # saturacion): eso lo corrige Kv (26 par. 3), no Kp.
         deriva = self.kd >= KD_OBJETIVO_INICIAL and cps < 1.0 and (
             "CORTE_RECORRIDO" in motivo or "CORTE_SATURACION" in motivo or wsm >= 1.0)
-        if "CORTE_GIRO" in motivo:
+        if "CORTE_RUMBO" in motivo:
+            # (fase 18) el error de rumbo crecio 30 gr: signo del giro al reves o enganchado de lado
+            lect, tecla = "EL RUMBO SE ESCAPA (gira al reves o algo lo engancha)", "NO repitas: para y avisa"
+        elif "CORTE_GIRO" in motivo:
             lect, tecla = "GIRA sobre si mismo (una rueda empuja menos)", "repite; si vuelve a pasar, avisa"
         elif cps >= 10:
             lect, tecla = "ZUMBA (vibra rapido)", "D (menos freno); si sigue, F"
@@ -607,7 +713,7 @@ class VegaBanco(DeviceMonitorFilterBase):
                 "   LECTURA: %s  ->  siguiente tecla: %s\r\n"
                 "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)%s"
                 % (motivo, dur, rms, emax, cps, sat, lect, tecla, self.kp, self.kd, self.kv,
-                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l) + self._fin17(l)))
+                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l) + self._fin17(l) + self._fin18(l)))
 
     def _fin15(self, l, rms):
         """(fase 15) tasa y retardo de la tirada, y si cumple el rms de 1 gr."""
