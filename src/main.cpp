@@ -7,6 +7,47 @@
  *  robot y la tabla de correccion de los encoders).
  * ===========================================================================
  *
+ *  FASE 15 - EL REBOTE: PRIMERO EL RETARDO (28/10/2026)
+ *  ---------------------------------------------------------------------------
+ *  El programa de la fase 14 (`c1f06b5`) sigue recuperable con
+ *  `git show c1f06b5:src/main.cpp`. Lo que cambia, y por que:
+ *  F1) TASA DE LA IMU EN MARCHA (tecla H, fuera del equilibrio): 100 -> 200
+ *      -> 400 -> 100 Hz, el vector de rotacion Y el giroscopo a la vez (el
+ *      datasheet del BNO08X, Fig. 6-16, da 400 Hz de maximo a los dos). Se
+ *      arranca en 100 Hz, como hasta ahora. La reconfiguracion la hace la
+ *      PROPIA tarea de la IMU (el SH-2 no es reentrante). Nada en la NVS.
+ *  F2) LA MEDIDA DEL RETARDO, CORREGIDA Y COMPLETADA:
+ *      - 'lat max' (linea B) medio el maximo DESDE EL ARRANQUE y no se ponia
+ *        nunca a cero: los 19 179 us del 28/10 salen ya en 'B n 1' y no cambian
+ *        en toda la tirada (artefacto del primer vaciado). Ahora es el maximo
+ *        de CADA VENTANA de 1 s, y solo cuenta flancos nuevos (ni el primer
+ *        vaciado ni el de los 1 s sin flanco). Sigue midiendo lo mismo: del
+ *        flanco de H_INTN a que la tarea de la IMU empieza a vaciar.
+ *      - 'bno lat' (linea B, nuevo): lo que tarda el PROPIO BNO085 desde que
+ *        toma la muestra hasta que avisa por H_INTN (la fusion interna). Lo
+ *        dice cada informe (campo delay del SH-2: sh2.c:725-727 calcula
+ *        timestamp_uS = hora del aviso + delay_uS, asi que hora del aviso -
+ *        hora de la muestra = -delay_uS). Se imprime min y max para que el
+ *        banco confirme el signo (tiene que salir positivo, unos ms).
+ *      - 'muestra max' (lineas EQ n y EQ FIN, nuevo): edad de la MUESTRA
+ *        cuando la ley la usa = ahora - hora de la muestra (la del BNO085), la
+ *        mas vieja de las dos (pitch y gy). Esta SI lo incluye todo: fusion,
+ *        aviso, despertar, SPI, decodificar y la espera hasta la pasada.
+ *        'imu edad max' se queda como estaba (desde que se decodifica).
+ *  F3) PULSO DE PAR REPETIBLE (tecla T en equilibrio; tecla U elige la
+ *      amplitud 0,5 / 1,0 / 1,5 / 2,0 V, arranca en 0,5): suma +A voltios a
+ *      la u de las dos ruedas durante 150 ms y graba el error 4 s. Al acabar,
+ *      una linea 'EQ T k' con el pico A, el rebote B al otro lado, B/A, el
+ *      tiempo de vuelta a 1 gr y los cruces. Motivo: los empujones a mano no
+ *      se repiten; el rebote se mide asi siempre con la misma entrada. Por que
+ *      esos numeros, en las constantes EQ_PULSO_*.
+ *  F4) ESCALERA DE Kd ALARGADA: ... 3,0 -> 4,0 -> 5,0 -> 6,0 (se arranca en
+ *      3,0, como hasta ahora). Solo se usa si la tasa no baja el rebote.
+ *  Las lineas EQ ENTRA, EQ n y EQ FIN llevan ademas la tasa en vigor ('imu N
+ *  Hz'), para que cada tirada diga con que configuracion se hizo. No se toca:
+ *  el periodo de 3 ms, la geometria, las patas, el modo angulo (P 0,15), la
+ *  calibracion ni los signos.
+ *
  *  FASE 14 - MODO EQUILIBRIO
  *  ---------------------------------------------------------------------------
  *  El diseno (que se implementa y POR QUE) esta en
@@ -492,8 +533,18 @@ static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
 #define IMU_INT_GPIO     GPIO_NUM_14   /* negro (H_INTN) */
 #define IMU_RST_GPIO     GPIO_NUM_9    /* rojo  (NRST) */
 #define IMU_SPI_CLOCK_HZ (3000 * 1000) /* el techo del componente (BNO08X_SPI_MAX_CLOCK_HZ) */
-#define IMU_RV_PERIOD_US (10000)       /* vector de rotacion a 100 Hz */
+#define IMU_RV_PERIOD_US (10000)       /* vector de rotacion a 100 Hz (el ARRANQUE; la tecla H lo cambia) */
 #define IMU_RV_RATE_HZ   (1000000 / IMU_RV_PERIOD_US)
+/* (fase 15) Tasas que admite la tecla H, para el vector de rotacion y el
+ * giroscopo a la vez. Techo del datasheet (BNO08X, Fig. 6-16): 400 Hz para
+ * los dos; el mismo apartado avisa de que no todos los sensores pueden ir a
+ * la vez a su maximo, por eso la linea B y la I imprimen la tasa REAL de cada
+ * uno (el modulo puede dar entre 0,9 y 2,1 veces lo pedido, 6.9). Latencia
+ * tipica del datasheet (Fig. 6-15): 6,6 ms a 100 Hz, 3,7 ms a 200 Hz. */
+static const int IMU_HZ_ESC[] = { 100, 200, 400 };
+#define IMU_N_HZ           3
+#define IMU_HZ_INICIAL     0            /* 100 Hz al encender, como hasta la fase 14 */
+#define IMU_EDAD_MUESTRA_MAX_US 200000  /* una edad de muestra mayor que esto no es creible: se cuenta como invalida */
 #define IMU_ESPERA_PRIMER_US (5000000) /* 5 s para el primer informe */
 
 /* --------------------------- Divisor de bateria --------------------------- */
@@ -536,7 +587,10 @@ static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
  * V/(rad/s) con w0 = 7,0 rad/s MEDIDO (pendulo colgado, 26/10/2026); por eso
  * la escalera de Kd llega a 3,0. */
 static const float EQ_KP[] = { 3.0f, 5.0f, 8.0f, 12.0f, 18.0f, 27.0f, 40.0f };        /* V/rad */
-static const float EQ_KD[] = { 0.0f, 0.1f, 0.2f, 0.35f, 0.5f, 0.8f, 1.2f, 2.0f, 3.0f }; /* V/(rad/s) */
+/* (fase 15) Kd sigue mas alla de 3,0 (4, 5, 6): el rebote tras un empujon
+ * pide mas amortiguamiento y 3,0 era el tope. Se arranca en 3,0 igual. */
+static const float EQ_KD[] = { 0.0f, 0.1f, 0.2f, 0.35f, 0.5f, 0.8f, 1.2f, 2.0f, 3.0f,
+                               4.0f, 5.0f, 6.0f };                                       /* V/(rad/s) */
 static const float EQ_KV[] = { 0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f };             /* V/(rad/s) */
 #define EQ_N_KP            ((int)(sizeof(EQ_KP) / sizeof(EQ_KP[0])))
 #define EQ_N_KD            ((int)(sizeof(EQ_KD) / sizeof(EQ_KD[0])))
@@ -631,6 +685,36 @@ static const int EQ_SIGNO_DIR_INICIAL[2] = { -1, -1 };   /* sentido de la NVS al
 #define EQ_PERRO_MS        50           /* el lazo lleva 50 ms sin pasada: EN a 0 */
 #define EQ_PERRO_TICK_MS   10           /* el perro mira cada 10 ms */
 #define EQ_CRUCE_HIST_GR   0.3f         /* histeresis de los cruces por cero del error (que el ruido no cuente) */
+/* (fase 15) PULSO DE PAR REPETIBLE (tecla T, solo en equilibrio). Suma +A
+ * voltios a la u comun de las dos ruedas durante EQ_PULSO_MS y graba el error
+ * de cada pasada durante EQ_PULSO_VENTANA_MS; luego la tarea de informe saca
+ * de ese registro el pico A, el rebote B y B/A (linea EQ T).
+ *  - Amplitudes (tecla U): 0,5 / 1,0 / 1,5 / 2,0 V, empezando por la mas
+ *    pequena (seguridad: no se sube hasta que la pequena se recupere limpia).
+ *    Escala: con Kp 27 V/rad, 1 V es lo que la ley pone ante un error de
+ *    1/27 rad = 2,1 gr, o sea del orden de los empujones de la fase 14
+ *    (2,8-6,2 gr). En reposo la u llega a 1,14-1,31 V (EQ FIN, logs del
+ *    27-28/10): con 1,5 V el total roza el techo de 2,8 V y con 2,0 V lo pasa
+ *    (se recorta: el pulso real es menor; la linea lo dice con 'sat').
+ *  - 150 ms: un sexto del periodo del pendulo colgado (0,90 s, MEDIDO), corto
+ *    frente a la recuperacion (~2 s): actua como un golpe, no como un empuje
+ *    sostenido; y por debajo de los 300 ms del CORTE_SATURACION, asi que el
+ *    pulso por si solo no puede disparar ese corte (ni con 2,0 V).
+ *  - 4 s de registro: el doble de los 2 s del criterio de vuelta.
+ *  - Signo: siempre +A (empuja las ruedas adelante); con eso el cuerpo se va
+ *    primero hacia atras. Un solo sentido = una sola entrada, repetible; el
+ *    otro sentido queda sin medir (limite declarado). */
+static const float EQ_PULSO_V[] = { 0.5f, 1.0f, 1.5f, 2.0f };
+#define EQ_N_PULSO         4
+#define EQ_PULSO_INICIAL   0            /* 0,5 V */
+#define EQ_PULSO_MS        150
+#define EQ_PULSO_VENTANA_MS 4000
+#define EQ_PULSO_N         1600         /* pasadas grabadas: 4 s a 400/s de sobra (el lazo va a ~275/s) */
+#define EQ_PULSO_ESPERA_MS 2000         /* desde la entrada (rampa de 500 ms + asentarse) */
+#define EQ_PULSO_ERR_INI_GR 1.0f        /* para disparar, |err| < 1 gr: que salga de quieto */
+#define EQ_PULSO_VUELTA_GR 1.0f         /* 'vuelve' = |err| <= 1 gr hasta el final del registro */
+#define EQ_PULSO_A_MIN_GR  2.0f         /* un pico A menor que esto es poca perturbacion para un B/A fiable */
+#define EQ_PULSO_BA_MAX    0.5f         /* criterio de la fase 15: B/A <= 0,5 */
 
 /* --------------------- Consola para los mensajes de la libreria ---------- */
 /* SimpleFOCDebug escribe en un objeto Print; el Serial del puerto es la UART0,
@@ -892,7 +976,8 @@ typedef enum {
     ORD_MEDIR_TABLA, ORD_GRABAR_TABLA,               /* (robot) tabla de correccion */
     ORD_EQ_SIGNOS, ORD_EQ_TH0, ORD_EQ_Q,             /* (fase 14) teclas r, e, q */
     ORD_EQ_KP_SUBE, ORD_EQ_KP_BAJA, ORD_EQ_KD_SUBE,  /* (fase 14) f F d D y Y */
-    ORD_EQ_KD_BAJA, ORD_EQ_KV_SUBE, ORD_EQ_KV_BAJA
+    ORD_EQ_KD_BAJA, ORD_EQ_KV_SUBE, ORD_EQ_KV_BAJA,
+    ORD_EQ_PULSO                                     /* (fase 15) tecla T */
 } orden_t;
 
 typedef enum {
@@ -903,7 +988,8 @@ typedef enum {
     AV_LIN_AVISO, AV_LIN_FIN,                        /* (robot) prueba del encoder */
     AV_TABLA_AVISO, AV_TABLA_FIN, AV_TABLA_NVS,      /* (robot) tabla de correccion */
     AV_EQ_R_INICIO, AV_EQ_R_FIN, AV_EQ_E_INICIO,     /* (fase 14) */
-    AV_EQ_E_FIN, AV_EQ_ENTRA, AV_EQ_FIN, AV_EQ_RECHAZO, AV_EQ_GANANCIAS
+    AV_EQ_E_FIN, AV_EQ_ENTRA, AV_EQ_FIN, AV_EQ_RECHAZO, AV_EQ_GANANCIAS,
+    AV_EQ_PULSO_INI, AV_EQ_PULSO_FIN                 /* (fase 15) */
 } aviso_cod_t;
 
 typedef enum {
@@ -918,7 +1004,9 @@ typedef enum {
 typedef enum {
     EQRZ_NO_LAZO = 1, EQRZ_ENSAYO, EQRZ_BLOQUEO, EQRZ_SIN_SIGNOS, EQRZ_SENTIDO, EQRZ_SIN_TH0,
     EQRZ_IMU, EQRZ_IMU_EDAD, EQRZ_ERR, EQRZ_ROLL, EQRZ_PATAS,
-    EQRZ_R_ESTADO, EQRZ_R_YA, EQRZ_R_SIN_NVS, EQRZ_E_ESTADO, EQRZ_E_YA
+    EQRZ_R_ESTADO, EQRZ_R_YA, EQRZ_R_SIN_NVS, EQRZ_E_ESTADO, EQRZ_E_YA,
+    EQRZ_T_NO_EQ, EQRZ_T_YA, EQRZ_T_ESPERA, EQRZ_T_ERR,   /* (fase 15) tecla T */
+    EQRZ_IMU_TASA                                    /* (fase 15) cambio de tasa (H) sin aplicar todavia */
 } eq_rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
@@ -1008,10 +1096,28 @@ typedef struct {
      * 26 par. 2) no estan dentro, asi que la edad que sale es una cota baja. */
     int64_t  t_rv_us;
     int64_t  t_gyro_us;
+    /* (fase 15) hora de la MUESTRA de cada informe (la que da el propio
+     * BNO085, pasada al reloj esp_timer): hora de llegada - lo que tardo
+     * desde la muestra hasta que se decodifico. Incluye la fusion interna. */
+    int64_t  t_rv_m_us;
+    int64_t  t_gyro_m_us;
+    /* (fase 15) lo que tarda el BNO085 de la muestra al aviso H_INTN
+     * (-delay_uS del SH-2), min y max de la ventana de 1 s, y cuantos
+     * informes traian una edad no creible (se usan con la hora de llegada) */
+    int32_t  bno_lat_min_us, bno_lat_max_us;
+    uint32_t bno_lat_n;
+    uint32_t muestra_invalida;
+    uint32_t lat_max_arr_us;    /* (fase 15) el maximo de lat desde el arranque (solo flancos nuevos) */
 } imu_est_t;
 static portMUX_TYPE mux_imu = portMUX_INITIALIZER_UNLOCKED;
 static imu_est_t IMU;
 static volatile bool g_imu_lista = false;
+/* (fase 15) tasa de la IMU: la tecla H escribe la PEDIDA (indice en
+ * IMU_HZ_ESC) y despierta a la tarea de la IMU, que es la unica que habla con
+ * el SH-2; cuando la ha aplicado, escribe la APLICADA. Las lineas imprimen la
+ * aplicada. */
+static volatile int g_imu_hz_pedida = IMU_HZ_INICIAL;
+static volatile int g_imu_hz_aplicada = IMU_HZ_INICIAL;
 
 /* ------------------------------- Divisor --------------------------------- */
 static adc_oneshot_unit_handle_t s_adc = NULL;
@@ -1066,8 +1172,10 @@ typedef struct {
     float   gy;                 /* rad/s, + mientras el morro baja */
     int64_t t_rv_us, t_gyro_us; /* hora de llegada del vector de rotacion y del giroscopo */
     bool    valida;             /* ya ha llegado al menos un vector de rotacion */
+    int64_t t_rv_m_us, t_gyro_m_us; /* (fase 15) hora de la MUESTRA de cada uno (la del BNO085) */
+    uint32_t lat_us;            /* (fase 15) despertar de la tarea en el vaciado que trajo esta foto */
 } eq_imu_t;
-static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false };   /* SIEMPRE bajo mux_imu */
+static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0 };   /* SIEMPRE bajo mux_imu */
 
 static volatile int   g_eq = 0;                     /* 1 = la ley de equilibrio manda los motores */
 static bool           s_eq_sesion = false;          /* SOLO el lazo: hay una sesion abierta cuyo EQ FIN
@@ -1111,6 +1219,8 @@ typedef struct {
     uint32_t edad_max_us;                          /* edad maxima de la foto de la IMU */
     uint32_t dt_max, calc_max;                     /* us */
     float    techo;                                /* techo en la ULTIMA pasada (V) */
+    uint32_t muestra_max_us;                       /* (fase 15) edad maxima de la MUESTRA (fusion incluida) */
+    uint32_t lat_max_us;                           /* (fase 15) despertar maximo de la tarea de la IMU */
 } eqv_t;
 static eqv_t EQV;                                  /* ventana de la linea EQ (mux_lazo) */
 static eqv_t EQS;                                  /* sesion entera (mux_lazo) */
@@ -1151,6 +1261,33 @@ typedef struct {
     const char *motivo;
 } eq_e_t;
 static eq_e_t EQE;
+
+/* (fase 15) Pulso de par (tecla T). Quien escribe que:
+ *  - estado 0 = libre: el lazo puede empezar un pulso (ORD_EQ_PULSO);
+ *  - estado 1 = grabando: SOLO el lazo escribe (suma el pulso los primeros
+ *    150 ms y graba t y err de cada pasada durante 4 s);
+ *  - estado 2 = listo: el lazo ya no toca nada; la tarea de informe lo
+ *    analiza, imprime la linea EQ T y lo devuelve a 0.
+ * Los cambios de estado van bajo mux_lazo (hacen de barrera entre nucleos). */
+typedef struct {
+    volatile int estado;
+    uint32_t k;                   /* numero de pulso desde el arranque */
+    int64_t  t0_us;               /* hora del disparo */
+    float    amp;                 /* V sumados a u (con su signo) */
+    float    t_entrada_s;         /* s desde la entrada (el campo t de las lineas EQ n) */
+    uint32_t n;                   /* pasadas grabadas */
+    uint32_t t_us[EQ_PULSO_N];    /* us desde el disparo */
+    float    err[EQ_PULSO_N];     /* pitch - theta0 (gr) en cada pasada */
+    float    u_max;               /* |u| maximo ya recortado (V) */
+    uint32_t n_sat;               /* pasadas con u en el techo */
+    float    th0_ini;             /* theta0 al disparar (el automatico lo mueve) */
+    bool     interrumpido;        /* la tirada acabo (q, ESPACIO o corte) antes de los 4 s */
+    uint8_t  motivo_fin;          /* EQM_* si se interrumpio */
+    float    kp, kd, kv, trim;    /* ganancias en vigor al disparar */
+    int      imu_hz;              /* tasa de la IMU en vigor */
+} eq_pulso_t;
+static eq_pulso_t PUL;
+static volatile int g_pulso_idx = EQ_PULSO_INICIAL;  /* tecla U */
 
 /* ========================= Utilidades ==================================== */
 
@@ -1248,6 +1385,11 @@ static const char *texto_eq_rechazo(uint8_t m)
     case EQRZ_R_SIN_NVS:  return "no hay datos de produccion validos en la NVS (hace falta el sentido de cada encoder)";
     case EQRZ_E_ESTADO:   return "e solo en ARMADO o con el lazo cerrado, y fuera del equilibrio";
     case EQRZ_E_YA:       return "ya hay una medida e en marcha (1 s)";
+    case EQRZ_IMU_TASA:   return "la tasa de la IMU pedida con H todavia no se ha aplicado: espera la linea 'IMU tasa ... OK'";
+    case EQRZ_T_NO_EQ:    return "el pulso T solo va en EQUILIBRIO (q primero)";
+    case EQRZ_T_YA:       return "todavia no ha acabado el registro del pulso anterior (4 s): espera a la linea EQ T";
+    case EQRZ_T_ESPERA:   return "espera 2 s desde la entrada (q) antes del primer pulso (valor = s desde la entrada)";
+    case EQRZ_T_ERR:      return "el robot no esta quieto: |pitch - theta0| tiene que ser < 1 gr para disparar (valor = err en gr)";
     default:              return "?";
     }
 }
@@ -1270,7 +1412,7 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_PATAS_LAZO:      return "con el lazo cerrado las patas no se sueltan ni se barren (el robot puede estar de pie): ESPACIO primero";
     case RZ_SIN_RAPIDO:      return "el barrido rapido de las patas esta retirado en el robot montado (v = lento, de limite a limite)";
     case RZ_SIN_CAL:         return "no hay una calibracion buena de los DOS motores en esta sesion: pulsa c primero";
-    case RZ_EQ:              return "en EQUILIBRIO no se acepta esta tecla (solo ESPACIO, q, f F d D y Y, m, j, u, z, h): sal con q o ESPACIO";
+    case RZ_EQ:              return "en EQUILIBRIO no se acepta esta tecla (solo ESPACIO, q, f F d D y Y, A G, T U, m, j, u, z, h): sal con q o ESPACIO";
     case RZ_R_EN_MARCHA:     return "hay una medida r en marcha (3 s): espera a la linea EQ r";
     default:                 return "?";
     }
@@ -1470,6 +1612,16 @@ static void eq_cerrar(uint8_t motivo)
 {
     g_eq = 0;
     s_eq_sesion = false;
+    /* (fase 15) un pulso a medio grabar se da por interrumpido: la tarea de
+     * informe imprime lo que haya con la marca INTERRUMPIDO */
+    if (PUL.estado == 1) {
+        portENTER_CRITICAL(&mux_lazo);
+        PUL.interrumpido = true;
+        PUL.motivo_fin = motivo;
+        PUL.estado = 2;
+        portEXIT_CRITICAL(&mux_lazo);
+        avisar(AV_EQ_PULSO_FIN, -1, 0, 0.0f);
+    }
     const int64_t ahora = esp_timer_get_time();
     for (int i = 0; i < 2; i++) {
         BLDCMotor *m = MOT[i];
@@ -1505,6 +1657,8 @@ typedef struct {
     float    av_gr[2];
     bool     sat, cruce;
     uint32_t edad_us;
+    uint32_t muestra_us;          /* (fase 15) edad de la muestra (la mas vieja de pitch y gy) */
+    uint32_t lat_us;              /* (fase 15) despertar de la tarea de la IMU */
 } eq_pasada_t;
 
 static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
@@ -1533,6 +1687,8 @@ static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc
         if (fabsf(p->av_gr[i]) > v->av_max[i]) v->av_max[i] = fabsf(p->av_gr[i]);
     }
     if (p->edad_us > v->edad_max_us) v->edad_max_us = p->edad_us;
+    if (p->muestra_us > v->muestra_max_us) v->muestra_max_us = p->muestra_us;   /* (fase 15) */
+    if (p->lat_us > v->lat_max_us) v->lat_max_us = p->lat_us;
     if (dt > v->dt_max)     v->dt_max = dt;
     if (calc > v->calc_max) v->calc_max = calc;
     v->techo = p->techo;
@@ -1590,6 +1746,17 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     eq_imu_t f;
     eq_foto(&f);
     const uint32_t edad = eq_edad_us(&f, ahora);
+    /* (fase 15) edad de la MUESTRA: la misma cuenta con la hora que da el
+     * BNO085 a cada muestra (la mas vieja de las dos que usa la ley). Solo se
+     * registra: los cortes siguen mirando 'edad', como en la fase 14. */
+    uint32_t muestra;
+    {
+        const int64_t t_m = (f.t_rv_m_us < f.t_gyro_m_us) ? f.t_rv_m_us : f.t_gyro_m_us;
+        int64_t e = ahora - t_m;
+        if (e < 0) e = 0;
+        if (e > 0x7FFFFFFF) e = 0x7FFFFFFF;
+        muestra = (uint32_t)e;
+    }
     const float s0 = (float)g_eq_signo[0];
     const float s1 = (float)g_eq_signo[1];
 
@@ -1644,7 +1811,10 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const float kp = EQ_KP[g_eq_kp_idx];
     const float kd = EQ_KD[g_eq_kd_idx];
     const float kv = EQ_KV[g_eq_kv_idx];
-    const float u_avance = kp * e_rad + kd * f.gy + kv * w_s;
+    float u_avance = kp * e_rad + kd * f.gy + kv * w_s;
+    /* 4b. (fase 15) Pulso de par (tecla T): +A voltios los primeros 150 ms,
+     *     ANTES del recorte (el total nunca pasa del techo). */
+    if (PUL.estado == 1 && (ahora - PUL.t0_us) < (int64_t)EQ_PULSO_MS * 1000) u_avance += PUL.amp;
     /* 5. (27/10/2026) Sujecion de rumbo: las dos ruedas tienen que avanzar
      *    lo mismo. a_d y w_d: mitad de la diferencia FOC1 - FOC2 en el sentido
      *    "adelante" de cada rueda. Si FOC1 va por delante, u_giro < 0. */
@@ -1693,6 +1863,27 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     p->sat     = sat;
     p->cruce   = cruce;
     p->edad_us = edad;
+    p->muestra_us = muestra;              /* (fase 15) */
+    p->lat_us  = f.lat_us;
+
+    /* (fase 15) Registro del pulso: t y err de cada pasada durante 4 s, el
+     * |u| maximo y las pasadas en el techo. Al acabar, a la tarea de informe. */
+    if (PUL.estado == 1) {
+        const int64_t dtp = ahora - PUL.t0_us;
+        if (PUL.n < EQ_PULSO_N) {
+            PUL.t_us[PUL.n] = (uint32_t)dtp;
+            PUL.err[PUL.n]  = err_gr;
+            PUL.n++;
+        }
+        if (fabsf(u) > PUL.u_max) PUL.u_max = fabsf(u);
+        if (fabsf(u) >= EQ_SAT_FRAC * EQ_TECHO_V) PUL.n_sat++;
+        if (dtp >= (int64_t)EQ_PULSO_VENTANA_MS * 1000) {
+            portENTER_CRITICAL(&mux_lazo);
+            PUL.estado = 2;
+            portEXIT_CRITICAL(&mux_lazo);
+            avisar(AV_EQ_PULSO_FIN, -1, 0, 0.0f);
+        }
+    }
 
     /* ---- Cortes del equilibrio (26 par. 5). Cada uno llama a cortar(),
      * que cierra la sesion (EQ FIN con el motivo) y quita el par. ---- */
@@ -1734,6 +1925,7 @@ static uint8_t eq_entrar(int est, float *valor)
         if ((int)MOT[i]->sensor_direction != g_eq_dir_r[i]) return EQRZ_SENTIDO;
     }
     if (!g_eq_th0_ok) return EQRZ_SIN_TH0;
+    if (g_imu_hz_pedida != g_imu_hz_aplicada) return EQRZ_IMU_TASA;   /* (fase 15) */
     eq_imu_t f;
     eq_foto(&f);
     const int64_t ahora = esp_timer_get_time();
@@ -2156,6 +2348,42 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         float valor = 0.0f;
         const uint8_t rz = eq_entrar(est, &valor);
         if (rz != 0) avisar(AV_EQ_RECHAZO, 'q', rz, valor);
+        break;
+    }
+
+    case ORD_EQ_PULSO: {
+        /* (fase 15) Tecla T: dispara un pulso de par si hay equilibrio, han
+         * pasado 2 s desde la entrada, no hay otro registro abierto y el
+         * robot esta quieto (|err| < 1 gr). La amplitud es la de la tecla U
+         * en este momento; las ganancias y la tasa de la IMU se apuntan. */
+        if (!s_eq_sesion || !g_eq) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_NO_EQ, 0); break; }
+        if (PUL.estado != 0)       { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_YA, 0); break; }
+        const int64_t ahora = esp_timer_get_time();
+        const float desde_s = (float)(ahora - g_eq_t0_us) / 1e6f;
+        if (desde_s < (float)EQ_PULSO_ESPERA_MS / 1000.0f) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_ESPERA, desde_s); break; }
+        eq_imu_t f;
+        eq_foto(&f);
+        const float err = f.pitch_gr - g_eq_th0_gr;
+        if (fabsf(err) >= EQ_PULSO_ERR_INI_GR) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_ERR, err); break; }
+        PUL.k++;
+        PUL.amp = EQ_PULSO_V[g_pulso_idx];
+        PUL.t_entrada_s = desde_s;
+        PUL.n = 0;
+        PUL.u_max = 0.0f;
+        PUL.n_sat = 0;
+        PUL.th0_ini = g_eq_th0_gr;
+        PUL.interrumpido = false;
+        PUL.motivo_fin = 0;
+        PUL.kp = EQ_KP[g_eq_kp_idx];
+        PUL.kd = EQ_KD[g_eq_kd_idx];
+        PUL.kv = EQ_KV[g_eq_kv_idx];
+        PUL.trim = EQ_TRIM[g_eq_trim_idx];
+        PUL.imu_hz = IMU_HZ_ESC[g_imu_hz_aplicada];
+        PUL.t0_us = ahora;
+        portENTER_CRITICAL(&mux_lazo);
+        PUL.estado = 1;                                  /* desde la pasada siguiente, la ley lo suma */
+        portEXIT_CRITICAL(&mux_lazo);
+        avisar(AV_EQ_PULSO_INI, -1, 0, desde_s);
         break;
     }
 
@@ -2683,6 +2911,36 @@ static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
     }
 }
 
+/* (fase 15) La hora de la MUESTRA de un informe, en el reloj esp_timer, y lo
+ * que tardo el BNO085 de la muestra al aviso. El SH-2 (sh2.c:725-727) da
+ *   timestamp_uS = hora del aviso H_INTN (la que apunto la ISR, 32 bits del
+ *                  esp_timer) + delay_uS
+ * con delay_uS = (referenceDelta + delay) x 100 us, que sale de los campos
+ * del propio informe. Asi que:
+ *   - del aviso a la muestra: -delay_uS (la fusion interna; positivo si la
+ *     lectura del manual es buena: lo confirma el banco con 'bno lat');
+ *   - edad de la muestra al decodificar = (hora de ahora - timestamp_uS), con
+ *     los 32 bits de abajo, que son los del esp_timer (aritmetica modular).
+ * Si la edad no es creible (> 200 ms o 'negativa'), se cuenta como invalida y
+ * se usa la hora de llegada (la de la fase 14). Llamar DENTRO de mux_imu. */
+static int64_t imu_hora_muestra(const sh2_SensorEvent_t *pEvent, int64_t t_llegada)
+{
+    const int32_t lat_bno = (int32_t)(-pEvent->delay_uS);
+    if (IMU.bno_lat_n == 0) {
+        IMU.bno_lat_min_us = IMU.bno_lat_max_us = lat_bno;
+    } else {
+        if (lat_bno < IMU.bno_lat_min_us) IMU.bno_lat_min_us = lat_bno;
+        if (lat_bno > IMU.bno_lat_max_us) IMU.bno_lat_max_us = lat_bno;
+    }
+    IMU.bno_lat_n++;
+    const uint32_t edad = (uint32_t)t_llegada - (uint32_t)pEvent->timestamp_uS;
+    if (edad > (uint32_t)IMU_EDAD_MUESTRA_MAX_US) {
+        IMU.muestra_invalida++;
+        return t_llegada;
+    }
+    return t_llegada - (int64_t)edad;
+}
+
 static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
 {
     (void)cookie;
@@ -2700,6 +2958,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
         IMU.gyro_total++;
         IMU.hay_gyro = true;
         IMU.t_gyro_us = t;
+        IMU.t_gyro_m_us = imu_hora_muestra(pEvent, t);   /* (fase 15) */
         portEXIT_CRITICAL(&mux_imu);
         return;
     }
@@ -2719,6 +2978,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     IMU.qj = v.un.rotationVector.j;
     IMU.qk = v.un.rotationVector.k;
     IMU.t_rv_us = t;
+    IMU.t_rv_m_us = imu_hora_muestra(pEvent, t);         /* (fase 15) */
     portEXIT_CRITICAL(&mux_imu);
 }
 
@@ -2749,7 +3009,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
  *    convenio.
  * Con estos ejes: morro abajo = pitch positivo; ladeado a la izquierda (lado
  * izquierdo abajo) = roll negativo. Devuelve false si aun no hay datos. */
-typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us; } imu_robot_t;
+typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us, t_rv_m_us, t_gyro_m_us; } imu_robot_t;
 
 static bool imu_robot(imu_robot_t *r)
 {
@@ -2761,6 +3021,8 @@ static bool imu_robot(imu_robot_t *r)
     ok = IMU.primer_informe;
     r->t_rv_us = IMU.t_rv_us;          /* (fase 14) las horas, en la MISMA copia que los datos */
     r->t_gyro_us = IMU.t_gyro_us;
+    r->t_rv_m_us = IMU.t_rv_m_us;      /* (fase 15) */
+    r->t_gyro_m_us = IMU.t_gyro_m_us;
     portEXIT_CRITICAL(&mux_imu);
     if (!ok) return false;
 
@@ -2787,20 +3049,34 @@ static bool imu_robot(imu_robot_t *r)
     return true;
 }
 
-static void drain_pending_reports(void)
+/* (fase 15) despertar medido en el ultimo vaciado (lo copia la foto) */
+static uint32_t s_ult_lat_us = 0;
+
+static void drain_pending_reports(bool medir)
 {
     /* Latencia de atencion de H_INTN: del flanco a empezar a vaciar (datasheet
      * 1.2.4.1: ~10 ms). H_INTN se libera en cuanto el modulo ve CS, asi que tras
-     * una lectura puede volver a bajar: de ahi el bucle. */
-    const uint32_t lat = (uint32_t)esp_timer_get_time() - bno08x_hal_spi_last_edge_us();
-    if (lat < 0x7FFFFFFF) {
-        portENTER_CRITICAL(&mux_imu);
+     * una lectura puede volver a bajar: de ahi el bucle.
+     * (fase 15) CORREGIDO: solo se cuenta si hay un flanco NUEVO desde el
+     * ultimo vaciado contado y si el vaciado lo ha despertado ese flanco
+     * (medir = true). Antes contaba tambien el primer vaciado, que mide desde
+     * el ultimo flanco de la configuracion del arranque (de ahi los ~19 ms
+     * fijos de 'lat max' desde 'B n 1'), y el de los 1 s sin flanco. */
+    static uint32_t ult_flanco = 0;
+    const uint32_t flanco = bno08x_hal_spi_last_edge_us();
+    const uint32_t lat = (uint32_t)esp_timer_get_time() - flanco;
+    const bool nuevo = (flanco != ult_flanco);
+    ult_flanco = flanco;
+    portENTER_CRITICAL(&mux_imu);
+    IMU.lecturas++;
+    if (medir && nuevo && lat < 0x7FFFFFFF) {
         if (lat > IMU.lat_max_us) IMU.lat_max_us = lat;
+        if (lat > IMU.lat_max_arr_us) IMU.lat_max_arr_us = lat;
         IMU.lat_sum_us += lat;
         IMU.lat_n++;
-        IMU.lecturas++;
-        portEXIT_CRITICAL(&mux_imu);
+        s_ult_lat_us = lat;
     }
+    portEXIT_CRITICAL(&mux_imu);
 
     int guard = 0;
     while (gpio_get_level(IMU_INT_GPIO) == 0 && guard++ < 32) {
@@ -2823,26 +3099,60 @@ static void eq_foto_publicar(void)
     g_eq_imu.gy        = r.gy;
     g_eq_imu.t_rv_us   = r.t_rv_us;
     g_eq_imu.t_gyro_us = r.t_gyro_us;
+    g_eq_imu.t_rv_m_us = r.t_rv_m_us;    /* (fase 15) */
+    g_eq_imu.t_gyro_m_us = r.t_gyro_m_us;
+    g_eq_imu.lat_us    = s_ult_lat_us;
     g_eq_imu.valida    = true;
     portEXIT_CRITICAL(&mux_imu);
+}
+
+/* (fase 15) Tecla H: la tarea de la IMU cambia la tasa del vector de
+ * rotacion y del giroscopo (los dos a la vez, la misma). Solo desde AQUI: el
+ * SH-2 no es reentrante y esta es la unica tarea que lo atiende despues del
+ * arranque. sh2_setSensorConfig() espera la respuesta del modulo atendiendo
+ * el transporte ella misma, asi que los informes que lleguen mientras tanto
+ * se decodifican igual. */
+static void imu_aplicar_tasa(int idx)
+{
+    const int hz = IMU_HZ_ESC[idx];
+    const uint32_t periodo_us = 1000000u / (uint32_t)hz;
+    sh2_SensorConfig_t c = {};
+    c.reportInterval_us = periodo_us;
+    const int r1 = sh2_setSensorConfig(SH2_ROTATION_VECTOR, &c);
+    sh2_SensorConfig_t g = {};
+    g.reportInterval_us = periodo_us;
+    const int r2 = sh2_setSensorConfig(SH2_GYROSCOPE_CALIBRATED, &g);
+    if (r1 == SH2_OK && r2 == SH2_OK) {
+        g_imu_hz_aplicada = idx;
+        ESP_LOGW(TAG, "IMU tasa | pedidos %d Hz al vector de rotacion y al giroscopo (periodo %" PRIu32 " us) | OK | "
+                      "mira la tasa REAL en la linea B ('IMU ... Hz') y en la I ('giro ... Hz')", hz, periodo_us);
+    } else {
+        ESP_LOGE(TAG, "IMU tasa | %d Hz | FALLO (vector de rotacion %d, giroscopo %d): sigue en %d Hz",
+                 hz, r1, r2, IMU_HZ_ESC[g_imu_hz_aplicada]);
+        g_imu_hz_pedida = g_imu_hz_aplicada;
+    }
 }
 
 static void tarea_imu(void *arg)
 {
     (void)arg;
     bno08x_hal_spi_set_int_task(xTaskGetCurrentTaskHandle());
-    drain_pending_reports();
+    drain_pending_reports(false);                 /* (fase 15) este no se mide: viene del arranque */
     eq_foto_publicar();
 
     while (true) {
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
+        const bool flanco = (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) != 0);
+        if (!flanco) {
             portENTER_CRITICAL(&mux_imu);
             IMU.sin_flancos_1s++;
             portEXIT_CRITICAL(&mux_imu);
             ESP_LOGW(TAG, "IMU: 1 s sin flanco en H_INTN (¿sensor parado o interrupcion perdida?)");
         }
-        drain_pending_reports();
+        drain_pending_reports(flanco);
         eq_foto_publicar();
+        /* (fase 15) tecla H: cambio de tasa pedido (fuera del equilibrio) */
+        const int pedida = g_imu_hz_pedida;
+        if (pedida != g_imu_hz_aplicada && !g_eq) imu_aplicar_tasa(pedida);
     }
 }
 
@@ -3087,6 +3397,8 @@ static void recoger_imu(imu_est_t *d)
     *d = IMU;
     IMU.lat_sum_us = 0;
     IMU.lat_n = 0;
+    IMU.lat_max_us = 0;          /* (fase 15) CORREGIDO: maximo POR VENTANA (antes, desde el arranque) */
+    IMU.bno_lat_n = 0;           /* (fase 15) min/max de la fusion interna, por ventana */
     portEXIT_CRITICAL(&mux_imu);
 }
 
@@ -3130,11 +3442,11 @@ static void resumen(const char *quien, uint32_t segundos)
     const bno08x_hal_spi_stats_t *st = bno08x_hal_spi_stats();
     ESP_LOGW(TAG, "IMU: %" PRIu32 " informes | huecos de secuencia %" PRIu32 " | tramas SPI %" PRIu32
                   " ok / %" PRIu32 " descartadas | BAD_SN %" PRIu32 " (%" PRIu32 " despues del 1er informe) | "
-                  "latencia H_INTN max %" PRIu32 " us (media de la ultima ventana %" PRIu32 " us) | "
+                  "latencia H_INTN max %" PRIu32 " us desde el arranque, sin el primer vaciado (media de la ultima ventana %" PRIu32 " us) | "
                   "sin flancos 1 s: %" PRIu32 " | escrituras %" PRIu32
                   " (aplazadas %" PRIu32 ", resets %" PRIu32 ")",
              im.rv_total, im.huecos, st->frames_ok, st->frames_dropped, im.bad_sn_total,
-             im.bad_sn_tras_1o, im.lat_max_us, lat_med, im.sin_flancos_1s, st->writes_ok,
+             im.bad_sn_tras_1o, im.lat_max_arr_us, lat_med, im.sin_flancos_1s, st->writes_ok,
              st->writes_deferred, st->resets_for_write);
     ESP_LOGW(TAG, "encoders: ENC1 %" PRIu32 " lecturas, %" PRIu32 " fallos | ENC2 %" PRIu32 " lecturas, %" PRIu32
                   " fallos | vigilante: 0x36 contesto %" PRIu32 " (ENC1) y %" PRIu32 " (ENC2) de %" PRIu32
@@ -3215,6 +3527,82 @@ static void imprimir_bloqueo(bool final)
 }
 
 /* ---- Avisos ---- */
+/* (fase 15) Lectura del registro de un pulso T (en la tarea de informe, con
+ * PUL.estado == 2: el lazo ya no lo toca). Lo que sale, y como:
+ *  - e0 = err en la primera pasada grabada (el robot estaba quieto, |e0| < 1).
+ *  - lado = hacia donde se va primero: el signo de la mayor |err - e0| en los
+ *    primeros 600 ms (no se supone por la fisica: se mide).
+ *  - pico A = el mayor lado x err hasta el primer cruce al otro lado (con la
+ *    misma histeresis de 0,3 gr que los cruces de la linea EQ n), buscado
+ *    despues del extremo de los 600 ms. Es el pico de |err| del primer lobulo.
+ *  - rebote B = el mayor -lado x err desde ese cruce hasta el final (4 s).
+ *  - B/A, el criterio de la fase 15 (<= 0,5).
+ *  - vuelve = la hora de la ultima pasada con |err| > 1 gr (desde ahi se queda
+ *    dentro); si la ultima pasada sigue fuera, 'no vuelve en 4 s'.
+ *  - cruces = cruces por cero con histeresis de 0,3 gr en los 4 s.
+ * Al acabar, el registro queda libre (estado 0) para la siguiente T. */
+static void imprimir_pulso(void)
+{
+    const uint32_t n = PUL.n;
+    const char *veredicto;
+    if (n < 2) {
+        ESP_LOGW(TAG, "EQ T %" PRIu32 " | sin pasadas grabadas%s", PUL.k,
+                 PUL.interrumpido ? " | INTERRUMPIDO por el fin de la tirada" : "");
+    } else {
+        const float e0 = PUL.err[0];
+        float ext = 0.0f;
+        uint32_t i_ext = 0;
+        for (uint32_t i = 0; i < n && PUL.t_us[i] <= 600000u; i++) {
+            const float d = PUL.err[i] - e0;
+            if (fabsf(d) > fabsf(ext)) { ext = d; i_ext = i; }
+        }
+        const float lado = (ext >= 0.0f) ? 1.0f : -1.0f;
+        float a = -1e9f, b = 0.0f;
+        uint32_t i_a = 0, i_b = 0, c = n;
+        for (uint32_t i = 0; i < n; i++) {
+            const float v = lado * PUL.err[i];
+            if (i >= i_ext && v < -EQ_CRUCE_HIST_GR) { c = i; break; }
+            if (v > a) { a = v; i_a = i; }
+        }
+        for (uint32_t i = c; i < n; i++) {
+            const float v = -lado * PUL.err[i];
+            if (v > b) { b = v; i_b = i; }
+        }
+        int ult_fuera = -1;
+        uint32_t cruces = 0;
+        int lado_c = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            if (fabsf(PUL.err[i]) > EQ_PULSO_VUELTA_GR) ult_fuera = (int)i;
+            if (PUL.err[i] > EQ_CRUCE_HIST_GR)       { if (lado_c < 0) cruces++; lado_c = 1; }
+            else if (PUL.err[i] < -EQ_CRUCE_HIST_GR) { if (lado_c > 0) cruces++; lado_c = -1; }
+        }
+        const bool vuelve = (ult_fuera < (int)n - 1);
+        const float t_vuelta = (ult_fuera < 0) ? 0.0f : (float)PUL.t_us[ult_fuera] / 1e6f;
+        const float ba = (a > 0.0f) ? b / a : 0.0f;
+        if (PUL.interrumpido)          veredicto = "INTERRUMPIDO por el fin de la tirada: no cuenta";
+        else if (a < EQ_PULSO_A_MIN_GR) veredicto = "A PEQUENO (< 2 gr): no cuenta para B/A, sube la amplitud con U";
+        else if (ba <= EQ_PULSO_BA_MAX) veredicto = "CUMPLE B/A <= 0,5";
+        else                            veredicto = "NO CUMPLE B/A <= 0,5";
+        ESP_LOGW(TAG, "EQ T %" PRIu32 " | A %+.1f V %d ms | t %.1f s | e0 %+.2f gr | lado %s | pico A %.2f gr a %.2f s | "
+                      "rebote B %.2f gr a %.2f s | B/A %.2f | vuelve a 1 gr %s%.2f s | cruces %" PRIu32 " | "
+                      "u max %.2f V sat %" PRIu32 " | Kp %.1f Kd %.2f Kv %.2f auto-th0 %.1f th0 %+.2f | imu %d Hz | "
+                      "n %" PRIu32 " en %.2f s | %s",
+                 PUL.k, (double)PUL.amp, EQ_PULSO_MS, (double)PUL.t_entrada_s, (double)e0,
+                 lado < 0.0f ? "atras (err -)" : "delante (err +)",
+                 (double)a, (double)PUL.t_us[i_a] / 1e6, (double)b, (double)PUL.t_us[i_b] / 1e6, (double)ba,
+                 vuelve ? "en " : "NO (sigue fuera a los ", (double)(vuelve ? t_vuelta : (float)PUL.t_us[n - 1] / 1e6f),
+                 cruces, (double)PUL.u_max, PUL.n_sat, (double)PUL.kp, (double)PUL.kd, (double)PUL.kv,
+                 (double)PUL.trim, (double)PUL.th0_ini, PUL.imu_hz, n, (double)PUL.t_us[n - 1] / 1e6, veredicto);
+        if (PUL.interrumpido) {
+            ESP_LOGW(TAG, "EQ T %" PRIu32 " | la tirada acabo a los %.2f s del pulso: %s", PUL.k,
+                     (double)PUL.t_us[n - 1] / 1e6, texto_eq_motivo(PUL.motivo_fin));
+        }
+    }
+    portENTER_CRITICAL(&mux_lazo);
+    PUL.estado = 0;
+    portEXIT_CRITICAL(&mux_lazo);
+}
+
 static void imprimir_avisos(void)
 {
     aviso_t a;
@@ -3453,11 +3841,13 @@ static void imprimir_avisos(void)
             break;
         case AV_EQ_ENTRA:
             ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
-                          "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s | ESPACIO para, q sale",
+                          "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s | ESPACIO para, q sale"
+                          " | imu %d Hz | pulso T %+.1f V %d ms",
                      (double)EQ_KP[g_eq_kp_idx],
                      (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
                      (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS,
-                     (double)EQ_TRIM[g_eq_trim_idx], g_eq_giro_on ? "si" : "no");
+                     (double)EQ_TRIM[g_eq_trim_idx], g_eq_giro_on ? "si" : "no",
+                     IMU_HZ_ESC[g_imu_hz_aplicada], (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS);
             break;
         case AV_EQ_FIN: {
             eqfin_t f;
@@ -3472,19 +3862,29 @@ static void imprimir_avisos(void)
             ESP_LOGW(TAG, "EQ FIN | motivo %s | dur %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err rms %.2f max %.2f gr | "
                           "cruces/s %.1f | u rms %.2f max %.2f V | sat %.1f %% | ws media %+.1f rad/s | "
                           "av max FOC1 %.0f FOC2 %.0f gr | imu edad max %" PRIu32 " ms | dt max %" PRIu32 " us | "
-                          "calc max %" PRIu32 " us | bat %.2f V | pasadas %" PRIu32,
+                          "calc max %" PRIu32 " us | bat %.2f V | pasadas %" PRIu32
+                          " | imu %d Hz | muestra max %.1f ms | lat max %" PRIu32 " us | auto-th0 %.1f",
                      texto_eq_motivo(f.motivo), (double)f.dur_s, (double)f.kp, (double)f.kd, (double)f.kv,
                      (double)f.th0, (double)sqrtf(s.err_sum2 / nn), (double)(s.n ? err_max : 0.0f),
                      (double)(f.dur_s > 0.0f ? (float)s.cruces / f.dur_s : 0.0f),
                      (double)sqrtf(s.u_sum2 / nn), (double)(s.n ? u_max : 0.0f),
                      (double)(100.0f * (float)s.n_sat / nn), (double)(s.ws_sum / nn),
                      (double)s.av_max[0], (double)s.av_max[1], s.edad_max_us / 1000u, s.dt_max, s.calc_max,
-                     (double)vbat, s.n);
+                     (double)vbat, s.n, IMU_HZ_ESC[g_imu_hz_aplicada], (double)s.muestra_max_us / 1000.0,
+                     s.lat_max_us, (double)EQ_TRIM[g_eq_trim_idx]);
             break;
         }
         case AV_EQ_RECHAZO:
             ESP_LOGW(TAG, "EQ %c RECHAZADO: %s (valor %.1f)", (char)a.motor, texto_eq_rechazo(a.motivo),
                      (double)a.valor);
+            break;
+        case AV_EQ_PULSO_INI:
+            ESP_LOGW(TAG, "EQ T %" PRIu32 " INICIO | %+.1f V a las dos ruedas durante %d ms | t %.1f s desde la entrada | "
+                          "imu %d Hz | grabando %d s: NO toques el robot (solo la mano cerca)",
+                     PUL.k, (double)PUL.amp, EQ_PULSO_MS, (double)a.valor, PUL.imu_hz, EQ_PULSO_VENTANA_MS / 1000);
+            break;
+        case AV_EQ_PULSO_FIN:
+            imprimir_pulso();
             break;
         case AV_EQ_GANANCIAS:
             ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s)", (double)EQ_KP[g_eq_kp_idx],
@@ -3592,13 +3992,14 @@ static void eq_linea(void)
     ESP_LOGI(TAG, "EQ n %" PRIu32 " | t %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err %+.2f [%+.2f %+.2f] gr | "
                   "gy %+.3f rad/s | u %+.2f [%+.2f %+.2f] V techo %.2f sat %" PRIu32 " | ws %+.1f rad/s | "
                   "av FOC1 %+.0f FOC2 %+.0f gr | cruces %" PRIu32 " | imu edad max %" PRIu32 " ms | "
-                  "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V",
+                  "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | T %" PRIu32,
              n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
              (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
              (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
              (double)(v.u_sum / nn), (double)v.u_min, (double)v.u_max, (double)v.techo, v.n_sat,
              (double)(v.ws_sum / nn), (double)v.av[0], (double)v.av[1], v.cruces, v.edad_max_us / 1000u,
-             v.dt_max, v.calc_max, (double)g_bat_ultima);
+             v.dt_max, v.calc_max, (double)g_bat_ultima, IMU_HZ_ESC[g_imu_hz_aplicada],
+             (double)v.muestra_max_us / 1000.0, (PUL.estado == 1) ? PUL.k : (uint32_t)0);
 }
 
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l)
@@ -3681,15 +4082,18 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
     g_pitch_max = -999.0f;
     ESP_LOGI(TAG, "B n %" PRIu32 " | ENC1 %+9.2f gr err %" PRIu32 " | ENC2 %+9.2f gr err %" PRIu32
                   " | IMU %.1f Hz (pedidos %d) huecos %" PRIu32 " desc %" PRIu32 " BAD_SN %" PRIu32 "(%" PRIu32
-                  ") lat max %" PRIu32 " us | servos S1 %d us S2 %d us %s err LEDC %" PRIu32 "/%" PRIu32
+                  ") lat max %" PRIu32 " us (1 s) arr %" PRIu32 " us bno lat %" PRId32 "..%" PRId32 " us inval %" PRIu32
+                  " | servos S1 %d us S2 %d us %s err LEDC %" PRIu32 "/%" PRIu32
                   " f %" PRIu32 " Hz | bat %s | bat min/max %.2f/%.2f V pin %d mV sat %" PRIu32
                   " err %" PRIu32 " | vig 0x36 %" PRIu32 "/%" PRIu32 " de %" PRIu32
                   " | cortes %" PRIu32 " | marcas %" PRIu32 " teclas %" PRIu32 " desc %" PRIu32
                   " | heap %" PRIu32 " | nvs %s arr %" PRIu32 " apag %s | reset %d (%s)",
              n, (double)(enc1.getAngle() * RAD_A_GRADOS), enc1.errores,
              (double)(enc2.getAngle() * RAD_A_GRADOS), enc2.errores,
-             (double)hz_imu, (int)IMU_RV_RATE_HZ, im.huecos, st->frames_dropped, im.bad_sn_total,
-             im.bad_sn_tras_1o, im.lat_max_us,
+             (double)hz_imu, IMU_HZ_ESC[g_imu_hz_aplicada], im.huecos, st->frames_dropped, im.bad_sn_total,
+             im.bad_sn_tras_1o, im.lat_max_us, im.lat_max_arr_us,
+             im.bno_lat_n ? im.bno_lat_min_us : (int32_t)0, im.bno_lat_n ? im.bno_lat_max_us : (int32_t)0,
+             im.muestra_invalida,
              SERVO_EST[0].actual_us, SERVO_EST[1].actual_us,
              (SERVO_EST[0].modo == SERVO_LENTO || SERVO_EST[1].modo == SERVO_LENTO) ? "lento" :
              ((SERVO_EST[0].modo == SERVO_RAPIDO || SERVO_EST[1].modo == SERVO_RAPIDO) ? "rapido" : "parado"),
@@ -3724,6 +4128,9 @@ static void ayuda(void)
                   "e THETA0 (1 s quieto en el punto en que no pesa) | q ENTRAR / SALIR del equilibrio | f/F Kp sube/baja | "
                   "d/D Kd sube/baja | y/Y Kv sube/baja | A theta0 automatico 0/0,2/0,4/0,8 | G sujecion de rumbo si/no | orden: i, s, g, e, q (los signos de las ruedas ya van fijos: r solo los comprueba) | en equilibrio solo valen ESPACIO, q, "
                   "f F d D y Y, m, j, u, z, h | ESPACIO baja los EN de los drivers desde el teclado");
+    ESP_LOGI(TAG, "TECLAS FASE 15 (el rebote): H tasa de la IMU 100/200/400 Hz (FUERA del equilibrio; la linea B dice "
+                  "la real) | T PULSO de par en equilibrio (+A V a las dos ruedas 150 ms, registro de 4 s, linea EQ T) | "
+                  "U amplitud del pulso 0,5/1,0/1,5/2,0 V (arranca en 0,5) | Kd ya sube hasta 6,0 con d");
 }
 
 /* Fallo DELIBERADO para el ensayo de la red de seguridad (fase 12, criterio
@@ -3813,6 +4220,28 @@ static void tecla(char c)
         g_eq_trim_idx = (g_eq_trim_idx + 1) % EQ_N_TRIM;
         ESP_LOGW(TAG, "EQ auto-th0 | %.1f gr/s por rad/s%s", (double)EQ_TRIM[g_eq_trim_idx],
                  EQ_TRIM[g_eq_trim_idx] > 0.0f ? "" : " (APAGADO)");
+        break;
+    case 'T': enviar(ORD_EQ_PULSO); break;       /* (fase 15) pulso de par (en equilibrio) */
+    case 'U':
+        /* (fase 15) amplitud del pulso T: 0,5 -> 1,0 -> 1,5 -> 2,0 -> 0,5 V.
+         * Solo cambia un indice (escritura atomica); un pulso en marcha
+         * conserva la suya. */
+        g_pulso_idx = (g_pulso_idx + 1) % EQ_N_PULSO;
+        ESP_LOGW(TAG, "EQ pulso | amplitud %+.1f V durante %d ms (T lo dispara, solo en equilibrio)",
+                 (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS);
+        break;
+    case 'H':
+        /* (fase 15) tasa de la IMU: 100 -> 200 -> 400 -> 100 Hz. Fuera del
+         * equilibrio: la reconfiguracion para los informes unos ms y la ley
+         * cortaria por IMU vieja. La aplica la tarea de la IMU. */
+        if (g_eq) {
+            ESP_LOGW(TAG, "IMU tasa RECHAZADO: no se cambia en equilibrio; sal con q, pulsa H y vuelve a entrar");
+        } else {
+            const int sig = (g_imu_hz_aplicada + 1) % IMU_N_HZ;
+            g_imu_hz_pedida = sig;
+            ESP_LOGW(TAG, "IMU tasa | pedida %d Hz (ahora %d); la aplica la tarea de la IMU, espera la linea 'IMU tasa ... OK'",
+                     IMU_HZ_ESC[sig], IMU_HZ_ESC[g_imu_hz_aplicada]);
+        }
         break;
     case 'G':
         g_eq_giro_on = !g_eq_giro_on;
@@ -4062,7 +4491,7 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "IMU: SPI%d a %d kHz, SCK %d MISO %d MOSI %d CS %d INT %d RST %d | vector de rotacion a %d Hz | "
                   "en el arnes, ROJO (RST) y NEGRO (INT) son SENALES",
              (int)IMU_SPI_HOST, IMU_SPI_CLOCK_HZ / 1000, (int)IMU_SCK_GPIO, (int)IMU_MISO_GPIO,
-             (int)IMU_MOSI_GPIO, (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO, (int)IMU_RV_RATE_HZ);
+             (int)IMU_MOSI_GPIO, (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO, IMU_HZ_ESC[IMU_HZ_INICIAL]);
     ESP_LOGW(TAG, "REPOSO: EN1 (GPIO4) y EN2 (GPIO15) SIN TOCAR hasta pulsar i; los motores giran libres a mano");
 
     q_orden = xQueueCreate(8, sizeof(orden_t));
