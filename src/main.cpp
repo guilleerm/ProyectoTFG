@@ -7,6 +7,57 @@
  *  robot y la tabla de correccion de los encoders).
  * ===========================================================================
  *
+ *  FASE 16 - QUEDARSE QUIETO: EL LAZO DE POSICION (28/10/2026)
+ *  ---------------------------------------------------------------------------
+ *  El programa de la fase 15 (`0cdf950`, monitor `5d5de67`) sigue
+ *  recuperable con `git show 5d5de67:src/main.cpp`. Lo que cambia, y por que:
+ *  P1) LA POSICION x DEL ROBOT, en cm, sacada de los encoders:
+ *        x = r x 1/2 (s1 av1 + s2 av2),  r = 0,040 m (rueda de 80 mm con
+ *        neumatico, medida por el alumno el 26/10/2026), av = avance de cada
+ *        rueda desde la entrada (rad, ya con su signo s_i "adelante").
+ *      x = 0 al entrar (q). Es una POSICION MUERTA: giro de las ruedas
+ *      integrado, sin referencia externa; un patinazo la falsea y no se
+ *      entera. Tampoco suma el giro del cuerpo (r x d(pitch): 0,7 mm por
+ *      grado). "Quieto" quiere decir quieto respecto a donde empezo la
+ *      tirada, no una posicion absoluta. Sale en EQ n, EQ ENTRA y EQ FIN.
+ *  P2) TERMINO DE POSICION EXPLICITO (tecla X lo enciende / apaga):
+ *        theta0 = theta0_base - signo x [ Kx (x - x_ref) + Kxd v ]
+ *      v = r x wrel (cm/s, la derivada de la misma x). theta0_base = el
+ *      theta0 en vigor al encender el termino (o al entrar con q), x_ref =
+ *      la x en ese momento (0 al entrar). theta0 no se aleja mas de 8 gr de
+ *      theta0_base (tope). Mientras esta encendido, el THETA0 AUTOMATICO
+ *      (fase 14) NO CORRE: una cosa cada vez, y X alterna entre los dos para
+ *      compararlos. Al apagarlo (o al salir), theta0 vuelve a theta0_base.
+ *      POR QUE: el theta0 automatico (theta0 -= K_trim ws dt) ya es un termino
+ *      de posicion (integrar ws es contar giro de rueda), pero sin referencia
+ *      que se pueda fijar, sin amortiguamiento propio y con tope de 5 gr: el
+ *      robot rueda y se mece con un vaiven de ~7 s entre -9 y +5 cm (fase
+ *      14). Aqui la posicion se mide, la referencia se fija y se puede mover.
+ *      SIGNO: el mismo que el theta0 automatico (signo +1): si el robot esta
+ *      por delante de x_ref, theta0 baja, el error sube y la ley empuja las
+ *      ruedas adelante para echar el cuerpo atras y volver. NO SE SUPONE: se
+ *      comprueba en el banco con Kx pequeno (tecla S lo invierte, solo fuera
+ *      del equilibrio).
+ *      Kx en gr de theta0 por cm (teclas K sube / J baja; arranca en 0,02 =
+ *      el 20 % del theta0 automatico, que equivale a 0,4 gr / rad de rueda =
+ *      0,1 gr/cm). Kxd = factor x 2 raiz(Kx / g) en unidades SI (tecla B:
+ *      factor 1 -> 0 -> 0,5 -> 1): es la regla "Kxd = 2 raiz(Kx)" del
+ *      encargo escrita con sus unidades (amortiguamiento critico de
+ *      x'' = -g Kx x - g Kxd x', modelo de masa puntual: INFERENCIA, no
+ *      medida). Ojo, Kxd entra en la u como Kp x Kxd x r x wrel, o sea como
+ *      un Kv mas sobre la rueda: la linea de ganancias lo dice en V/(rad/s).
+ *  P3) TECLAS R (x_ref = aqui) y E (escalon: x_ref = x + 5 cm), y el
+ *      SEGUIMIENTO de la posicion: tras un escalon E o un pulso T, la linea
+ *      'EQ POS k' dice cuando llega a 1 cm, el sobrepaso, cuanto se aleja
+ *      despues (escalon: 10 s tras llegar; pulso: 10 s desde el pulso) y si
+ *      cumple los criterios de la fase 16.
+ *  No se toca: el lazo de pitch (Kp 27 / Kd 3,0 / Kv 0,30 de arranque), la
+ *  tasa de la IMU (100 Hz, DECIDIDO 28/10/2026), el periodo de 3 ms, la
+ *  geometria, las patas, la calibracion ni los signos. Los cortes siguen
+ *  todos (recorrido 720 gr = 0,50 m, caida 20 gr, techo 2,8 V). El programa
+ *  ARRANCA COMO EL DE LA FASE 15 (termino de posicion APAGADO, theta0
+ *  automatico 0,4): sin pulsar X no cambia nada. Nada se guarda en la NVS.
+ *
  *  FASE 15 - EL REBOTE: PRIMERO EL RETARDO (28/10/2026)
  *  ---------------------------------------------------------------------------
  *  El programa de la fase 14 (`c1f06b5`) sigue recuperable con
@@ -644,6 +695,42 @@ static const float EQ_TRIM[] = { 0.0f, 0.2f, 0.4f, 0.8f };   /* (gr/s)/(rad/s) =
 #define EQ_N_TRIM          4
 #define EQ_TRIM_INICIAL    2            /* 0,4 */
 #define EQ_TRIM_MAX_GR     5.0f         /* theta0 no se aleja mas de 5 gr del de la e */
+/* (fase 16) QUEDARSE QUIETO: termino de posicion explicito (cabecera, P1-P3).
+ *  - Radio de rueda: 0,040 m (rueda de 80 mm con neumatico, medida con regla
+ *    por el alumno el 26/10/2026; 26_DISENO_EQUILIBRIO.md par. 4).
+ *  - Kx en gr de theta0 por cm de posicion. Referencia: el theta0 automatico
+ *    a 0,4 gr por rad de rueda = 0,4 gr / 4 cm = 0,1 gr/cm. La escalera
+ *    arranca en 0,02 (el 20 %, como pide el encargo) y sube hasta 0,4: un
+ *    lazo de posicion LENTO (periodo de 3-5 s) puede pedir mas Kx que el del
+ *    theta0 automatico, que se mecia con ~7 s; el banco decide hasta donde.
+ *    Si el robot empieza a mecerse adelante y atras, J (bajar) ANTES de nada.
+ *  - Kxd: factor x 2 raiz(Kx / g) en SI (critico del modelo de masa puntual,
+ *    inferencia). Factor 1 al encender, tecla B: 1 -> 0 -> 0,5 -> 1.
+ *  - Tope de theta0: 8 gr alrededor de theta0_base (el encargo pide 8-10;
+ *    con Kx 0,4 gr/cm eso son 20 cm, y el corte de recorrido esta a 50 cm).
+ *  - Escalon de la tecla E: +5 cm (adelante) desde donde esta el robot.
+ *  - Criterios de la linea EQ POS (los del encargo de la fase 16): escalon,
+ *    llegar a |x - x_ref| <= 1 cm en <= 4 s y quedarse dentro de +-2 cm los
+ *    10 s siguientes; pulso T, volver a <= 2 cm (se mira que los ultimos 3 s
+ *    de una ventana de 10 s esten dentro). */
+#define EQ_RUEDA_R_M       0.040f
+static const float EQ_KX[] = { 0.01f, 0.02f, 0.05f, 0.10f, 0.20f, 0.30f, 0.40f };   /* gr / cm */
+#define EQ_N_KX            ((int)(sizeof(EQ_KX) / sizeof(EQ_KX[0])))
+#define EQ_KX_INICIAL      1            /* 0,02 gr/cm */
+static const float EQ_KXD_FACTOR[] = { 1.0f, 0.0f, 0.5f };   /* x el critico; tecla B cicla en este orden */
+#define EQ_N_KXD           3
+#define EQ_KXD_INICIAL     0            /* factor 1 */
+#define EQ_POS_SIGNO_INICIAL (+1)       /* el del theta0 automatico; se comprueba en el banco (tecla S) */
+#define EQ_POS_TH0_MAX_GR  8.0f
+#define EQ_POS_ESCALON_CM  5.0f
+#define EQ_G_MS2           9.81f
+#define EQ_SEG_LLEGA_CM    1.0f         /* escalon: "llega" = |x - x_ref| <= 1 cm */
+#define EQ_SEG_LLEGA_MAX_S 4.0f         /* ... en <= 4 s */
+#define EQ_SEG_DENTRO_CM   2.0f         /* y despues dentro de +-2 cm (pulso: vuelve a <= 2 cm) */
+#define EQ_SEG_QUEDA_S     10.0f        /* ... durante 10 s */
+#define EQ_SEG_NO_LLEGA_S  14.0f        /* escalon sin llegar en 14 s: se cierra el seguimiento */
+#define EQ_SEG_PULSO_S     10.0f        /* pulso: ventana de 10 s */
+#define EQ_SEG_PULSO_FIN_S 3.0f         /* ... y "vuelve" = los ultimos 3 s dentro de 2 cm */
 /* (27/10/2026) SUJECION DE RUMBO (el u_giro reservado en 26 par. 8). Lleva
  * las dos ruedas a avanzar lo mismo: u_giro = -(KP x a_d + KD x w_d), con
  * a_d = (avance FOC1 - avance FOC2)/2 en rad y w_d igual con las velocidades
@@ -989,7 +1076,8 @@ typedef enum {
     AV_TABLA_AVISO, AV_TABLA_FIN, AV_TABLA_NVS,      /* (robot) tabla de correccion */
     AV_EQ_R_INICIO, AV_EQ_R_FIN, AV_EQ_E_INICIO,     /* (fase 14) */
     AV_EQ_E_FIN, AV_EQ_ENTRA, AV_EQ_FIN, AV_EQ_RECHAZO, AV_EQ_GANANCIAS,
-    AV_EQ_PULSO_INI, AV_EQ_PULSO_FIN                 /* (fase 15) */
+    AV_EQ_PULSO_INI, AV_EQ_PULSO_FIN,                /* (fase 15) */
+    AV_EQ_POS_MODO, AV_EQ_POS_REF, AV_EQ_POS_FIN     /* (fase 16) */
 } aviso_cod_t;
 
 typedef enum {
@@ -1006,7 +1094,8 @@ typedef enum {
     EQRZ_IMU, EQRZ_IMU_EDAD, EQRZ_ERR, EQRZ_ROLL, EQRZ_PATAS,
     EQRZ_R_ESTADO, EQRZ_R_YA, EQRZ_R_SIN_NVS, EQRZ_E_ESTADO, EQRZ_E_YA,
     EQRZ_T_NO_EQ, EQRZ_T_YA, EQRZ_T_ESPERA, EQRZ_T_ERR,   /* (fase 15) tecla T */
-    EQRZ_IMU_TASA                                    /* (fase 15) cambio de tasa (H) sin aplicar todavia */
+    EQRZ_IMU_TASA,                                   /* (fase 15) cambio de tasa (H) sin aplicar todavia */
+    EQRZ_POS_OFF, EQRZ_POS_SEG                       /* (fase 16) escalon E sin termino de posicion / con seguimiento abierto */
 } eq_rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
@@ -1189,6 +1278,27 @@ static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilib
 static volatile float g_eq_th0_ref = 0.0f;          /* el theta0 de la ultima e aceptada (el automatico no se aleja mas de 5 gr) */
 static volatile int   g_eq_trim_idx = EQ_TRIM_INICIAL;  /* theta0 automatico (tecla A) */
 static volatile bool  g_eq_giro_on = true;          /* sujecion de rumbo (tecla G) */
+/* (fase 16) Termino de posicion. Quien escribe que:
+ *  - teclado: g_pos_pedido (el estado que se quiere, tecla X), los indices de
+ *    Kx / Kxd y el signo (S, solo fuera del equilibrio), y los CONTADORES de
+ *    peticiones de R y E (un contador no pierde pulsaciones);
+ *  - lazo: todo lo demas (g_pos_on, theta0_base, x_ref, la x de cada pasada).
+ *    El lazo aplica las peticiones al principio de su pasada en equilibrio,
+ *    que es donde sabe la x. */
+static volatile int   g_pos_pedido = 0;             /* 1 = el alumno quiere el termino explicito (tecla X) */
+static volatile int   g_pos_on = 0;                 /* 1 = el termino manda en esta sesion (lo pone el lazo) */
+static volatile int   g_pos_kx_idx = EQ_KX_INICIAL;
+static volatile int   g_pos_kxd_idx = EQ_KXD_INICIAL;
+static volatile int   g_pos_signo = EQ_POS_SIGNO_INICIAL;
+static volatile uint32_t g_pos_ref_pide = 0;        /* pulsaciones de R */
+static volatile uint32_t g_pos_esc_pide = 0;        /* pulsaciones de E */
+static uint32_t       s_pos_ref_visto = 0;          /* SOLO el lazo: las ya atendidas */
+static uint32_t       s_pos_esc_visto = 0;
+static volatile float g_pos_th0_base = 0.0f;        /* theta0_base (gr) */
+static volatile float g_pos_xref_cm = 0.0f;         /* x_ref (cm) */
+static volatile float g_pos_x_cm = 0.0f;            /* x de la ultima pasada (cm) */
+static volatile float g_pos_aviso_x_cm = 0.0f;      /* x en el momento del ultimo aviso AV_EQ_POS_* */
+static volatile uint8_t g_pos_aviso_motivo = 0;     /* AV_EQ_POS_REF: 0 tecla R, 1 escalon E */
 static int64_t        s_eq_trim_ult_us = 0;         /* ultima pasada del theta0 automatico (solo la tarea del lazo) */
 static volatile bool  g_eq_th0_ok = false;          /* theta0 aceptado EN ESTE ARRANQUE (no se guarda) */
 static volatile int   g_eq_signo[2] = { EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1] };  /* signo "adelante" de cada rueda: los medidos (commit 2); una r aceptada los sustituye */
@@ -1221,6 +1331,9 @@ typedef struct {
     float    techo;                                /* techo en la ULTIMA pasada (V) */
     uint32_t muestra_max_us;                       /* (fase 15) edad maxima de la MUESTRA (fusion incluida) */
     uint32_t lat_max_us;                           /* (fase 15) despertar maximo de la tarea de la IMU */
+    float    x_cm, xref_cm;                        /* (fase 16) posicion y referencia en la ULTIMA pasada */
+    float    dx_max_cm, dx_sum2;                   /* (fase 16) |x - x_ref| maximo y suma de cuadrados */
+    uint32_t n_th0_tope;                           /* (fase 16) pasadas con theta0 en su tope de 8 gr */
 } eqv_t;
 static eqv_t EQV;                                  /* ventana de la linea EQ (mux_lazo) */
 static eqv_t EQS;                                  /* sesion entera (mux_lazo) */
@@ -1232,6 +1345,8 @@ typedef struct {
     uint8_t motivo;
     float   dur_s;
     float   kp, kd, kv, th0;
+    int     pos_on, pos_signo;    /* (fase 16) termino de posicion al cerrar */
+    float   pos_kx, pos_kxd, pos_th0_base;
 } eqfin_t;
 static eqfin_t EQF;
 
@@ -1288,6 +1403,34 @@ typedef struct {
 } eq_pulso_t;
 static eq_pulso_t PUL;
 static volatile int g_pulso_idx = EQ_PULSO_INICIAL;  /* tecla U */
+
+/* (fase 16) Seguimiento de la posicion tras un escalon E o un pulso T. Mismo
+ * reparto que PUL: estado 0 libre, 1 midiendo (SOLO el lazo escribe), 2 listo
+ * (la tarea de informe imprime la linea EQ POS y lo devuelve a 0). No graba
+ * muestras: el lazo va llevando los maximos y los tiempos en cada pasada. */
+typedef struct {
+    volatile int estado;
+    uint32_t k;                   /* numero de seguimiento desde el arranque */
+    int      tipo;                /* 0 escalon E, 1 pulso T */
+    uint32_t pulso_k;             /* el numero del pulso T (tipo 1) */
+    int64_t  t0_us;
+    float    t_entrada_s;         /* s desde la entrada (el campo t de EQ n) */
+    float    x0_cm, xref_cm;      /* x al empezar y la referencia que se sigue */
+    float    dir;                 /* signo de (x_ref - x0) en un escalon (+1 / -1) */
+    float    t_llega_s;           /* escalon: primera vez con |x - x_ref| <= 1 cm (-1 = aun no) */
+    float    sobrepaso_cm;        /* escalon: lo que se pasa de x_ref en el sentido del escalon (>= 0) */
+    float    dx_max_cm;           /* |x - x_ref| maximo en toda la ventana */
+    float    t_dx_max_s;
+    float    dx_tras_cm;          /* escalon: |x - x_ref| maximo desde que llega */
+    float    t_fuera_s;           /* ultima vez con |x - x_ref| > 2 cm (-1 = nunca) */
+    float    dx_fin_cm;           /* x - x_ref en la ultima pasada */
+    float    dur_s;
+    bool     interrumpido;
+    uint8_t  motivo_fin;          /* EQM_* o 255 = cambio de modo / de referencia */
+    float    kx, kxd;             /* en vigor al empezar */
+    int      signo, pos_on;
+} eq_seg_t;
+static eq_seg_t SEG;
 
 /* ========================= Utilidades ==================================== */
 
@@ -1390,6 +1533,8 @@ static const char *texto_eq_rechazo(uint8_t m)
     case EQRZ_T_YA:       return "todavia no ha acabado el registro del pulso anterior (4 s): espera a la linea EQ T";
     case EQRZ_T_ESPERA:   return "espera 2 s desde la entrada (q) antes del primer pulso (valor = s desde la entrada)";
     case EQRZ_T_ERR:      return "el robot no esta quieto: |pitch - theta0| tiene que ser < 1 gr para disparar (valor = err en gr)";
+    case EQRZ_POS_OFF:    return "el escalon E solo con el termino de posicion encendido (X)";
+    case EQRZ_POS_SEG:    return "todavia no ha acabado el seguimiento anterior (escalon o pulso): espera a la linea EQ POS";
     default:              return "?";
     }
 }
@@ -1599,6 +1744,97 @@ static uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
     return (uint32_t)e;
 }
 
+/* ===================== (FASE 16) Termino de posicion ======================
+ * Kxd critico del modelo de masa puntual (INFERENCIA, cabecera P2): con el
+ * lazo de pitch rapido, inclinar theta0 un angulo d acelera el robot g x d,
+ * asi que x'' = -g (Kx x + Kxd x'), en SI (rad/m, rad/(m/s)); critico si
+ * g Kxd = 2 raiz(g Kx), o sea Kxd = 2 raiz(Kx / g). Entra Kx en gr/cm y sale
+ * Kxd en gr/(cm/s). Ejemplos: Kx 0,02 -> 0,068; 0,1 -> 0,153; 0,4 -> 0,305. */
+static float pos_kxd_critico(float kx_gr_cm)
+{
+    const float kx_si = kx_gr_cm / RAD_A_GRADOS * 100.0f;          /* rad/m */
+    const float kxd_si = 2.0f * sqrtf(kx_si / EQ_G_MS2);            /* rad/(m/s) */
+    return kxd_si * RAD_A_GRADOS / 100.0f;                          /* gr/(cm/s) */
+}
+
+static float pos_kxd_actual(void)
+{
+    return EQ_KXD_FACTOR[g_pos_kxd_idx] * pos_kxd_critico(EQ_KX[g_pos_kx_idx]);
+}
+
+/* Lo que Kxd anade a la u, visto como un Kv sobre la rueda: u += Kp x Kxd
+ * x r x wrel (theta0 baja Kxd x v, el error sube lo mismo). En V/(rad/s). */
+static float pos_kxd_como_kv(void)
+{
+    const float kxd_si = pos_kxd_actual() / RAD_A_GRADOS * 100.0f;  /* rad/(m/s) */
+    return EQ_KP[g_eq_kp_idx] * kxd_si * EQ_RUEDA_R_M;
+}
+
+/* Empieza un seguimiento (SOLO la tarea del lazo; SEG.estado tiene que ser 0) */
+static void seg_empezar(int tipo, uint32_t pulso_k, int64_t ahora, float x_cm, float xref_cm)
+{
+    SEG.k++;
+    SEG.tipo = tipo;
+    SEG.pulso_k = pulso_k;
+    SEG.t0_us = ahora;
+    SEG.t_entrada_s = (float)(ahora - g_eq_t0_us) / 1e6f;
+    SEG.x0_cm = x_cm;
+    SEG.xref_cm = xref_cm;
+    SEG.dir = (xref_cm >= x_cm) ? 1.0f : -1.0f;
+    SEG.t_llega_s = -1.0f;
+    SEG.sobrepaso_cm = 0.0f;
+    SEG.dx_max_cm = 0.0f;
+    SEG.t_dx_max_s = 0.0f;
+    SEG.dx_tras_cm = 0.0f;
+    SEG.t_fuera_s = -1.0f;
+    SEG.dx_fin_cm = x_cm - xref_cm;
+    SEG.dur_s = 0.0f;
+    SEG.interrumpido = false;
+    SEG.motivo_fin = 0;
+    SEG.kx = EQ_KX[g_pos_kx_idx];
+    SEG.kxd = pos_kxd_actual();
+    SEG.signo = g_pos_signo;
+    SEG.pos_on = g_pos_on;
+    portENTER_CRITICAL(&mux_lazo);
+    SEG.estado = 1;
+    portEXIT_CRITICAL(&mux_lazo);
+}
+
+/* Cierra el seguimiento y lo pasa a la tarea de informe (SOLO el lazo) */
+static void seg_cerrar(bool interrumpido, uint8_t motivo)
+{
+    if (SEG.estado != 1) return;
+    portENTER_CRITICAL(&mux_lazo);
+    SEG.interrumpido = interrumpido;
+    SEG.motivo_fin = motivo;
+    SEG.estado = 2;
+    portEXIT_CRITICAL(&mux_lazo);
+    avisar(AV_EQ_POS_FIN, -1, 0, 0.0f);
+}
+
+/* Una pasada del seguimiento (SOLO el lazo, con la x de esta pasada) */
+static void seg_pasada(int64_t ahora, float x_cm)
+{
+    if (SEG.estado != 1) return;
+    const float t = (float)(ahora - SEG.t0_us) / 1e6f;
+    const float dx = x_cm - SEG.xref_cm;
+    const float adx = fabsf(dx);
+    SEG.dur_s = t;
+    SEG.dx_fin_cm = dx;
+    if (adx > SEG.dx_max_cm) { SEG.dx_max_cm = adx; SEG.t_dx_max_s = t; }
+    if (adx > EQ_SEG_DENTRO_CM) SEG.t_fuera_s = t;
+    if (SEG.tipo == 0) {
+        const float pasa = SEG.dir * dx;                     /* > 0 = se ha pasado de x_ref */
+        if (pasa > SEG.sobrepaso_cm) SEG.sobrepaso_cm = pasa;
+        if (SEG.t_llega_s < 0.0f && adx <= EQ_SEG_LLEGA_CM) SEG.t_llega_s = t;
+        if (SEG.t_llega_s >= 0.0f && adx > SEG.dx_tras_cm) SEG.dx_tras_cm = adx;
+        const bool fin = (SEG.t_llega_s >= 0.0f) ? (t >= SEG.t_llega_s + EQ_SEG_QUEDA_S) : (t >= EQ_SEG_NO_LLEGA_S);
+        if (fin) seg_cerrar(false, 0);
+    } else {
+        if (t >= EQ_SEG_PULSO_S) seg_cerrar(false, 0);
+    }
+}
+
 /* Cierra la sesion de equilibrio (SOLO desde la tarea del lazo): devuelve los
  * dos motores al modo angulo sujetando donde estan (lo que hace 'q' al
  * salir, 26 par. 5), deja la copia para EQ FIN y avisa. Lo llaman la tecla q,
@@ -1622,6 +1858,10 @@ static void eq_cerrar(uint8_t motivo)
         portEXIT_CRITICAL(&mux_lazo);
         avisar(AV_EQ_PULSO_FIN, -1, 0, 0.0f);
     }
+    /* (fase 16) un seguimiento a medias, igual; y theta0 vuelve a su base
+     * (despues de copiarlo a EQ FIN, abajo), para que la tirada siguiente
+     * no herede el termino de posicion del final de esta. */
+    seg_cerrar(true, motivo);
     const int64_t ahora = esp_timer_get_time();
     for (int i = 0; i < 2; i++) {
         BLDCMotor *m = MOT[i];
@@ -1646,7 +1886,16 @@ static void eq_cerrar(uint8_t motivo)
     EQF.kd     = EQ_KD[g_eq_kd_idx];
     EQF.kv     = EQ_KV[g_eq_kv_idx];
     EQF.th0    = g_eq_th0_gr;
+    EQF.pos_on = g_pos_on;
+    EQF.pos_signo = g_pos_signo;
+    EQF.pos_kx = EQ_KX[g_pos_kx_idx];
+    EQF.pos_kxd = pos_kxd_actual();
+    EQF.pos_th0_base = g_pos_th0_base;
     portEXIT_CRITICAL(&mux_lazo);
+    if (g_pos_on) {
+        g_eq_th0_gr = g_pos_th0_base;
+        g_pos_on = 0;
+    }
     avisar(AV_EQ_FIN, -1, motivo, EQF.dur_s);
 }
 
@@ -1659,6 +1908,8 @@ typedef struct {
     uint32_t edad_us;
     uint32_t muestra_us;          /* (fase 15) edad de la muestra (la mas vieja de pitch y gy) */
     uint32_t lat_us;              /* (fase 15) despertar de la tarea de la IMU */
+    float    x_cm, xref_cm;       /* (fase 16) posicion y referencia */
+    bool     th0_tope;            /* (fase 16) theta0 en su tope de 8 gr */
 } eq_pasada_t;
 
 static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
@@ -1692,6 +1943,13 @@ static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc
     if (dt > v->dt_max)     v->dt_max = dt;
     if (calc > v->calc_max) v->calc_max = calc;
     v->techo = p->techo;
+    /* (fase 16) */
+    v->x_cm = p->x_cm;
+    v->xref_cm = p->xref_cm;
+    const float dx = p->x_cm - p->xref_cm;
+    if (fabsf(dx) > v->dx_max_cm) v->dx_max_cm = fabsf(dx);
+    v->dx_sum2 += dx * dx;
+    if (p->th0_tope) v->n_th0_tope++;
 }
 
 static void parar_todo(void)
@@ -1786,23 +2044,79 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
      *    gira respecto a el. Pitch + y rodar adelante son el mismo sentido de
      *    giro alrededor del eje y del robot (izquierda), por eso se suman. */
     const float w_s = w_rel + f.gy;
+    /* 3a. (fase 16) Posicion x (cm, + = adelante, 0 al entrar) y su
+     *     velocidad v = r x wrel (cm/s). Es posicion MUERTA (cabecera P1). */
+    const float x_cm = 100.0f * EQ_RUEDA_R_M * 0.5f * (av[0] + av[1]) / RAD_A_GRADOS;
+    const float v_cms = 100.0f * EQ_RUEDA_R_M * w_rel;
+    g_pos_x_cm = x_cm;
+    /*     Peticiones del teclado: X (encender / apagar el termino), R (x_ref
+     *     aqui) y E (escalon de +5 cm). Se aplican aqui, que es donde se sabe
+     *     la x de esta pasada. */
+    if (g_pos_pedido != g_pos_on) {
+        if (g_pos_pedido) {
+            g_pos_th0_base = g_eq_th0_gr;                 /* el theta0 en vigor (de la e o del automatico) */
+            g_pos_xref_cm = x_cm;                         /* sin salto: el termino arranca en 0 */
+        } else {
+            g_eq_th0_gr = g_pos_th0_base;                 /* el automatico sigue desde la base */
+        }
+        g_pos_on = g_pos_pedido;
+        seg_cerrar(true, 255);                            /* un seguimiento a medias ya no vale */
+        g_pos_aviso_x_cm = x_cm;
+        avisar(AV_EQ_POS_MODO, -1, (uint8_t)g_pos_on, 0.0f);
+    }
+    if (g_pos_ref_pide != s_pos_ref_visto) {
+        s_pos_ref_visto = g_pos_ref_pide;
+        seg_cerrar(true, 255);
+        g_pos_xref_cm = x_cm;
+        g_pos_aviso_x_cm = x_cm;
+        g_pos_aviso_motivo = 0;
+        avisar(AV_EQ_POS_REF, -1, 0, x_cm);
+    }
+    if (g_pos_esc_pide != s_pos_esc_visto) {
+        s_pos_esc_visto = g_pos_esc_pide;
+        /* el teclado ya comprobo que el termino esta encendido y que no hay
+         * otro seguimiento; si entre medias ha cambiado algo, se rechaza */
+        if (g_pos_on && SEG.estado == 0) {
+            g_pos_xref_cm = x_cm + EQ_POS_ESCALON_CM;
+            g_pos_aviso_x_cm = x_cm;
+            g_pos_aviso_motivo = 1;
+            seg_empezar(0, 0, ahora, x_cm, g_pos_xref_cm);
+            avisar(AV_EQ_POS_REF, -1, 1, g_pos_xref_cm);
+        } else {
+            avisar(AV_EQ_RECHAZO, 'E', g_pos_on ? EQRZ_POS_SEG : EQRZ_POS_OFF, 0.0f);
+        }
+    }
+    seg_pasada(ahora, x_cm);
     /* 3b. (27/10/2026) theta0 automatico: se mueve en contra del rodar, solo
      *     con la rampa ya completa, y sin alejarse 5 gr del de la e. El dt es el
      *     real entre pasadas (tope 10 ms, para que una pasada larga no de un
-     *     salto); la primera pasada de cada entrada no suma nada. */
+     *     salto); la primera pasada de cada entrada no suma nada.
+     *     (fase 16) NO corre con el termino de posicion encendido. */
+    bool th0_tope = false;
     {
         if (s_eq_trim_ult_us < g_eq_t0_us) s_eq_trim_ult_us = ahora;
         float dt_s = (float)(ahora - s_eq_trim_ult_us) / 1e6f;
         s_eq_trim_ult_us = ahora;
         if (dt_s > 0.01f) dt_s = 0.01f;
         const float k_trim = EQ_TRIM[g_eq_trim_idx];
-        if (k_trim > 0.0f && frac >= 1.0f) {
+        if (!g_pos_on && k_trim > 0.0f && frac >= 1.0f) {
             float th = g_eq_th0_gr - k_trim * w_s * dt_s;
             const float ref = g_eq_th0_ref;
             if (th > ref + EQ_TRIM_MAX_GR) th = ref + EQ_TRIM_MAX_GR;
             if (th < ref - EQ_TRIM_MAX_GR) th = ref - EQ_TRIM_MAX_GR;
             g_eq_th0_gr = th;
         }
+    }
+    /* 3c. (fase 16) Termino de posicion explicito:
+     *       theta0 = theta0_base - signo x [Kx (x - x_ref) + Kxd v]
+     *     con tope de 8 gr alrededor de la base. Mismo signo que el theta0
+     *     automatico (signo +1): por delante de x_ref, theta0 baja. */
+    if (g_pos_on) {
+        const float termino = EQ_KX[g_pos_kx_idx] * (x_cm - g_pos_xref_cm) + pos_kxd_actual() * v_cms;
+        float d = -(float)g_pos_signo * termino;
+        if (d >  EQ_POS_TH0_MAX_GR) { d =  EQ_POS_TH0_MAX_GR; th0_tope = true; }
+        if (d < -EQ_POS_TH0_MAX_GR) { d = -EQ_POS_TH0_MAX_GR; th0_tope = true; }
+        g_eq_th0_gr = g_pos_th0_base + d;
     }
     /* 1. Error de angulo respecto al punto de equilibrio */
     const float err_gr = f.pitch_gr - g_eq_th0_gr;
@@ -1865,6 +2179,9 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     p->edad_us = edad;
     p->muestra_us = muestra;              /* (fase 15) */
     p->lat_us  = f.lat_us;
+    p->x_cm    = x_cm;                    /* (fase 16) */
+    p->xref_cm = g_pos_xref_cm;
+    p->th0_tope = th0_tope;
 
     /* (fase 15) Registro del pulso: t y err de cada pasada durante 4 s, el
      * |u| maximo y las pasadas en el techo. Al acabar, a la tarea de informe. */
@@ -1951,6 +2268,14 @@ static uint8_t eq_entrar(int est, float *valor)
     g_eq_caida_desde_us = 0;
     g_eq_sat_desde_us = 0;
     s_eq_cruce_lado = 0;
+    /* (fase 16) x = 0 al entrar, y x_ref tambien (la fija la entrada). Si el
+     * termino de posicion esta pedido (X), la primera pasada lo enciende con
+     * theta0_base = el theta0 de ahora (y lo dice con la linea EQ pos). */
+    g_pos_x_cm = 0.0f;
+    g_pos_xref_cm = 0.0f;
+    g_pos_on = 0;
+    s_pos_ref_visto = g_pos_ref_pide;
+    s_pos_esc_visto = g_pos_esc_pide;
     portENTER_CRITICAL(&mux_lazo);
     memset(&EQV, 0, sizeof(EQV));
     memset(&EQS, 0, sizeof(EQS));
@@ -2384,6 +2709,10 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         PUL.estado = 1;                                  /* desde la pasada siguiente, la ley lo suma */
         portEXIT_CRITICAL(&mux_lazo);
         avisar(AV_EQ_PULSO_INI, -1, 0, desde_s);
+        /* (fase 16) y el seguimiento de la posicion durante 10 s, respecto a
+         * la x_ref en vigor (si no hay otro abierto: un escalon a medias
+         * manda, y la linea EQ T sale igual) */
+        if (SEG.estado == 0) seg_empezar(1, PUL.k, ahora, g_pos_x_cm, g_pos_xref_cm);
         break;
     }
 
@@ -3603,6 +3932,63 @@ static void imprimir_pulso(void)
     portEXIT_CRITICAL(&mux_lazo);
 }
 
+/* (fase 16) Texto del modo de posicion para las lineas EQ (ENTRA, n, FIN):
+ * "EXPLICITO Kx .. Kxd .. signo .." o "auto-th0 .." (el theta0 automatico). */
+static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo)
+{
+    if (on) snprintf(b, n, "EXPLICITO Kx %.2f gr/cm Kxd %.3f gr/(cm/s) signo %+d", (double)kx, (double)kxd, signo);
+    else    snprintf(b, n, "auto-th0 %.1f (termino de posicion apagado)", (double)EQ_TRIM[g_eq_trim_idx]);
+}
+
+/* (fase 16) Linea EQ POS k: el seguimiento de la posicion tras un escalon E
+ * o un pulso T. Los criterios son los del encargo de la fase 16 (constantes
+ * EQ_SEG_*). Al acabar, SEG queda libre para el siguiente. */
+static void imprimir_seg(void)
+{
+    eq_seg_t s;
+    portENTER_CRITICAL(&mux_lazo);
+    s = SEG;
+    portEXIT_CRITICAL(&mux_lazo);
+    char pos[96];
+    texto_pos(pos, sizeof(pos), s.pos_on, s.kx, s.kxd, s.signo);
+    const char *motivo = (s.motivo_fin == 255) ? "cambio de modo o de referencia (X o R)" : texto_eq_motivo(s.motivo_fin);
+    if (s.tipo == 0) {
+        const char *ver;
+        if (s.interrumpido)                            ver = "INTERRUMPIDO: no cuenta";
+        else if (s.t_llega_s < 0.0f)                   ver = "NO CUMPLE: no llega a 1 cm";
+        else if (s.t_llega_s > EQ_SEG_LLEGA_MAX_S)     ver = "NO CUMPLE: llega tarde (criterio <= 4 s)";
+        else if (s.dx_tras_cm > EQ_SEG_DENTRO_CM)      ver = "NO CUMPLE: se sale de +-2 cm despues de llegar";
+        else                                           ver = "CUMPLE (llega a 1 cm en <= 4 s y se queda en +-2 cm 10 s)";
+        char llega[48];
+        if (s.t_llega_s >= 0.0f) snprintf(llega, sizeof(llega), "en %.2f s", (double)s.t_llega_s);
+        else                     snprintf(llega, sizeof(llega), "NO (en %.1f s)", (double)s.dur_s);
+        ESP_LOGW(TAG, "EQ POS %" PRIu32 " | escalon %+.1f cm | t %.1f s | x %+.1f -> xref %+.1f cm | llega a 1 cm %s | "
+                      "sobrepaso %.1f cm (%.0f %%) | despues max %.1f cm | max %.1f cm a %.2f s | fin dx %+.1f cm en %.1f s | "
+                      "pos %s | %s",
+                 s.k, (double)(s.xref_cm - s.x0_cm), (double)s.t_entrada_s, (double)s.x0_cm, (double)s.xref_cm, llega,
+                 (double)s.sobrepaso_cm, (double)(100.0f * s.sobrepaso_cm / EQ_POS_ESCALON_CM), (double)s.dx_tras_cm,
+                 (double)s.dx_max_cm, (double)s.t_dx_max_s, (double)s.dx_fin_cm, (double)s.dur_s, pos, ver);
+    } else {
+        const bool vuelve = !s.interrumpido && s.dur_s >= EQ_SEG_PULSO_S &&
+                            (s.t_fuera_s < 0.0f || s.t_fuera_s <= s.dur_s - EQ_SEG_PULSO_FIN_S);
+        char vuelta[48];
+        if (s.t_fuera_s < 0.0f) snprintf(vuelta, sizeof(vuelta), "no sale de 2 cm");
+        else                    snprintf(vuelta, sizeof(vuelta), "vuelve a 2 cm en %.2f s", (double)s.t_fuera_s);
+        ESP_LOGW(TAG, "EQ POS %" PRIu32 " | tras el pulso T %" PRIu32 " | t %.1f s | x %+.1f xref %+.1f cm | max %.1f cm a %.2f s | "
+                      "%s | fin dx %+.1f cm en %.1f s | pos %s | %s",
+                 s.k, s.pulso_k, (double)s.t_entrada_s, (double)s.x0_cm, (double)s.xref_cm, (double)s.dx_max_cm,
+                 (double)s.t_dx_max_s, vuelta, (double)s.dx_fin_cm, (double)s.dur_s, pos,
+                 s.interrumpido ? "INTERRUMPIDO: no cuenta" :
+                 vuelve ? "CUMPLE (los ultimos 3 s dentro de 2 cm)" : "NO CUMPLE (fuera de 2 cm en los ultimos 3 s)");
+    }
+    if (s.interrumpido) {
+        ESP_LOGW(TAG, "EQ POS %" PRIu32 " | acabo a los %.1f s: %s", s.k, (double)s.dur_s, motivo);
+    }
+    portENTER_CRITICAL(&mux_lazo);
+    SEG.estado = 0;
+    portEXIT_CRITICAL(&mux_lazo);
+}
+
 static void imprimir_avisos(void)
 {
     aviso_t a;
@@ -3839,16 +4225,19 @@ static void imprimir_avisos(void)
             ESP_LOGW(TAG, "EQ e | th0 %+.2f gr | n %" PRIu32 " desv %.2f gr | %s%s",
                      (double)EQE.media, EQE.n, (double)EQE.desv, EQE.ok ? "" : "RECHAZADO: ", EQE.motivo);
             break;
-        case AV_EQ_ENTRA:
+        case AV_EQ_ENTRA: {
+            char pos[96];
+            texto_pos(pos, sizeof(pos), g_pos_pedido, EQ_KX[g_pos_kx_idx], pos_kxd_actual(), g_pos_signo);
             ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
                           "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s | ESPACIO para, q sale"
-                          " | imu %d Hz | pulso T %+.1f V %d ms",
+                          " | imu %d Hz | pulso T %+.1f V %d ms | x 0 cm xref 0 cm | pos %s",
                      (double)EQ_KP[g_eq_kp_idx],
                      (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
                      (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS,
                      (double)EQ_TRIM[g_eq_trim_idx], g_eq_giro_on ? "si" : "no",
-                     IMU_HZ_ESC[g_imu_hz_aplicada], (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS);
+                     IMU_HZ_ESC[g_imu_hz_aplicada], (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS, pos);
             break;
+        }
         case AV_EQ_FIN: {
             eqfin_t f;
             portENTER_CRITICAL(&mux_lazo);
@@ -3859,11 +4248,14 @@ static void imprimir_avisos(void)
             const float err_max = fmaxf(fabsf(s.err_min), fabsf(s.err_max));
             const float u_max   = fmaxf(fabsf(s.u_min), fabsf(s.u_max));
             const float vbat = g_bat_ultima;
+            char pos[96];
+            texto_pos(pos, sizeof(pos), f.pos_on, f.pos_kx, f.pos_kxd, f.pos_signo);
             ESP_LOGW(TAG, "EQ FIN | motivo %s | dur %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err rms %.2f max %.2f gr | "
                           "cruces/s %.1f | u rms %.2f max %.2f V | sat %.1f %% | ws media %+.1f rad/s | "
                           "av max FOC1 %.0f FOC2 %.0f gr | imu edad max %" PRIu32 " ms | dt max %" PRIu32 " us | "
                           "calc max %" PRIu32 " us | bat %.2f V | pasadas %" PRIu32
-                          " | imu %d Hz | muestra max %.1f ms | lat max %" PRIu32 " us | auto-th0 %.1f",
+                          " | imu %d Hz | muestra max %.1f ms | lat max %" PRIu32 " us | auto-th0 %.1f"
+                          " | dx max %.1f rms %.1f cm | x fin %+.1f xref %+.1f cm | th0 tope %" PRIu32 " | pos %s",
                      texto_eq_motivo(f.motivo), (double)f.dur_s, (double)f.kp, (double)f.kd, (double)f.kv,
                      (double)f.th0, (double)sqrtf(s.err_sum2 / nn), (double)(s.n ? err_max : 0.0f),
                      (double)(f.dur_s > 0.0f ? (float)s.cruces / f.dur_s : 0.0f),
@@ -3871,7 +4263,9 @@ static void imprimir_avisos(void)
                      (double)(100.0f * (float)s.n_sat / nn), (double)(s.ws_sum / nn),
                      (double)s.av_max[0], (double)s.av_max[1], s.edad_max_us / 1000u, s.dt_max, s.calc_max,
                      (double)vbat, s.n, IMU_HZ_ESC[g_imu_hz_aplicada], (double)s.muestra_max_us / 1000.0,
-                     s.lat_max_us, (double)EQ_TRIM[g_eq_trim_idx]);
+                     s.lat_max_us, (double)EQ_TRIM[g_eq_trim_idx],
+                     (double)s.dx_max_cm, (double)sqrtf(s.dx_sum2 / nn), (double)s.x_cm, (double)s.xref_cm,
+                     s.n_th0_tope, pos);
             break;
         }
         case AV_EQ_RECHAZO:
@@ -3885,6 +4279,32 @@ static void imprimir_avisos(void)
             break;
         case AV_EQ_PULSO_FIN:
             imprimir_pulso();
+            break;
+        case AV_EQ_POS_MODO:
+            /* (fase 16) lo escribe el lazo al aplicar X (o al entrar con X pedido) */
+            if (a.motivo) {
+                ESP_LOGW(TAG, "EQ pos | termino de posicion ENCENDIDO (th0 automatico parado) | th0 base %+.2f gr | "
+                              "xref %+.1f cm (x %+.1f) | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (= +%.2f V/(rad/s) sobre Kv) | "
+                              "signo %+d | tope th0 +-%.0f gr",
+                         (double)g_pos_th0_base, (double)g_pos_xref_cm, (double)g_pos_aviso_x_cm,
+                         (double)EQ_KX[g_pos_kx_idx], (double)pos_kxd_actual(), (double)pos_kxd_como_kv(),
+                         (int)g_pos_signo, (double)EQ_POS_TH0_MAX_GR);
+            } else {
+                ESP_LOGW(TAG, "EQ pos | termino de posicion APAGADO: vuelve el th0 automatico %.1f desde th0 %+.2f gr | x %+.1f cm",
+                         (double)EQ_TRIM[g_eq_trim_idx], (double)g_pos_th0_base, (double)g_pos_aviso_x_cm);
+            }
+            break;
+        case AV_EQ_POS_REF:
+            if (a.motivo == 1) {
+                ESP_LOGW(TAG, "EQ pos xref | ESCALON: xref %+.1f cm (x %+.1f, +%.1f cm adelante) | seguimiento EQ POS %" PRIu32
+                              " empezado: NO toques el robot (la mano cerca)",
+                         (double)a.valor, (double)g_pos_aviso_x_cm, (double)EQ_POS_ESCALON_CM, SEG.k);
+            } else {
+                ESP_LOGW(TAG, "EQ pos xref | AQUI: xref %+.1f cm", (double)a.valor);
+            }
+            break;
+        case AV_EQ_POS_FIN:
+            imprimir_seg();
             break;
         case AV_EQ_GANANCIAS:
             ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s)", (double)EQ_KP[g_eq_kp_idx],
@@ -3992,14 +4412,19 @@ static void eq_linea(void)
     ESP_LOGI(TAG, "EQ n %" PRIu32 " | t %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err %+.2f [%+.2f %+.2f] gr | "
                   "gy %+.3f rad/s | u %+.2f [%+.2f %+.2f] V techo %.2f sat %" PRIu32 " | ws %+.1f rad/s | "
                   "av FOC1 %+.0f FOC2 %+.0f gr | cruces %" PRIu32 " | imu edad max %" PRIu32 " ms | "
-                  "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | T %" PRIu32,
+                  "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | "
+                  "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | T %" PRIu32,
              n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
              (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
              (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
              (double)(v.u_sum / nn), (double)v.u_min, (double)v.u_max, (double)v.techo, v.n_sat,
              (double)(v.ws_sum / nn), (double)v.av[0], (double)v.av[1], v.cruces, v.edad_max_us / 1000u,
              v.dt_max, v.calc_max, (double)g_bat_ultima, IMU_HZ_ESC[g_imu_hz_aplicada],
-             (double)v.muestra_max_us / 1000.0, (PUL.estado == 1) ? PUL.k : (uint32_t)0);
+             (double)v.muestra_max_us / 1000.0,
+             (double)v.x_cm, (double)v.xref_cm, (double)v.dx_max_cm,
+             g_pos_on ? "Kx" : "auto", (double)(g_pos_on ? EQ_KX[g_pos_kx_idx] : EQ_TRIM[g_eq_trim_idx]), v.n_th0_tope,
+             (SEG.estado == 1) ? SEG.k : (uint32_t)0,
+             (PUL.estado == 1) ? PUL.k : (uint32_t)0);
 }
 
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l)
@@ -4131,6 +4556,10 @@ static void ayuda(void)
     ESP_LOGI(TAG, "TECLAS FASE 15 (el rebote): H tasa de la IMU 100/200/400 Hz (FUERA del equilibrio; la linea B dice "
                   "la real) | T PULSO de par en equilibrio (+A V a las dos ruedas 150 ms, registro de 4 s, linea EQ T) | "
                   "U amplitud del pulso 0,5/1,0/1,5/2,0 V (arranca en 0,5) | Kd ya sube hasta 6,0 con d");
+    ESP_LOGI(TAG, "TECLAS FASE 16 (quedarse quieto): X termino de posicion si/no (apaga / devuelve el theta0 automatico) | "
+                  "K/J Kx sube/baja (0,01..0,4 gr/cm, arranca en 0,02) | B factor de Kxd 1/0/0,5 del critico | "
+                  "S signo del termino (solo FUERA del equilibrio) | R xref = aqui | E escalon: xref = x + 5 cm "
+                  "(con el termino encendido; linea EQ POS) | el pulso T tambien abre un seguimiento EQ POS de 10 s");
 }
 
 /* Fallo DELIBERADO para el ensayo de la red de seguridad (fase 12, criterio
@@ -4246,6 +4675,59 @@ static void tecla(char c)
     case 'G':
         g_eq_giro_on = !g_eq_giro_on;
         ESP_LOGW(TAG, "EQ rumbo | sujecion de rumbo %s", g_eq_giro_on ? "ENCENDIDA" : "APAGADA");
+        break;
+    /* (fase 16) termino de posicion. El teclado solo cambia indices, el
+     * estado pedido o un contador; lo que depende de la x lo aplica el lazo. */
+    case 'X':
+        g_pos_pedido = !g_pos_pedido;
+        if (g_eq) {
+            ESP_LOGW(TAG, "EQ pos | pedido %s (lo aplica el lazo: espera la linea 'EQ pos | termino de posicion ...')",
+                     g_pos_pedido ? "ENCENDER el termino de posicion" : "APAGAR el termino de posicion");
+        } else {
+            ESP_LOGW(TAG, "EQ pos | %s al entrar con q (xref = donde entra, th0 base = el th0 de ese momento)",
+                     g_pos_pedido ? "termino de posicion ENCENDIDO" : "termino de posicion APAGADO (th0 automatico)");
+        }
+        break;
+    case 'K':
+    case 'J': {
+        const int k = g_pos_kx_idx + (c == 'K' ? 1 : -1);
+        if (k >= 0 && k < EQ_N_KX) g_pos_kx_idx = k;
+        ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
+                      "sobre Kv) | signo %+d%s",
+                 (double)EQ_KX[g_pos_kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[g_pos_kxd_idx],
+                 (double)pos_kxd_como_kv(), (int)g_pos_signo,
+                 (k < 0 || k >= EQ_N_KX) ? (c == 'K' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
+        break;
+    }
+    case 'B':
+        g_pos_kxd_idx = (g_pos_kxd_idx + 1) % EQ_N_KXD;
+        ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
+                      "sobre Kv) | signo %+d",
+                 (double)EQ_KX[g_pos_kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[g_pos_kxd_idx],
+                 (double)pos_kxd_como_kv(), (int)g_pos_signo);
+        break;
+    case 'S':
+        if (g_eq) {
+            ESP_LOGW(TAG, "EQ S RECHAZADO: el signo del termino de posicion solo se cambia fuera del equilibrio "
+                          "(sal con q o ESPACIO)");
+        } else {
+            g_pos_signo = -g_pos_signo;
+            ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
+                          "sobre Kv) | signo %+d (CAMBIADO)",
+                     (double)EQ_KX[g_pos_kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[g_pos_kxd_idx],
+                     (double)pos_kxd_como_kv(), (int)g_pos_signo);
+        }
+        break;
+    case 'R':
+        if (!g_eq) ESP_LOGW(TAG, "EQ R RECHAZADO: x_ref solo se fija en equilibrio (al entrar ya se fija sola)");
+        else if (SEG.estado != 0) ESP_LOGW(TAG, "EQ R RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
+        else g_pos_ref_pide = g_pos_ref_pide + 1;
+        break;
+    case 'E':
+        if (!g_eq)                ESP_LOGW(TAG, "EQ E RECHAZADO: el escalon solo va en equilibrio (q primero)");
+        else if (!g_pos_on)       ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_OFF));
+        else if (SEG.estado != 0) ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
+        else g_pos_esc_pide = g_pos_esc_pide + 1;
         break;
     case ' ':
         /* (fase 14) PARADA QUE NO DEPENDE DEL LAZO (26 par. 5): los EN de los
@@ -4475,6 +4957,12 @@ extern "C" void app_main(void)
              (double)EQ_TECHO_V, EQ_RAMPA_MS, (double)EQ_KP[EQ_KP_INICIAL], (double)EQ_KD[EQ_KD_INICIAL],
              (double)EQ_KV[EQ_KV_INICIAL], (double)EQ_CAIDA_GR, EQ_CAIDA_MS, (double)EQ_ROLL_GR, EQ_IMU_EDAD_MAX_MS,
              EQ_SAT_MS, (double)EQ_RECORRIDO_GR, (double)EQ_DIFERENCIA_GR, EQ_PERRO_MS);
+    ESP_LOGI(TAG, "QUEDARSE QUIETO (fase 16): x = r 1/2 (s1 av1 + s2 av2), r %.3f m (posicion MUERTA, 0 al entrar) | "
+                  "termino de posicion %s al arrancar (X), Kx %.2f gr/cm, Kxd %.1f x critico, signo %+d, tope th0 %.0f gr, "
+                  "escalon E %+.1f cm",
+             (double)EQ_RUEDA_R_M, g_pos_pedido ? "ENCENDIDO" : "APAGADO", (double)EQ_KX[EQ_KX_INICIAL],
+             (double)EQ_KXD_FACTOR[EQ_KXD_INICIAL], EQ_POS_SIGNO_INICIAL, (double)EQ_POS_TH0_MAX_GR,
+             (double)EQ_POS_ESCALON_CM);
     for (int i = 0; i < 2; i++) {
         ESP_LOGI(TAG, "pata %s: %s GPIO%d canal %d | limites %d..%d us (theta calc %+.1f..%+.1f) | nominal %d us "
                       "(theta calc %+.1f) | subir us %s | ancla 1500 us = -55 grados, %.2f us/grado",
