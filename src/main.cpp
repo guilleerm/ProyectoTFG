@@ -719,7 +719,7 @@ static const float EQ_KX[] = { 0.01f, 0.02f, 0.05f, 0.10f, 0.20f, 0.30f, 0.40f }
 #define EQ_KX_INICIAL      1            /* 0,02 gr/cm */
 static const float EQ_KXD_FACTOR[] = { 1.0f, 0.0f, 0.5f };   /* x el critico; tecla B cicla en este orden */
 #define EQ_N_KXD           3
-#define EQ_KXD_INICIAL     0            /* factor 1 */
+#define EQ_KXD_INICIAL     EQ_POS_KXD_INICIAL   /* factor 0,0: medido que con 1,0 el robot se cae a Kx 0,30 */
 #define EQ_POS_SIGNO_INICIAL (+1)       /* el del theta0 automatico; se comprueba en el banco (tecla S) */
 /* Filtro de la velocidad para el amortiguamiento Kxd (28/10/2026, banco de la
  * fase 16): la velocidad de la rueda que sale del encoder es ruidosa (+-1 rad/s
@@ -729,6 +729,24 @@ static const float EQ_KXD_FACTOR[] = { 1.0f, 0.0f, 0.5f };   /* x el critico; te
  * del ruido y al periodo del lazo de posicion (~3,4 s medido) solo cuesta 36
  * grados de fase, que la derivada (90) sigue dejando en amortiguamiento. */
 #define EQ_POS_TAU_V_S     0.4f
+
+/* (28/10/2026, banco de la fase 16) EL AMORTIGUAMIENTO Kxd NO VALE AQUI, y se
+ * deja apagado de arranque: con Kx 0,30 el lazo oscila con un periodo de 3,4 s
+ * y +-2,5 cm SIN Kxd (31 s y 98 s sin caerse), y con Kxd al critico se cae a
+ * los 5-7 s (logs 261028-123527 y -130844: theta0 pasaba de +12,7 a -0,9 gr en
+ * 0,6 s, porque 15-20 cm/s de velocidad dan 4-5 gr de theta0 y el lazo de
+ * pitch no llega). La regla 2 raiz(Kx/g) supone un cuerpo rigido sobre las
+ * ruedas; este robot ya lleva el amortiguamiento en Kv + Kd. Tecla B lo puede
+ * volver a encender para comparar.
+ *
+ * LO QUE QUEDA: un integrador LENTO sobre theta0_base quita el desfase que
+ * deja parado el robot a delta/Kx de la referencia (0,48 gr -> 2,4 cm con
+ * Kx 0,20). Tiempo integral 20 s (cinco veces el periodo del lazo, para que no
+ * anime la oscilacion) y tope de +-3 gr, con el mismo signo que la P. Se pone
+ * a cero al entrar y cada vez que se mueve x_ref. */
+#define EQ_POS_KXD_INICIAL 1            /* factor 0,0: Kxd apagado (medido) */
+#define EQ_POS_TI_S        20.0f
+#define EQ_POS_INT_MAX_GR  3.0f
 #define EQ_POS_TH0_MAX_GR  8.0f
 #define EQ_POS_ESCALON_CM  5.0f
 #define EQ_G_MS2           9.81f
@@ -1307,6 +1325,8 @@ static volatile float g_pos_xref_cm = 0.0f;         /* x_ref (cm) */
 static volatile float g_pos_x_cm = 0.0f;            /* x de la ultima pasada (cm) */
 static float          s_pos_v_filt_cms;             /* SOLO el lazo: v filtrada (EQ_POS_TAU_V_S) */
 static int64_t        s_pos_v_ult_us = 0;           /* SOLO el lazo: ultima pasada que la filtro */
+static float          s_pos_int_gr;                 /* SOLO el lazo: integrador lento sobre theta0_base */
+static int64_t        s_pos_i_ult_us = 0;
 static volatile float g_pos_aviso_x_cm = 0.0f;      /* x en el momento del ultimo aviso AV_EQ_POS_* */
 static volatile uint8_t g_pos_aviso_motivo = 0;     /* AV_EQ_POS_REF: 0 tecla R, 1 escalon E */
 static int64_t        s_eq_trim_ult_us = 0;         /* ultima pasada del theta0 automatico (solo la tarea del lazo) */
@@ -2078,6 +2098,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         s_pos_ref_visto = g_pos_ref_pide;
         seg_cerrar(true, 255);
         g_pos_xref_cm = x_cm;
+        s_pos_int_gr = 0.0f;
         g_pos_aviso_x_cm = x_cm;
         g_pos_aviso_motivo = 0;
         avisar(AV_EQ_POS_REF, -1, 0, x_cm);
@@ -2088,6 +2109,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
          * otro seguimiento; si entre medias ha cambiado algo, se rechaza */
         if (g_pos_on && SEG.estado == 0) {
             g_pos_xref_cm = x_cm + EQ_POS_ESCALON_CM;
+            s_pos_int_gr = 0.0f;
             g_pos_aviso_x_cm = x_cm;
             g_pos_aviso_motivo = 1;
             seg_empezar(0, 0, ahora, x_cm, g_pos_xref_cm);
@@ -2129,8 +2151,16 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         if (dv > 0.05f) dv = 0.05f;
         if (s_pos_v_filt_cms != s_pos_v_filt_cms) s_pos_v_filt_cms = v_cms;   /* primera pasada */
         s_pos_v_filt_cms += (v_cms - s_pos_v_filt_cms) * (dv / (EQ_POS_TAU_V_S + dv));
+        /* integral lento (EQ_POS_TI_S) del mismo error, con el signo de la P */
+        float di = (float)(ahora - s_pos_i_ult_us) / 1e6f;
+        s_pos_i_ult_us = ahora;
+        if (di < 0.0f) di = 0.0f;
+        if (di > 0.05f) di = 0.05f;
+        s_pos_int_gr += -(float)g_pos_signo * EQ_KX[g_pos_kx_idx] * (x_cm - g_pos_xref_cm) * di / EQ_POS_TI_S;
+        if (s_pos_int_gr >  EQ_POS_INT_MAX_GR) s_pos_int_gr =  EQ_POS_INT_MAX_GR;
+        if (s_pos_int_gr < -EQ_POS_INT_MAX_GR) s_pos_int_gr = -EQ_POS_INT_MAX_GR;
         const float termino = EQ_KX[g_pos_kx_idx] * (x_cm - g_pos_xref_cm) + pos_kxd_actual() * s_pos_v_filt_cms;
-        float d = -(float)g_pos_signo * termino;
+        float d = -(float)g_pos_signo * termino + s_pos_int_gr;
         if (d >  EQ_POS_TH0_MAX_GR) { d =  EQ_POS_TH0_MAX_GR; th0_tope = true; }
         if (d < -EQ_POS_TH0_MAX_GR) { d = -EQ_POS_TH0_MAX_GR; th0_tope = true; }
         g_eq_th0_gr = g_pos_th0_base + d;
@@ -2291,6 +2321,8 @@ static uint8_t eq_entrar(int est, float *valor)
     g_pos_x_cm = 0.0f;
     g_pos_xref_cm = 0.0f;
     g_pos_on = 0;
+    s_pos_int_gr = 0.0f;
+    s_pos_i_ult_us = 0;
     s_pos_ref_visto = g_pos_ref_pide;
     s_pos_esc_visto = g_pos_esc_pide;
     portENTER_CRITICAL(&mux_lazo);
@@ -4430,7 +4462,7 @@ static void eq_linea(void)
                   "gy %+.3f rad/s | u %+.2f [%+.2f %+.2f] V techo %.2f sat %" PRIu32 " | ws %+.1f rad/s | "
                   "av FOC1 %+.0f FOC2 %+.0f gr | cruces %" PRIu32 " | imu edad max %" PRIu32 " ms | "
                   "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | "
-                  "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | v %+5.1f cm/s | T %" PRIu32,
+                  "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f int %+5.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | v %+5.1f cm/s | T %" PRIu32,
              n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
              (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
              (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
@@ -4439,7 +4471,8 @@ static void eq_linea(void)
              v.dt_max, v.calc_max, (double)g_bat_ultima, IMU_HZ_ESC[g_imu_hz_aplicada],
              (double)v.muestra_max_us / 1000.0,
              (double)v.x_cm, (double)v.xref_cm, (double)v.dx_max_cm,
-             g_pos_on ? "Kx" : "auto", (double)(g_pos_on ? EQ_KX[g_pos_kx_idx] : EQ_TRIM[g_eq_trim_idx]), v.n_th0_tope,
+             g_pos_on ? "Kx" : "auto", (double)(g_pos_on ? EQ_KX[g_pos_kx_idx] : EQ_TRIM[g_eq_trim_idx]),
+             (double)s_pos_int_gr, v.n_th0_tope,
              (SEG.estado == 1) ? SEG.k : (uint32_t)0, (double)s_pos_v_filt_cms,
              (PUL.estado == 1) ? PUL.k : (uint32_t)0);
 }
