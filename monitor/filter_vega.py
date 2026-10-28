@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14; fase 15: teclas H, U, T).
+"""Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14; fase 15: teclas H, U, T;
+fase 16: posicion x, teclas X K J B S R E y la linea EQ POS).
 
 POR QUE EXISTE: la consola del programa imprime cuatro lineas de informe por
 segundo (A, B, I, M) y, en equilibrio, diez lineas EQ por segundo. Todo eso hace
@@ -70,6 +71,11 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.bno_lat = None        # (min, max) de la fusion interna (us)
         self.pulso_v = 0.5
         self.pulsos = {}           # (imu Hz, Kd, amplitud) -> [validos, cumplen]
+        # (fase 16) termino de posicion y cuenta de escalones por Kx
+        self.pos_on = False
+        self.kx = 0.02             # el de arranque del programa
+        self.signo = 1
+        self.escalones = {}        # ("E", Kx) -> [validos, cumplen]
 
     # ------------------------------------------------------------------ rx
     def rx(self, text):
@@ -139,10 +145,26 @@ class VegaBanco(DeviceMonitorFilterBase):
             if self.n_eq % 5:
                 return None                      # 2 lineas por segundo
             err = _f(m, 4)
-            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s%s" % (
+            # (fase 16) posicion x y su referencia, en cm (linea EQ n de 0cdf950+fase 16)
+            mx = re.search(r"\| x ([-+\d.]+) xref ([-+\d.]+) cm dx max [\d.]+ \| pos (\w+) ([\d.]+)", l)
+            ms = re.search(r"\| seg (\d+) \|", l)
+            pos = ""
+            if mx:
+                dx = _f(mx, 1) - _f(mx, 2)
+                pos = " | x %+5.1f cm (ref %+.1f, dx %+.1f)%s" % (
+                    _f(mx, 1), _f(mx, 2), dx, " FUERA DE 3 cm" if abs(dx) > 3.0 else "")
+                pos += " | %s" % ("Kx %s" % mx.group(4) if mx.group(3) == "Kx" else "th0 auto")
+            if ms and int(ms.group(1)) > 0:
+                pos += " | SEGUIMIENTO %s" % ms.group(1)
+            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s%s%s" % (
                 _f(m, 2), err, self._barra(err), _f(m, 7), _f(m, 3),
                 " | SATURADO" if int(m.group(8)) > 0 else "",
-                (" | PULSO T%s grabando" % mt.group(1)) if en_pulso else "")
+                (" | PULSO T%s grabando" % mt.group(1)) if en_pulso else "", pos)
+
+        # --- (fase 16) termino de posicion, escalon E y seguimiento EQ POS
+        r16 = self._fase16(l)
+        if r16:
+            return r16
 
         # --- (fase 15) tasa de la IMU, pulso T
         r15 = self._fase15(l)
@@ -195,6 +217,9 @@ class VegaBanco(DeviceMonitorFilterBase):
             ma = re.search(r"auto-th0 ([\d.]+)", l)
             extra = ("\r\n     IMU %d Hz | pulso T %+.1f V 150 ms | auto-th0 %s"
                      % (self.imu_hz, self.pulso_v, ma.group(1) if ma else "?")) if mi else ""
+            mp = re.search(r"\| pos (.*)$", l)                               # (fase 16)
+            if mp:
+                extra += "\r\n     POSICION: %s" % mp.group(1).strip()
             return ("\r\n######## EQUILIBRIO ACTIVO | Kp %.0f  Kd %.2f  Kv %.2f ########%s\r\n"
                     "     Las ruedas ya se mueven solas. m para marcar, T para un pulso (espera 2 s), "
                     "q para acabar la tirada."
@@ -223,6 +248,84 @@ class VegaBanco(DeviceMonitorFilterBase):
         if re.match(r"E \(\d+\)", l):
             return "!!! ERROR: " + l
         return None
+
+    # --------------------------------------------- (fase 16) X K J B S R E
+    def _fase16(self, l):
+        """Lineas nuevas de la fase 16: termino de posicion (X), sus ganancias
+        (K/J/B/S), la referencia (R, escalon E) y el seguimiento EQ POS."""
+        m = re.search(r"EQ POS (\d+) \| acabo a los ([\d.]+) s: (.*)$", l)
+        if m:
+            return ("[!!] SEGUIMIENTO %s INTERRUMPIDO a los %s s (%s): no cuenta"
+                    % (m.group(1), m.group(2), m.group(3).strip()))
+        m = re.search(r"EQ POS (\d+) \| escalon ([-+\d.]+) cm .*?\| llega a 1 cm (en ([\d.]+) s|NO[^|]*) \| "
+                      r"sobrepaso ([\d.]+) cm \(([\d]+) %\) \| despues max ([\d.]+) cm .*?\| pos ([^|]+) \| ([^|]+)$", l)
+        if m:
+            ver = m.group(9).strip()
+            kx = re.search(r"Kx ([\d.]+)", m.group(8))
+            clave = ("E", kx.group(1) if kx else "?")
+            c = self.escalones.setdefault(clave, [0, 0])
+            if not ver.startswith("INTERRUMPIDO"):
+                c[0] += 1
+                if ver.startswith("CUMPLE"):
+                    c[1] += 1
+            llega = ("en %s s" % m.group(4)) if m.group(4) else "NO llega"
+            return ("[%s] ESCALON %s cm (seguimiento %s, %s): llega a 1 cm %s | se pasa %s cm (%s %%) | "
+                    "despues, max %s cm\r\n     %s | con este Kx: %d escalones, %d cumplen -> siguiente: %s"
+                    % ("OK" if ver.startswith("CUMPLE") else "NO" if ver.startswith("NO") else "!!",
+                       m.group(2), m.group(1), m.group(8).strip(), llega, m.group(5), m.group(6), m.group(7),
+                       ver, c[0], c[1],
+                       "espera quieto y E otra vez, o q" if ver.startswith("CUMPLE")
+                       else "si se mece adelante y atras: J (menos Kx) antes de nada"))
+        m = re.search(r"EQ POS (\d+) \| tras el pulso T (\d+) .*?\| max ([\d.]+) cm a ([\d.]+) s \| ([^|]+) \| "
+                      r"fin dx ([-+\d.]+) cm .*?\| pos ([^|]+) \| ([^|]+)$", l)
+        if m:
+            ver = m.group(8).strip()
+            return ("[%s] POSICION TRAS EL PULSO T%s: se aleja %s cm (a %s s), %s, acaba a %s cm | %s"
+                    % ("OK" if ver.startswith("CUMPLE") else "NO" if ver.startswith("NO") else "!!",
+                       m.group(2), m.group(3), m.group(4), m.group(5).strip(), m.group(6), ver))
+        m = re.search(r"EQ pos xref \| ESCALON: xref ([-+\d.]+) cm \(x ([-+\d.]+)", l)
+        if m:
+            return ("[..] ESCALON: referencia a %s cm (estaba en %s). Midiendo hasta 14 s: NO lo toques "
+                    "(la mano cerca)" % (m.group(1), m.group(2)))
+        m = re.search(r"EQ pos xref \| AQUI: xref ([-+\d.]+) cm", l)
+        if m:
+            return "[OK] REFERENCIA de posicion fijada aqui (%s cm)" % m.group(1)
+        m = re.search(r"EQ pos ganancias \| Kx ([\d.]+) gr/cm Kxd ([\d.]+) .*?factor ([\d.]+) .*?= \+([\d.]+) V/\(rad/s\)"
+                      r".*?signo ([-+]\d)(.*)$", l)
+        if m:
+            self.kx, self.signo = _f(m, 1), int(m.group(5))
+            resto = m.group(6).strip(" |")
+            return ("[..] POSICION: Kx %s gr/cm | Kxd %s (factor %s; como +%s de Kv) | signo %s%s"
+                    % (m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), (" | " + resto) if resto else ""))
+        if re.search(r"EQ pos \| termino de posicion ENCENDIDO \(th0", l):
+            self.pos_on = True
+            mb = re.search(r"th0 base ([-+\d.]+) gr \| xref ([-+\d.]+) cm .*?Kx ([\d.]+) gr/cm .*?signo ([-+]\d)", l)
+            return ("[OK] TERMINO DE POSICION ENCENDIDO (th0 automatico parado): th0 base %s, ref %s cm, Kx %s, "
+                    "signo %s.\r\n     Mira la x: si al separarse VUELVE, el signo vale; si SE VA MAS, ESPACIO, "
+                    "S y repite" % (mb.group(1), mb.group(2), mb.group(3), mb.group(4)) if mb else
+                    "[OK] TERMINO DE POSICION ENCENDIDO")
+        if re.search(r"EQ pos \| termino de posicion APAGADO: vuelve", l):
+            self.pos_on = False
+            return "[OK] TERMINO DE POSICION APAGADO: vuelve el th0 automatico"
+        m = re.search(r"EQ pos \| (pedido .*?) \(lo aplica", l)
+        if m:
+            return "[..] X: %s, espera el [OK]" % m.group(1)
+        m = re.search(r"EQ pos \| (termino de posicion \w+)", l)
+        if m:
+            self.pos_on = "ENCENDIDO" in m.group(1)
+            return "[..] X: %s al entrar con q" % m.group(1)
+        return None
+
+    def _fin16(self, l):
+        """(fase 16) posicion de la tirada en el fin: |x - xref| max y rms."""
+        m = re.search(r"\| dx max ([\d.]+) rms ([\d.]+) cm \| x fin ([-+\d.]+) xref ([-+\d.]+) cm \| "
+                      r"th0 tope (\d+) \| pos (.*)$", l)
+        if not m:
+            return ""
+        dmax = _f(m, 1)
+        return ("\r\n   POSICION: |x - xref| max %.1f cm, rms %s cm (%s) | acaba en %s cm (ref %s) | th0 en su tope %s pasadas"
+                "\r\n   modo: %s" % (dmax, m.group(2), "<= 3 cm, vale" if dmax <= 3.0 else "PASA DE 3 cm",
+                                     m.group(3), m.group(4), m.group(5), m.group(6).strip()))
 
     # ------------------------------------------------- (fase 15) H, U, T
     def _fase15(self, l):
@@ -389,7 +492,7 @@ class VegaBanco(DeviceMonitorFilterBase):
                 "   LECTURA: %s  ->  siguiente tecla: %s\r\n"
                 "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)%s"
                 % (motivo, dur, rms, emax, cps, sat, lect, tecla, self.kp, self.kd, self.kv,
-                   "g y luego q" if corte else "q", self._fin15(l, rms)))
+                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l)))
 
     def _fin15(self, l, rms):
         """(fase 15) tasa y retardo de la tirada, y si cumple el rms de 1 gr."""
