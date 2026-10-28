@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14; fase 15: teclas H, U, T;
-fase 16: posicion x, teclas X K J B S R E y la linea EQ POS).
+fase 16: posicion x, teclas X K J B S R E y la linea EQ POS; fase 17: ensayo de arranque Z / M con
+las lineas ARR, compensacion O / 8 / 9 y estimador W, que salen en la linea viva y en el fin de tirada).
 
 POR QUE EXISTE: la consola del programa imprime cuatro lineas de informe por
 segundo (A, B, I, M) y, en equilibrio, diez lineas EQ por segundo. Todo eso hace
@@ -76,6 +77,12 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.kx = 0.02             # el de arranque del programa
         self.signo = 1
         self.escalones = {}        # ("E", Kx) -> [validos, cumplen]
+        # (fase 17) ensayo de arranque y configuracion de la compensacion / estimador
+        self.arr_obj = "FOC1"      # el de arranque del programa (tecla Z)
+        self.arr_series = {}       # objetivo -> series completas
+        self.comp = "off"
+        self.uf = 0.0
+        self.vel = "lib"
 
     # ------------------------------------------------------------------ rx
     def rx(self, text):
@@ -156,10 +163,23 @@ class VegaBanco(DeviceMonitorFilterBase):
                 pos += " | %s" % ("Kx %s" % mx.group(4) if mx.group(3) == "Kx" else "th0 auto")
             if ms and int(ms.group(1)) > 0:
                 pos += " | SEGUIMIENTO %s" % ms.group(1)
+            # (fase 17) compensacion y estimador en vigor
+            mc = re.search(r"\| comp (\w+) Uf ([\d.]+) V uc ([-+\d.]+) act (\d+) % \| vel (\w+)", l)
+            if mc:
+                self.comp, self.uf, self.vel = mc.group(1), _f(mc, 2), mc.group(5)
+                if self.comp == "on":
+                    pos += " | COMP %.2f V (empuja %s %%)" % (self.uf, mc.group(4))
+                if self.vel == "10p":
+                    pos += " | VEL 10p"
             return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s%s%s" % (
                 _f(m, 2), err, self._barra(err), _f(m, 7), _f(m, 3),
                 " | SATURADO" if int(m.group(8)) > 0 else "",
                 (" | PULSO T%s grabando" % mt.group(1)) if en_pulso else "", pos)
+
+        # --- (fase 17) ensayo de arranque (ARR), compensacion y estimador (F17)
+        r17 = self._fase17(l)
+        if r17:
+            return r17
 
         # --- (fase 16) termino de posicion, escalon E y seguimiento EQ POS
         r16 = self._fase16(l)
@@ -240,6 +260,8 @@ class VegaBanco(DeviceMonitorFilterBase):
             if m:
                 return "[NO] tecla %s RECHAZADA: %s" % (m.group(1), m.group(2).strip())
             return "[NO] " + l.split("robot:", 1)[-1].strip()
+        if "orden rechazada:" in l:               # (fase 17) antes no salia en pantalla
+            return "[NO] " + l.split("robot:", 1)[-1].strip()
         m = re.search(r"MARCA (\d+) \|", l)
         if m:
             return "[--] MARCA %s" % m.group(1)
@@ -248,6 +270,76 @@ class VegaBanco(DeviceMonitorFilterBase):
         if re.match(r"E \(\d+\)", l):
             return "!!! ERROR: " + l
         return None
+
+    # --------------------------------------------- (fase 17) Z M O 8 9 W
+    def _fase17(self, l):
+        """Lineas nuevas de la fase 17: ensayo de arranque (ARR rueda / INICIO / k / FIN)
+        y la configuracion de la compensacion (F17 comp) y del estimador (F17 vel)."""
+        if "ARR rueda RECHAZADO" in l:
+            return "[NO] Z RECHAZADA: hay un ensayo de arranque en marcha (espera a la linea de fin o ESPACIO)"
+        m = re.search(r"ARR rueda \| ([A-Z0-9 ]+?) \((.*?)\) \| M lanza", l)
+        if m:
+            self.arr_obj = m.group(1)
+            return "[..] ENSAYO DE ARRANQUE: %s (%s). Siguiente: M" % (m.group(1), m.group(2))
+        m = re.search(r"ARR INICIO \| ([A-Z0-9 ]+?) \| ([^|]+)\|", l)
+        if m:
+            return ("[..] ARRANQUE %s (%s): 6 rampas + - + - + -, cada una sube a 20 mV hasta que gira y baja hasta que "
+                    "se para. NO toques la rueda (en el suelo: la mano encima sin empujar). ESPACIO lo corta"
+                    % (m.group(1), m.group(2).strip()))
+        m = re.search(r"ARR (\d+) \| ([A-Z0-9 ]+?) \| sentido ([-+]\d) \| NO ARRANCA hasta ([\d.]+) V", l)
+        if m:
+            return ("[!!] rampa %s/6 %s (%s): NO arranca hasta %s V. Si la rueda esta frenada por algo, ESPACIO y "
+                    "mira; si no, avisa" % (m.group(1), m.group(2), "adelante" if m.group(3) == "+1" else "atras",
+                                            m.group(4)))
+        m = re.search(r"ARR (\d+) \| ([A-Z0-9 ]+?) \| sentido ([-+]\d) \| arranca ([\d.]+) V a ([\d.]+) s \| "
+                      r"para ([\d.]+) V([^|]*)\| histeresis ([-\d.]+) V \| ruido w reposo ([\d.]+) rad/s", l)
+        if m:
+            return ("[OK] rampa %s/6 %s %s: ARRANCA a %s V, SE PARA a %s V (histeresis %s V)%s | ruido de w quieta %s rad/s"
+                    % (m.group(1), m.group(2), "adelante" if m.group(3) == "+1" else "atras", m.group(4), m.group(6),
+                       m.group(8), " (siguio girando hasta 0 V)" if "inercia" in m.group(7) else "", m.group(9)))
+        m = re.search(r"ARR FIN \| ([A-Z0-9 ]+?) \| ([^|]+) \| rampas (\d+) de (\d+) \|.*?media arranca \+ ([-\d.]+) "
+                      r"- ([-\d.]+) V \| media para \+ ([-\d.]+) - ([-\d.]+) V \| ruido w max ([\d.]+) rad/s", l)
+        if m:
+            obj, fin = m.group(1), m.group(2).strip()
+            completa = fin == "completa"
+            if completa:
+                self.arr_series[obj] = self.arr_series.get(obj, 0) + 1
+            if not completa:
+                sig = "si salto el corte de recorrido no es un fallo: M otra vez (Z si quieres cambiar de rueda)"
+            elif obj == "FOC1":
+                sig = "Z (FOC2) y M"
+            elif obj == "FOC2":
+                sig = "ESPACIO, robot de pie en el suelo, g, Z hasta LAS DOS, la mano encima y M"
+            else:
+                sig = "U_f ya puesta (linea siguiente). Bloque de la referencia de hoy: e, q, X y K K K K"
+            v = lambda i: "sin dato" if m.group(i).startswith("-") else m.group(i)   # -1.000 = ninguna rampa valida
+            return ("[%s] SERIE %s %s (%s de %s rampas): arranca media +%s / -%s V | se para media +%s / -%s V | "
+                    "ruido w max %s rad/s\r\n     series completas de %s: %d -> siguiente: %s"
+                    % ("OK" if completa else "!!", obj, fin, m.group(3), m.group(4), v(5), v(6),
+                       v(7), v(8), m.group(9), obj, self.arr_series.get(obj, 0), sig))
+        m = re.search(r"F17 comp \| (.*)$", l)
+        if m:
+            mo = re.search(r"compensacion(?: de friccion)? (ENCENDIDA|APAGADA)", l)
+            if mo:
+                self.comp = "on" if mo.group(1) == "ENCENDIDA" else "off"
+            mu = re.search(r"U_f ([\d.]+) V", l)
+            if mu:
+                self.uf = _f(mu, 1)
+            return "[..] COMPENSACION: " + m.group(1).strip()
+        m = re.search(r"F17 vel \| (.*)$", l)
+        if m:
+            self.vel = "10p" if "10 pasadas" in l else "lib"
+            return "[..] ESTIMADOR: " + m.group(1).strip()
+        return None
+
+    def _fin17(self, l):
+        """(fase 17) compensacion y estimador de la tirada (EQ FIN)."""
+        m = re.search(r"\| comp act ([\d.]+) % cambios/s ([\d.]+) uc media ([-+\d.]+) V", l)
+        mp = re.search(r"/ comp (\w+) Uf ([\d.]+) V / vel (\w+)", l)
+        if not m or not mp:
+            return ""
+        return ("\r\n   FASE 17: compensacion %s (U_f %s V, empujando el %s %% de las pasadas, %s cambios de signo/s) | "
+                "estimador %s" % (mp.group(1), mp.group(2), m.group(1), m.group(2), mp.group(3)))
 
     # --------------------------------------------- (fase 16) X K J B S R E
     def _fase16(self, l):
@@ -492,7 +584,7 @@ class VegaBanco(DeviceMonitorFilterBase):
                 "   LECTURA: %s  ->  siguiente tecla: %s\r\n"
                 "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)%s"
                 % (motivo, dur, rms, emax, cps, sat, lect, tecla, self.kp, self.kd, self.kv,
-                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l)))
+                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l) + self._fin17(l)))
 
     def _fin15(self, l, rms):
         """(fase 15) tasa y retardo de la tirada, y si cumple el rms de 1 gr."""
