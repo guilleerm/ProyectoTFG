@@ -7,6 +7,68 @@
  *  robot y la tabla de correccion de los encoders).
  * ===========================================================================
  *
+ *  FASE 17 - LA FRICCION DE RETENCION Y EL ESTIMADOR DE VELOCIDAD (28/10/2026)
+ *  ---------------------------------------------------------------------------
+ *  El programa de la fase 16 (`7aead03`) sigue recuperable con
+ *  `git show 7aead03:src/main.cpp`. El robot se queda dentro de 2,7 cm con un
+ *  vaiven de ~3 s mucho menos amortiguado de lo que da el modelo (zeta medido
+ *  ~0,1 frente a 0,7-0,9); esta fase busca de donde sale ese amortiguamiento
+ *  perdido. Lo que cambia, y por que:
+ *  G1) ENSAYO DE ARRANQUE (teclas Z y M, en LAZO y FUERA del equilibrio): sube
+ *      la Uq de una rueda (FOC1 o FOC2, en el aire) o de las dos (en el suelo,
+ *      con la mano encima) a escalones de 20 mV cada 250 ms desde 0 V, y apunta
+ *      la tension a la que ARRANCA (la rueda ha girado 10 gr desde el principio
+ *      de la rampa; 10 gr son mas de dos periodos del par de retencion
+ *      magnetico de un 12N14P, 360/84 = 4,3 gr, asi que no es el rotor
+ *      acomodandose). En cuanto arranca, baja a escalones de 20 mV y apunta la
+ *      tension a la que se PARA (menos de 1 gr en la segunda mitad de un
+ *      escalon): la diferencia es la histeresis (friccion estatica frente a la
+ *      de rodar). Tres rampas por sentido, alternando + - + - + - (en el suelo
+ *      el robot vuelve a donde estaba). Antes de cada rampa, 1 s a 0 V que mide
+ *      el ruido de wrel en reposo (sirve para la zona muerta de G2). Lineas
+ *      ARR INICIO, ARR k (una por rampa) y ARR FIN (resumen). Tope 1,5 V: si no
+ *      arranca, la rampa acaba en NO ARRANCA. Cortes: 720 gr de recorrido desde
+ *      el principio de la serie (los mismos 0,50 m del equilibrio, que aqui no
+ *      corre), mas los de siempre (|w| > 20 rad/s 100 ms, I2C, pasada larga).
+ *      El de error de posicion (40 gr) NO se mira en el motor del ensayo: va en
+ *      modo par y su target son voltios. Mientras dura, todas las ordenes salvo
+ *      ESPACIO se rechazan. ESPACIO lo corta.
+ *      OJO, resolucion: el PWM tiene 500 cuentas por periodo (10 MHz / 20 kHz,
+ *      esp_hal_bldc_3pwm.h) con V_alim declarada 12,6 V, asi que cada fase se
+ *      mueve a saltos de ~25 mV: el escalon de 20 mV esta por debajo de la
+ *      resolucion real (CALCULO, no medido). Las tensiones son las MANDADAS (las
+ *      mismas unidades que la u de la ley); la aplicada es x Vbat / 12,6.
+ *  G2) COMPENSACION DE LA FRICCION (tecla O si/no; 8 / 9 bajan / suben U_f
+ *      20 mV): u_comp = U_f x signo(wrel), con zona muerta e histeresis (entra
+ *      con |wrel| > 0,15 rad/s, sale con |wrel| < 0,075 rad/s), sumada a u
+ *      ANTES del recorte y en las dos ruedas. Es un AVANCE, no un lazo: no toca
+ *      Kv ni consume su cota. El signo es el de wrel (rueda respecto al CUERPO,
+ *      con el filtro de 0,05 s de la libreria) y no el de ws: la friccion del
+ *      motor frena el giro rotor-estator, y con la rueda parada ws = gy es casi
+ *      solo la vibracion de las patas (DECIDIDO 28/10/2026, alumno). U_f arranca
+ *      en 0,00 V y la fija sola una serie ARR de LAS DOS completa (en el suelo):
+ *      la media de las tensiones de PARADA, que es la friccion de rodar;
+ *      compensar con la de ARRANQUE sobrecompensaria con la rueda en marcha. La
+ *      compensacion arranca APAGADA. Zona muerta: 0,15 rad/s es el 12 % del pico
+ *      de velocidad del vaiven (2,5 cm a 3,05 s = 1,3 rad/s de rueda) y unas 5
+ *      veces el salto de una cuenta del AS5600 despues del filtro (CALCULO); el
+ *      ensayo ARR imprime el ruido medido en reposo para comprobarlo.
+ *  G3) ESTIMADOR DE VELOCIDAD (tecla W): el wrel del termino Kv x ws (y del
+ *      theta0 automatico) pasa de la velocidad de la libreria (filtro de
+ *      0,05 s: ~6 gr de fase a 3 s) a dx/dt sobre 10 pasadas (~36 ms: ~2 gr de
+ *      fase, 0,043 rad/s de resolucion). OJO: el filtro de 0,4 s NO esta en la
+ *      ley en vigor, solo lo usa Kxd, que esta apagado. Se espera que no cambie
+ *      nada; se mide para cerrar la hipotesis (DECIDIDO 28/10/2026, alumno).
+ *      Arranca en la libreria. La compensacion G2 usa SIEMPRE la de la libreria,
+ *      para que G2 y G3 sean dos variables separadas.
+ *  G4) x SUMA EL GIRO DEL CUERPO: x = r [1/2 (s1 av1 + s2 av2) + (pitch -
+ *      pitch al entrar)], 0,7 mm por grado. Siempre puesto en esta fase.
+ *  Todas las lineas EQ (ENTRA, n, FIN, POS y T INICIO) dicen la
+ *  configuracion: "comp on/off Uf .. V" y "vel lib/10p". No se toca el periodo,
+ *  la tasa de la IMU (100 Hz), la geometria, las patas, la calibracion, los
+ *  signos ni Kxd (sigue apagado de arranque). El giro y la altura no entran.
+ *  Nada se guarda en la NVS.
+ *
  *  FASE 16 - QUEDARSE QUIETO: EL LAZO DE POSICION (28/10/2026)
  *  ---------------------------------------------------------------------------
  *  El programa de la fase 15 (`0cdf950`, monitor `5d5de67`) sigue
@@ -760,6 +822,27 @@ static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x e
 #define EQ_SEG_NO_LLEGA_S  14.0f        /* escalon sin llegar en 14 s: se cierra el seguimiento */
 #define EQ_SEG_PULSO_S     10.0f        /* pulso: ventana de 10 s */
 #define EQ_SEG_PULSO_FIN_S 3.0f         /* ... y "vuelve" = los ultimos 3 s dentro de 2 cm */
+
+/* (fase 17, cabecera G1) Ensayo de arranque: rampa de Uq a escalones */
+#define ARR_PASO_V         0.020f       /* escalon de 20 mV (el del encargo) */
+#define ARR_PASO_MS        250          /* cada escalon dura 250 ms */
+#define ARR_UQ_MAX_V       1.50f        /* tope de la rampa: si no arranca aqui, NO ARRANCA (1,5 V / 2,8 ohm = 0,54 A) */
+#define ARR_GIRA_GR        10.0f        /* "arranca" = 10 gr desde el principio de la rampa (> 2 periodos de 4,3 gr del par de retencion) */
+#define ARR_QUIETO_GR      1.0f         /* "se para" = menos de 1 gr en la segunda mitad de un escalon */
+#define ARR_REPOSO_MS      1000         /* 1 s a 0 V antes de cada rampa: mide el ruido de wrel en reposo */
+#define ARR_POR_SENTIDO    3            /* repeticiones por sentido (el encargo pide 3) */
+#define ARR_N              (2 * ARR_POR_SENTIDO)   /* rampas por serie: + - + - + - */
+#define ARR_RECORRIDO_GR   720.0f       /* corte de la serie: el mismo 720 gr (0,50 m) del equilibrio */
+#define ARR_OBJ_FOC1       0
+#define ARR_OBJ_FOC2       1
+#define ARR_OBJ_LAS_DOS    2
+/* (fase 17, cabecera G2) Compensacion de la friccion */
+#define F17_UF_PASO_V      0.020f       /* teclas 8 / 9 */
+#define F17_UF_MAX_V       1.00f        /* tope de seguridad de U_f (elegido, no medido) */
+#define F17_ZM_ENTRA_RAD_S 0.15f        /* |wrel| por encima: la compensacion toma el signo */
+#define F17_ZM_SALE_RAD_S  0.075f       /* |wrel| por debajo: vuelve a 0 (histeresis: no castanetea en reposo) */
+/* (fase 17, cabecera G3) Estimador dx/dt sobre 10 pasadas */
+#define F17_VEL_PASADAS    10
 /* (27/10/2026) SUJECION DE RUMBO (el u_giro reservado en 26 par. 8). Lleva
  * las dos ruedas a avanzar lo mismo: u_giro = -(KP x a_d + KD x w_d), con
  * a_d = (avance FOC1 - avance FOC2)/2 en rad y w_d igual con las velocidades
@@ -1093,7 +1176,8 @@ typedef enum {
     ORD_EQ_SIGNOS, ORD_EQ_TH0, ORD_EQ_Q,             /* (fase 14) teclas r, e, q */
     ORD_EQ_KP_SUBE, ORD_EQ_KP_BAJA, ORD_EQ_KD_SUBE,  /* (fase 14) f F d D y Y */
     ORD_EQ_KD_BAJA, ORD_EQ_KV_SUBE, ORD_EQ_KV_BAJA,
-    ORD_EQ_PULSO                                     /* (fase 15) tecla T */
+    ORD_EQ_PULSO,                                    /* (fase 15) tecla T */
+    ORD_ARR                                          /* (fase 17) tecla M: ensayo de arranque */
 } orden_t;
 
 typedef enum {
@@ -1106,14 +1190,16 @@ typedef enum {
     AV_EQ_R_INICIO, AV_EQ_R_FIN, AV_EQ_E_INICIO,     /* (fase 14) */
     AV_EQ_E_FIN, AV_EQ_ENTRA, AV_EQ_FIN, AV_EQ_RECHAZO, AV_EQ_GANANCIAS,
     AV_EQ_PULSO_INI, AV_EQ_PULSO_FIN,                /* (fase 15) */
-    AV_EQ_POS_MODO, AV_EQ_POS_REF, AV_EQ_POS_FIN     /* (fase 16) */
+    AV_EQ_POS_MODO, AV_EQ_POS_REF, AV_EQ_POS_FIN,    /* (fase 16) */
+    AV_ARR_INI, AV_ARR_RAMPA, AV_ARR_FIN             /* (fase 17) ensayo de arranque */
 } aviso_cod_t;
 
 typedef enum {
     RZ_NO_ARMADO, RZ_EN_MARCHA, RZ_YA_ARMADO, RZ_NO_LAZO, RZ_TECHO, RZ_SUELO,
     RZ_SIN_PRODUCCION, RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
     RZ_PATAS_LAZO, RZ_SIN_RAPIDO, RZ_SIN_CAL,        /* (robot) */
-    RZ_EQ, RZ_R_EN_MARCHA                            /* (fase 14) */
+    RZ_EQ, RZ_R_EN_MARCHA,                           /* (fase 14) */
+    RZ_ARR, RZ_ARR_ESTADO                            /* (fase 17) ensayo de arranque en marcha / fuera de LAZO */
 } rechazo_t;
 
 /* (fase 14) Motivos de rechazo de las teclas r, e y q (aviso AV_EQ_RECHAZO;
@@ -1124,7 +1210,8 @@ typedef enum {
     EQRZ_R_ESTADO, EQRZ_R_YA, EQRZ_R_SIN_NVS, EQRZ_E_ESTADO, EQRZ_E_YA,
     EQRZ_T_NO_EQ, EQRZ_T_YA, EQRZ_T_ESPERA, EQRZ_T_ERR,   /* (fase 15) tecla T */
     EQRZ_IMU_TASA,                                   /* (fase 15) cambio de tasa (H) sin aplicar todavia */
-    EQRZ_POS_OFF, EQRZ_POS_SEG                       /* (fase 16) escalon E sin termino de posicion / con seguimiento abierto */
+    EQRZ_POS_OFF, EQRZ_POS_SEG,                      /* (fase 16) escalon E sin termino de posicion / con seguimiento abierto */
+    EQRZ_ARR                                         /* (fase 17) ensayo de arranque en marcha */
 } eq_rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
@@ -1338,6 +1425,50 @@ static volatile int   g_eq_signo[2] = { EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1]
 static volatile int   g_eq_dir_r[2] = { EQ_SIGNO_DIR_INICIAL[0], EQ_SIGNO_DIR_INICIAL[1] };     /* sentido del encoder con el que se midio r (el de la NVS):
                                                      * si al entrar el motor tiene otro, r ya no vale */
 static volatile int64_t g_eq_t0_us = 0;             /* hora de la entrada (la rampa y el campo t) */
+
+/* ---- (fase 17) compensacion de la friccion (G2), estimador (G3) y x con
+ * el giro del cuerpo (G4). El teclado solo cambia estos tres valores (int y
+ * float alineado: escritura atomica); el resto es SOLO del lazo. ---- */
+static volatile int   g_f17_comp_on = 0;            /* tecla O: compensacion encendida (arranca APAGADA) */
+static volatile float g_f17_uf_v = 0.0f;            /* U_f (V): 8 / 9, o la fija una serie ARR de LAS DOS */
+static volatile int   g_f17_vel10 = 0;              /* tecla W: 1 = wrel del termino Kv por dx/dt de 10 pasadas */
+static volatile int   g_f17_uf_auto = 0;            /* 1 = U_f la ha puesto una serie ARR (para la linea) */
+static int            s_f17_lado = 0;               /* SOLO el lazo: signo de la compensacion (-1, 0, +1) */
+static float          s_f17_phi[F17_VEL_PASADAS + 1];   /* SOLO el lazo: angulo medio de rueda (rad, + adelante) */
+static int64_t        s_f17_t[F17_VEL_PASADAS + 1];     /* ... y la hora de su pasada */
+static int            s_f17_n = 0;                  /* muestras validas en el anillo (0 al entrar) */
+static int            s_f17_i = 0;                  /* siguiente posicion del anillo */
+static float          s_f17_pitch0_gr = 0.0f;       /* pitch de la primera pasada de la tirada (G4) */
+static bool           s_f17_pitch0_ok = false;
+
+/* ---- (fase 17, G1) ensayo de arranque. Lo arranca aplicar_orden (tarea del
+ * lazo) y lo lleva arr_pasada() en la misma tarea; la de informe lee los
+ * resultados al llegar cada aviso, dentro de mux_lazo. ---- */
+typedef struct {
+    int8_t  sentido;              /* +1 adelante, -1 atras */
+    float   u_arr;                /* V a la que arranco (-1 = no arranco hasta ARR_UQ_MAX_V) */
+    float   t_arr_s;              /* s desde el principio de la rampa hasta que arranco */
+    float   u_par;                /* V a la que se paro al bajar (-1 = no aplica) */
+    float   ruido_w;              /* |wrel| maximo en el segundo a 0 V de antes (rad/s) */
+    float   giro_gr;              /* giro total de la rampa (grados, + adelante) */
+} arr_rampa_t;
+typedef struct {
+    volatile int activo;          /* 1 = serie en marcha */
+    int      objetivo;            /* ARR_OBJ_FOC1 / FOC2 / LAS_DOS */
+    int      k;                   /* rampa en curso (0..ARR_N-1) */
+    int      fase;                /* 0 reposo a 0 V, 1 sube, 2 baja */
+    int      pasos;               /* escalones: u = pasos x ARR_PASO_V */
+    int64_t  t_fase_us, t_paso_us, t_rampa_us;
+    float    a_serie, a_rampa, a_mitad;   /* angulos (rad, + adelante) */
+    bool     mitad_ok;
+    float    ruido;
+    uint8_t  motivo_fin;          /* 0 completa, 1 ESPACIO o corte, 2 recorrido */
+    float    giro_serie_gr;       /* recorrido al acabar (grados) */
+    arr_rampa_t r[ARR_N];
+} arr_t;
+static arr_t ARR;
+static volatile int g_arr_obj = ARR_OBJ_FOC1;       /* tecla Z: lo que ensayara la siguiente M */
+static const char *const ARR_NOMBRE[3] = { "FOC1", "FOC2", "LAS DOS" };
 static float          g_eq_pos0[2] = { 0.0f, 0.0f };/* shaft_angle de cada rueda al entrar (rad) */
 static volatile int64_t g_eq_caida_desde_us = 0;    /* desde cuando |pitch - theta0| > 20 gr (0 = no) */
 static volatile int64_t g_eq_sat_desde_us = 0;      /* desde cuando |u_avance| >= 0,98 x 2,8 V (0 = no) */
@@ -1367,6 +1498,9 @@ typedef struct {
     float    x_cm, xref_cm;                        /* (fase 16) posicion y referencia en la ULTIMA pasada */
     float    dx_max_cm, dx_sum2;                   /* (fase 16) |x - x_ref| maximo y suma de cuadrados */
     uint32_t n_th0_tope;                           /* (fase 16) pasadas con theta0 en su tope de 8 gr */
+    float    uc_sum;                               /* (fase 17) suma de u_comp (V) */
+    uint32_t n_comp;                               /* (fase 17) pasadas con la compensacion empujando (signo != 0) */
+    uint32_t comp_cambios;                         /* (fase 17) cambios del signo de la compensacion (0 -> +-1, +1 <-> -1) */
 } eqv_t;
 static eqv_t EQV;                                  /* ventana de la linea EQ (mux_lazo) */
 static eqv_t EQS;                                  /* sesion entera (mux_lazo) */
@@ -1380,6 +1514,8 @@ typedef struct {
     float   kp, kd, kv, th0;
     int     pos_on, pos_signo;    /* (fase 16) termino de posicion al cerrar */
     float   pos_kx, pos_kxd, pos_th0_base;
+    int     comp_on, vel10;       /* (fase 17) configuracion al cerrar */
+    float   uf;
 } eqfin_t;
 static eqfin_t EQF;
 
@@ -1568,6 +1704,7 @@ static const char *texto_eq_rechazo(uint8_t m)
     case EQRZ_T_ERR:      return "el robot no esta quieto: |pitch - theta0| tiene que ser < 1 gr para disparar (valor = err en gr)";
     case EQRZ_POS_OFF:    return "el escalon E solo con el termino de posicion encendido (X)";
     case EQRZ_POS_SEG:    return "todavia no ha acabado el seguimiento anterior (escalon o pulso): espera a la linea EQ POS";
+    case EQRZ_ARR:        return "hay un ensayo de arranque en marcha (M): espera a la linea ARR FIN";
     default:              return "?";
     }
 }
@@ -1592,6 +1729,8 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_SIN_CAL:         return "no hay una calibracion buena de los DOS motores en esta sesion: pulsa c primero";
     case RZ_EQ:              return "en EQUILIBRIO no se acepta esta tecla (solo ESPACIO, q, f F d D y Y, A G, T U, m, j, u, z, h): sal con q o ESPACIO";
     case RZ_R_EN_MARCHA:     return "hay una medida r en marcha (3 s): espera a la linea EQ r";
+    case RZ_ARR:             return "hay un ensayo de arranque en marcha (M): solo vale ESPACIO; espera a la linea ARR FIN";
+    case RZ_ARR_ESTADO:      return "el ensayo de arranque (M) va en LAZO y FUERA del equilibrio, sin ensayo ni bloqueo: i, s, g primero (o q para salir)";
     default:                 return "?";
     }
 }
@@ -1924,6 +2063,9 @@ static void eq_cerrar(uint8_t motivo)
     EQF.pos_kx = EQ_KX[g_pos_kx_idx];
     EQF.pos_kxd = pos_kxd_actual();
     EQF.pos_th0_base = g_pos_th0_base;
+    EQF.comp_on = g_f17_comp_on;          /* (fase 17) */
+    EQF.uf      = g_f17_uf_v;
+    EQF.vel10   = g_f17_vel10;
     portEXIT_CRITICAL(&mux_lazo);
     if (g_pos_on) {
         g_eq_th0_gr = g_pos_th0_base;
@@ -1943,6 +2085,9 @@ typedef struct {
     uint32_t lat_us;              /* (fase 15) despertar de la tarea de la IMU */
     float    x_cm, xref_cm;       /* (fase 16) posicion y referencia */
     bool     th0_tope;            /* (fase 16) theta0 en su tope de 8 gr */
+    float    ucomp;               /* (fase 17) u_comp de esta pasada (V) */
+    bool     comp_activa;         /* (fase 17) la compensacion empuja (O encendida y signo != 0) */
+    bool     comp_cambio;         /* (fase 17) el signo de la compensacion ha cambiado a +-1 */
 } eq_pasada_t;
 
 static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
@@ -1983,6 +2128,182 @@ static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc
     if (fabsf(dx) > v->dx_max_cm) v->dx_max_cm = fabsf(dx);
     v->dx_sum2 += dx * dx;
     if (p->th0_tope) v->n_th0_tope++;
+    v->uc_sum += p->ucomp;                /* (fase 17) */
+    if (p->comp_activa) v->n_comp++;
+    if (p->comp_cambio) v->comp_cambios++;
+}
+
+/* ===================== (FASE 17, G1) Ensayo de arranque =====================
+ * Rampa de Uq a escalones de 20 mV en una rueda (en el aire) o en las dos (en
+ * el suelo), en modo par, desde la tarea del lazo. Nada de imprimir aqui: cada
+ * rampa cerrada deja su resultado en ARR.r[k] (dentro de mux_lazo) y un aviso.
+ * Los angulos y velocidades van con el signo "adelante" de cada rueda (s_i),
+ * asi que + es siempre hacia delante del robot. shaft_angle / shaft_velocity
+ * son los de la pasada anterior (los actualiza move()), como en la ley. */
+static inline bool arr_usa(int i)
+{
+    return ARR.objetivo == ARR_OBJ_LAS_DOS || ARR.objetivo == i;
+}
+
+static float arr_angulo(void)
+{
+    const float a0 = (float)g_eq_signo[0] * MOT[0]->shaft_angle;
+    const float a1 = (float)g_eq_signo[1] * MOT[1]->shaft_angle;
+    if (ARR.objetivo == ARR_OBJ_FOC1) return a0;
+    if (ARR.objetivo == ARR_OBJ_FOC2) return a1;
+    return 0.5f * (a0 + a1);
+}
+
+static float arr_vel(void)
+{
+    const float w0 = (float)g_eq_signo[0] * MOT[0]->shaft_velocity;
+    const float w1 = (float)g_eq_signo[1] * MOT[1]->shaft_velocity;
+    if (ARR.objetivo == ARR_OBJ_FOC1) return w0;
+    if (ARR.objetivo == ARR_OBJ_FOC2) return w1;
+    return 0.5f * (w0 + w1);
+}
+
+/* Uq de los motores del ensayo: u >= 0 y el sentido de la rampa en curso */
+static void arr_mandar(float u)
+{
+    const float sentido = (ARR.k % 2 == 0) ? 1.0f : -1.0f;      /* + - + - + - */
+    for (int i = 0; i < 2; i++) {
+        if (arr_usa(i)) MOT[i]->target = (float)g_eq_signo[i] * sentido * u;
+    }
+}
+
+/* Acaba la serie: los motores del ensayo vuelven a modo angulo sujetando
+ * donde estan (como al salir del equilibrio), y si era una serie COMPLETA de
+ * LAS DOS fija U_f = media de las tensiones de PARADA (cabecera G2). Lo llama
+ * arr_pasada() y parar_todo() (ESPACIO o cualquier corte), los dos en la
+ * tarea del lazo. */
+static void arr_acabar(uint8_t motivo)
+{
+    if (!ARR.activo) return;
+    for (int i = 0; i < 2; i++) {
+        if (!arr_usa(i)) continue;
+        BLDCMotor *m = MOT[i];
+        m->target = 0.0f;
+        m->controller = MotionControlType::angle;
+        m->target = m->shaft_angle;                      /* sujeta donde esta, sin salto */
+        m->PID_velocity.reset();
+        m->P_angle.reset();
+        fijar_uq_max(m, UQ_ESCALON[ESCALON_CONTINUO]);
+        g_base[i] = m->shaft_angle;                      /* la referencia de 'a' y de la linea M, como en eq_cerrar */
+    }
+    portENTER_CRITICAL(&mux_lazo);
+    ARR.motivo_fin = motivo;
+    ARR.giro_serie_gr = (arr_angulo() - ARR.a_serie) * RAD_A_GRADOS;
+    ARR.activo = 0;
+    portEXIT_CRITICAL(&mux_lazo);
+    if (motivo == 0 && ARR.objetivo == ARR_OBJ_LAS_DOS) {
+        float suma = 0.0f;
+        int n = 0;
+        for (int k = 0; k < ARR_N; k++) {
+            if (ARR.r[k].u_par >= 0.0f) { suma += ARR.r[k].u_par; n++; }
+        }
+        if (n > 0) {
+            float uf = suma / (float)n;
+            if (uf > F17_UF_MAX_V) uf = F17_UF_MAX_V;
+            g_f17_uf_v = uf;
+            g_f17_uf_auto = 1;
+        }
+    }
+    avisar(AV_ARR_FIN, ARR.objetivo, motivo, 0.0f);
+}
+
+/* Cierra la rampa k (resultado en ARR.r[k]) y pasa a la siguiente, o acaba */
+static void arr_cerrar_rampa(float phi)
+{
+    portENTER_CRITICAL(&mux_lazo);
+    ARR.r[ARR.k].giro_gr = (phi - ARR.a_rampa) * RAD_A_GRADOS;
+    portEXIT_CRITICAL(&mux_lazo);
+    avisar(AV_ARR_RAMPA, ARR.objetivo, (uint8_t)ARR.k, 0.0f);
+    ARR.k++;
+    ARR.pasos = 0;
+    arr_mandar(0.0f);
+    if (ARR.k >= ARR_N) {
+        arr_acabar(0);
+        return;
+    }
+    ARR.fase = 0;                                         /* 1 s a 0 V antes de la siguiente */
+    ARR.t_fase_us = esp_timer_get_time();
+    ARR.ruido = 0.0f;
+}
+
+/* Una pasada del ensayo (en el lazo, ANTES de loopFOC()/move()) */
+static void arr_pasada(int64_t ahora)
+{
+    if (!ARR.activo) return;
+    const float phi = arr_angulo();
+    const float w = arr_vel();
+    /* Corte de recorrido de la serie: 720 gr (0,50 m) desde el principio */
+    if (fabsf(phi - ARR.a_serie) * RAD_A_GRADOS > ARR_RECORRIDO_GR) {
+        arr_mandar(0.0f);
+        arr_acabar(2);
+        return;
+    }
+    const int64_t paso_us = (int64_t)ARR_PASO_MS * 1000;
+    arr_rampa_t *r = &ARR.r[ARR.k];
+    switch (ARR.fase) {
+    case 0:                                               /* reposo a 0 V: ruido de wrel */
+        if (fabsf(w) > ARR.ruido) ARR.ruido = fabsf(w);
+        if (ahora - ARR.t_fase_us >= (int64_t)ARR_REPOSO_MS * 1000) {
+            portENTER_CRITICAL(&mux_lazo);
+            r->sentido = (ARR.k % 2 == 0) ? 1 : -1;
+            r->ruido_w = ARR.ruido;
+            r->u_arr = -1.0f;
+            r->u_par = -1.0f;
+            r->t_arr_s = 0.0f;
+            portEXIT_CRITICAL(&mux_lazo);
+            ARR.fase = 1;
+            ARR.t_fase_us = ARR.t_rampa_us = ARR.t_paso_us = ahora;
+            ARR.a_rampa = phi;
+            ARR.pasos = 1;                                /* primer escalon: 20 mV */
+        }
+        break;
+    case 1:                                               /* sube */
+        if (fabsf(phi - ARR.a_rampa) * RAD_A_GRADOS >= ARR_GIRA_GR) {
+            /* ARRANCA: se apunta la tension de este escalon y se baja YA */
+            portENTER_CRITICAL(&mux_lazo);
+            r->u_arr = (float)ARR.pasos * ARR_PASO_V;
+            r->t_arr_s = (float)(ahora - ARR.t_rampa_us) / 1e6f;
+            portEXIT_CRITICAL(&mux_lazo);
+            ARR.fase = 2;
+            ARR.pasos--;
+            ARR.t_paso_us = ahora;
+            ARR.mitad_ok = false;
+        } else if (ahora - ARR.t_paso_us >= paso_us) {
+            ARR.pasos++;
+            ARR.t_paso_us = ahora;
+            if ((float)ARR.pasos * ARR_PASO_V > ARR_UQ_MAX_V + 0.001f) {   /* NO ARRANCA hasta el tope */
+                arr_cerrar_rampa(phi);
+                return;
+            }
+        }
+        break;
+    case 2:                                               /* baja */
+        if (!ARR.mitad_ok && ahora - ARR.t_paso_us >= paso_us / 2) { ARR.a_mitad = phi; ARR.mitad_ok = true; }
+        if (ahora - ARR.t_paso_us >= paso_us) {
+            const bool quieta = ARR.mitad_ok && fabsf(phi - ARR.a_mitad) * RAD_A_GRADOS < ARR_QUIETO_GR;
+            if (quieta || ARR.pasos <= 0) {
+                /* SE PARA con la tension de este escalon (0 V = sigue girando
+                 * hasta el final de la rampa: la inercia, no la friccion) */
+                portENTER_CRITICAL(&mux_lazo);
+                r->u_par = (float)ARR.pasos * ARR_PASO_V;
+                portEXIT_CRITICAL(&mux_lazo);
+                arr_cerrar_rampa(phi);
+                return;
+            }
+            ARR.pasos--;
+            ARR.t_paso_us = ahora;
+            ARR.mitad_ok = false;
+        }
+        break;
+    default:
+        break;
+    }
+    arr_mandar((float)ARR.pasos * ARR_PASO_V);
 }
 
 static void parar_todo(void)
@@ -1990,6 +2311,7 @@ static void parar_todo(void)
     motor1.disable();      /* PWM a 0 y EN a 0 (BLDCMotor.cpp:103-111) */
     motor2.disable();
     g_pico_queda_s = 0;
+    arr_acabar(1);         /* (fase 17) un ensayo de arranque en marcha se da por cortado */
     if (g_bloqueo) {       /* un bloqueo en marcha se da por cancelado */
         portENTER_CRITICAL(&mux_lazo);
         BLQ.ms = (int)((esp_timer_get_time() - BLQ.t0_us) / 1000);
@@ -2072,15 +2394,41 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
 
     /* 2. Ruedas respecto al cuerpo (+ = rodando adelante): el signo de cada
      *    rueda lo midio r, asi que s_i x w_i es "cuanto rueda adelante" */
-    const float w_rel = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
+    const float w_rel_lib = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
+    /* 2a. (fase 17, cabecera G3) La misma velocidad como dx/dt sobre 10
+     *     pasadas: phi = angulo medio de rueda respecto al cuerpo (rad, +
+     *     adelante) en un anillo de 11 muestras; con el anillo lleno, la mas
+     *     vieja es la de hace 10 pasadas. Se llena siempre (para poder cambiar
+     *     con W en marcha); hasta que esta lleno (~36 ms tras entrar, dentro
+     *     de la rampa de 500 ms) se usa la de la libreria. */
+    const float phi = 0.5f * (s0 * MOT[0]->shaft_angle + s1 * MOT[1]->shaft_angle);
+    float w_rel_10 = w_rel_lib;
+    {
+        const int viejo = (s_f17_i + 1) % (F17_VEL_PASADAS + 1);
+        s_f17_phi[s_f17_i] = phi;
+        s_f17_t[s_f17_i] = ahora;
+        s_f17_i = viejo;
+        if (s_f17_n < F17_VEL_PASADAS + 1) s_f17_n++;
+        if (s_f17_n == F17_VEL_PASADAS + 1) {
+            const float dt10 = (float)(ahora - s_f17_t[viejo]) / 1e6f;
+            if (dt10 > 0.0f) w_rel_10 = (phi - s_f17_phi[viejo]) / dt10;
+        }
+    }
+    /*     La que usa la ley (tecla W). La compensacion (4c) usa SIEMPRE la de
+     *     la libreria: asi G2 y G3 son dos variables separadas. */
+    const float w_rel = g_f17_vel10 ? w_rel_10 : w_rel_lib;
     /* 3. Rueda respecto al SUELO: la rueda gira con el cuerpo (gy) mas lo que
      *    gira respecto a el. Pitch + y rodar adelante son el mismo sentido de
      *    giro alrededor del eje y del robot (izquierda), por eso se suman. */
     const float w_s = w_rel + f.gy;
     /* 3a. (fase 16) Posicion x (cm, + = adelante, 0 al entrar) y su
-     *     velocidad v = r x wrel (cm/s). Es posicion MUERTA (cabecera P1). */
-    const float x_cm = 100.0f * EQ_RUEDA_R_M * 0.5f * (av[0] + av[1]) / RAD_A_GRADOS;
-    const float v_cms = 100.0f * EQ_RUEDA_R_M * w_rel;
+     *     velocidad v = r x wrel (cm/s). Es posicion MUERTA (cabecera P1).
+     *     (fase 17, G4) x suma el giro del cuerpo desde la primera pasada de
+     *     la tirada, por la misma razon que ws suma gy: r x (pitch - pitch0),
+     *     0,7 mm por grado. v (solo para Kxd, apagado) sigue con la libreria. */
+    if (!s_f17_pitch0_ok) { s_f17_pitch0_gr = f.pitch_gr; s_f17_pitch0_ok = true; }
+    const float x_cm = 100.0f * EQ_RUEDA_R_M * (0.5f * (av[0] + av[1]) + (f.pitch_gr - s_f17_pitch0_gr)) / RAD_A_GRADOS;
+    const float v_cms = 100.0f * EQ_RUEDA_R_M * w_rel_lib;
     g_pos_x_cm = x_cm;
     /*     Peticiones del teclado: X (encender / apagar el termino), R (x_ref
      *     aqui) y E (escalon de +5 cm). Se aplican aqui, que es donde se sabe
@@ -2179,6 +2527,23 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     /* 4b. (fase 15) Pulso de par (tecla T): +A voltios los primeros 150 ms,
      *     ANTES del recorte (el total nunca pasa del techo). */
     if (PUL.estado == 1 && (ahora - PUL.t0_us) < (int64_t)EQ_PULSO_MS * 1000) u_avance += PUL.amp;
+    /* 4c. (fase 17, cabecera G2) Compensacion de la friccion: un AVANCE
+     *     u_comp = U_f x signo(wrel), no un lazo (no cambia Kv). El signo es el
+     *     de wrel de la libreria (rueda respecto al cuerpo), con zona muerta e
+     *     histeresis: toma signo por encima de 0,15 rad/s y vuelve a 0 por
+     *     debajo de 0,075, para que en reposo no castanetee. Con la rueda
+     *     parada no empuja: compensa la friccion de RODAR (la de parada de la
+     *     serie ARR), no la de arranque. Lleva la rampa de entrada (frac). El
+     *     estado del signo corre siempre; solo empuja con la tecla O. */
+    int lado = s_f17_lado;
+    if (w_rel_lib > F17_ZM_ENTRA_RAD_S)       lado = +1;
+    else if (w_rel_lib < -F17_ZM_ENTRA_RAD_S) lado = -1;
+    else if (fabsf(w_rel_lib) < F17_ZM_SALE_RAD_S) lado = 0;
+    const bool comp_on = (g_f17_comp_on != 0);
+    const bool comp_cambio = comp_on && (lado != s_f17_lado) && (lado != 0);
+    s_f17_lado = lado;
+    const float u_comp = comp_on ? g_f17_uf_v * (float)lado * frac : 0.0f;
+    const float u_pedida = u_avance + u_comp;     /* lo que se pide antes del recorte */
     /* 5. (27/10/2026) Sujecion de rumbo: las dos ruedas tienen que avanzar
      *    lo mismo. a_d y w_d: mitad de la diferencia FOC1 - FOC2 en el sentido
      *    "adelante" de cada rueda. Si FOC1 va por delante, u_giro < 0. */
@@ -2193,7 +2558,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     }
     /* 6. Techo con rampa de 500 ms desde la entrada, y recorte */
     const float techo = EQ_TECHO_V * frac;
-    float u = u_avance;
+    float u = u_pedida;                           /* (fase 17) = u_avance + u_comp (u_comp = 0 sin O) */
     if (u >  techo) u =  techo;
     if (u < -techo) u = -techo;
     /* 7. A cada motor, con su signo (Uq en voltios: modo torque). Cada motor
@@ -2207,7 +2572,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     MOT[1]->target = s1 * c1;
 
     /* 8. Lo que se cuenta (se suma al final de la pasada) */
-    const bool sat = fabsf(u_avance) >= EQ_SAT_FRAC * EQ_TECHO_V;
+    const bool sat = fabsf(u_pedida) >= EQ_SAT_FRAC * EQ_TECHO_V;   /* (fase 17) con la compensacion; sin O es u_avance */
     bool cruce = false;                     /* cruce por cero con histeresis de +-0,3 gr */
     if (err_gr > EQ_CRUCE_HIST_GR) {
         if (s_eq_cruce_lado < 0) cruce = true;
@@ -2232,6 +2597,9 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     p->x_cm    = x_cm;                    /* (fase 16) */
     p->xref_cm = g_pos_xref_cm;
     p->th0_tope = th0_tope;
+    p->ucomp   = u_comp;                  /* (fase 17) */
+    p->comp_activa = comp_on && lado != 0;
+    p->comp_cambio = comp_cambio;
 
     /* (fase 15) Registro del pulso: t y err de cada pasada durante 4 s, el
      * |u| maximo y las pasadas en el techo. Al acabar, a la tarea de informe. */
@@ -2287,6 +2655,7 @@ static uint8_t eq_entrar(int est, float *valor)
     if (est != EST_LAZO) return EQRZ_NO_LAZO;
     if (g_ensayo)        return EQRZ_ENSAYO;
     if (g_bloqueo)       return EQRZ_BLOQUEO;
+    if (ARR.activo)      return EQRZ_ARR;                /* (fase 17) */
     if (g_eq_signo[0] == 0 || g_eq_signo[1] == 0) return EQRZ_SIN_SIGNOS;
     for (int i = 0; i < 2; i++) {
         if ((int)MOT[i]->sensor_direction != g_eq_dir_r[i]) return EQRZ_SENTIDO;
@@ -2328,6 +2697,12 @@ static uint8_t eq_entrar(int est, float *valor)
     s_pos_i_ult_us = 0;
     s_pos_ref_visto = g_pos_ref_pide;
     s_pos_esc_visto = g_pos_esc_pide;
+    /* (fase 17) anillo de dx/dt vacio, compensacion sin signo y pitch0 de G4
+     * por tomar (lo toma la primera pasada) */
+    s_f17_n = 0;
+    s_f17_i = 0;
+    s_f17_lado = 0;
+    s_f17_pitch0_ok = false;
     portENTER_CRITICAL(&mux_lazo);
     memset(&EQV, 0, sizeof(EQV));
     memset(&EQS, 0, sizeof(EQS));
@@ -2659,6 +3034,7 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         switch (o) {
         case ORD_SUBIR: case ORD_BAJAR: case ORD_OBJ: case ORD_ENSAYO:
         case ORD_BLOQUEO1: case ORD_BLOQUEO2: case ORD_PERIODO: case ORD_P_BAJA: case ORD_P_SUBE:
+        case ORD_ARR:                                    /* (fase 17) */
         case ORD_CALIBRAR: case ORD_LINEALIDAD: case ORD_MEDIR_TABLA: case ORD_GRABAR_TABLA:
         case ORD_GRABAR_NVS: case ORD_BORRAR_NVS: case ORD_GRABAR_CAL:
         case ORD_SERVO_ENGANCHAR: case ORD_SERVO_LENTO: case ORD_SERVO_RAPIDO:
@@ -2678,6 +3054,13 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
      * no se arranca ni se mueve ningun motor. */
     if (EQR.activo && (o == ORD_ARRANCAR || o == ORD_CALIBRAR || o == ORD_LINEALIDAD || o == ORD_MEDIR_TABLA)) {
         avisar(AV_RECHAZO, -1, RZ_R_EN_MARCHA, 0);
+        return;
+    }
+    /* (fase 17) Con el ensayo de arranque en marcha solo vale ESPACIO (y el
+     * vigilante, que no toca los motores): cualquier otra orden cambiaria el
+     * target o el modo de un motor que esta en modo par. */
+    if (ARR.activo && o != ORD_PARAR && o != ORD_VIGILANTE) {
+        avisar(AV_RECHAZO, -1, RZ_ARR, 0);
         return;
     }
 
@@ -2982,6 +3365,33 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         avisar(AV_VIGILANTE, -1, 0, 0);
         break;
 
+    case ORD_ARR: {
+        /* (fase 17, cabecera G1) Tecla M: ensayo de arranque de lo que diga
+         * la tecla Z (FOC1, FOC2 o LAS DOS). En LAZO, fuera del equilibrio,
+         * sin ensayo de 10 min ni bloqueo. Los motores del ensayo pasan a modo
+         * par con 0 V (el otro, en una rueda sola, sigue sujetando en angulo). */
+        if (est != EST_LAZO || s_eq_sesion || g_ensayo || g_bloqueo) { avisar(AV_RECHAZO, -1, RZ_ARR_ESTADO, 0); break; }
+        g_escalon = ESCALON_CONTINUO;                    /* fuera el pico de 4,2 V si lo hubiera */
+        g_pico_queda_s = 0;
+        portENTER_CRITICAL(&mux_lazo);
+        memset((void *)&ARR, 0, sizeof(ARR));
+        ARR.objetivo = g_arr_obj;
+        portEXIT_CRITICAL(&mux_lazo);
+        for (int i = 0; i < 2; i++) {
+            BLDCMotor *m = MOT[i];
+            fijar_uq_max(m, UQ_ESCALON[ESCALON_CONTINUO]);   /* 2,8 V: la rampa nunca pasa de 1,5 */
+            if (!arr_usa(i)) continue;
+            m->target = 0.0f;                            /* 0 V antes de cambiar de modo: sin golpe */
+            m->controller = MotionControlType::torque;   /* torque_controller sigue en voltage (ARMAR) */
+        }
+        ARR.a_serie = arr_angulo();
+        ARR.fase = 0;
+        ARR.t_fase_us = esp_timer_get_time();
+        ARR.activo = 1;
+        avisar(AV_ARR_INI, ARR.objetivo, 0, 0.0f);
+        break;
+    }
+
     case ORD_BLOQUEO1:
     case ORD_BLOQUEO2: {
         if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); break; }
@@ -3108,6 +3518,8 @@ static void tarea_lazo(void *arg)
             /* (fase 14) LA LEY DE EQUILIBRIO, antes de loopFOC()/move(): deja
              * en target la Uq de cada motor (y puede cortar). */
             if (s_eq_sesion && g_eq) eq_ley(t0, &eqp);
+            /* (fase 17) el ensayo de arranque, tambien antes de loopFOC()/move() */
+            arr_pasada(t0);
 
             /* ---- EL DESGLOSE: cada trozo con sus marcas de esp_timer ---- */
             for (int i = 0; i < 2; i++) {
@@ -3158,7 +3570,9 @@ static void tarea_lazo(void *arg)
                 BLDCMotor *m = MOT[i];
                 const float err = m->target - m->shaft_angle;
                 const float lim_err = g_bloqueo ? CORTE_ERR_BLOQUEO_RAD : CORTE_ERR_RAD;
-                if (!s_eq_sesion && fabsf(err) > lim_err) {
+                /* (fase 17) el motor del ensayo de arranque va en modo par: su
+                 * target son voltios, no un angulo; no se mira su error */
+                if (!s_eq_sesion && !(ARR.activo && arr_usa(i)) && fabsf(err) > lim_err) {
                     cortar(i, CORTE_ERROR, err * RAD_A_GRADOS);
                 } else if (ENC[i]->seguidos >= CORTE_I2C_SEGUIDAS) {
                     cortar(i, CORTE_I2C, (float)ENC[i]->seguidos);
@@ -3986,10 +4400,17 @@ static void imprimir_pulso(void)
 
 /* (fase 16) Texto del modo de posicion para las lineas EQ (ENTRA, n, FIN):
  * "EXPLICITO Kx .. Kxd .. signo .." o "auto-th0 .." (el theta0 automatico). */
-static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo)
+static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo, int comp_on, float uf, int vel10)
 {
-    if (on) snprintf(b, n, "EXPLICITO Kx %.2f gr/cm Kxd %.3f gr/(cm/s) signo %+d", (double)kx, (double)kxd, signo);
-    else    snprintf(b, n, "auto-th0 %.1f (termino de posicion apagado)", (double)EQ_TRIM[g_eq_trim_idx]);
+    /* (fase 17) detras, la configuracion de G2 y G3: "/ comp on Uf 0.18 V / vel 10p"
+     * (sin '|', para no romper el ultimo campo que lee el filtro del monitor) */
+    int l;
+    if (on) l = snprintf(b, n, "EXPLICITO Kx %.2f gr/cm Kxd %.3f gr/(cm/s) signo %+d", (double)kx, (double)kxd, signo);
+    else    l = snprintf(b, n, "auto-th0 %.1f (termino de posicion apagado)", (double)EQ_TRIM[g_eq_trim_idx]);
+    if (l > 0 && (size_t)l < n) {
+        snprintf(b + l, n - (size_t)l, " / comp %s Uf %.2f V / vel %s", comp_on ? "on" : "off", (double)uf,
+                 vel10 ? "10p" : "lib");
+    }
 }
 
 /* (fase 16) Linea EQ POS k: el seguimiento de la posicion tras un escalon E
@@ -4001,8 +4422,8 @@ static void imprimir_seg(void)
     portENTER_CRITICAL(&mux_lazo);
     s = SEG;
     portEXIT_CRITICAL(&mux_lazo);
-    char pos[96];
-    texto_pos(pos, sizeof(pos), s.pos_on, s.kx, s.kxd, s.signo);
+    char pos[144];
+    texto_pos(pos, sizeof(pos), s.pos_on, s.kx, s.kxd, s.signo, g_f17_comp_on, g_f17_uf_v, g_f17_vel10);
     const char *motivo = (s.motivo_fin == 255) ? "cambio de modo o de referencia (X o R)" : texto_eq_motivo(s.motivo_fin);
     if (s.tipo == 0) {
         const char *ver;
@@ -4278,8 +4699,9 @@ static void imprimir_avisos(void)
                      (double)EQE.media, EQE.n, (double)EQE.desv, EQE.ok ? "" : "RECHAZADO: ", EQE.motivo);
             break;
         case AV_EQ_ENTRA: {
-            char pos[96];
-            texto_pos(pos, sizeof(pos), g_pos_pedido, EQ_KX[g_pos_kx_idx], pos_kxd_actual(), g_pos_signo);
+            char pos[144];
+            texto_pos(pos, sizeof(pos), g_pos_pedido, EQ_KX[g_pos_kx_idx], pos_kxd_actual(), g_pos_signo,
+                      g_f17_comp_on, g_f17_uf_v, g_f17_vel10);
             ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
                           "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s | ESPACIO para, q sale"
                           " | imu %d Hz | pulso T %+.1f V %d ms | x 0 cm xref 0 cm | pos %s",
@@ -4300,13 +4722,14 @@ static void imprimir_avisos(void)
             const float err_max = fmaxf(fabsf(s.err_min), fabsf(s.err_max));
             const float u_max   = fmaxf(fabsf(s.u_min), fabsf(s.u_max));
             const float vbat = g_bat_ultima;
-            char pos[96];
-            texto_pos(pos, sizeof(pos), f.pos_on, f.pos_kx, f.pos_kxd, f.pos_signo);
+            char pos[144];
+            texto_pos(pos, sizeof(pos), f.pos_on, f.pos_kx, f.pos_kxd, f.pos_signo, f.comp_on, f.uf, f.vel10);
             ESP_LOGW(TAG, "EQ FIN | motivo %s | dur %.1f s | Kp %.1f Kd %.2f Kv %.2f | th0 %+.2f | err rms %.2f max %.2f gr | "
                           "cruces/s %.1f | u rms %.2f max %.2f V | sat %.1f %% | ws media %+.1f rad/s | "
                           "av max FOC1 %.0f FOC2 %.0f gr | imu edad max %" PRIu32 " ms | dt max %" PRIu32 " us | "
                           "calc max %" PRIu32 " us | bat %.2f V | pasadas %" PRIu32
                           " | imu %d Hz | muestra max %.1f ms | lat max %" PRIu32 " us | auto-th0 %.1f"
+                          " | comp act %.0f %% cambios/s %.2f uc media %+.3f V"
                           " | dx max %.1f rms %.1f cm | x fin %+.1f xref %+.1f cm | th0 tope %" PRIu32 " | pos %s",
                      texto_eq_motivo(f.motivo), (double)f.dur_s, (double)f.kp, (double)f.kd, (double)f.kv,
                      (double)f.th0, (double)sqrtf(s.err_sum2 / nn), (double)(s.n ? err_max : 0.0f),
@@ -4316,6 +4739,9 @@ static void imprimir_avisos(void)
                      (double)s.av_max[0], (double)s.av_max[1], s.edad_max_us / 1000u, s.dt_max, s.calc_max,
                      (double)vbat, s.n, IMU_HZ_ESC[g_imu_hz_aplicada], (double)s.muestra_max_us / 1000.0,
                      s.lat_max_us, (double)EQ_TRIM[g_eq_trim_idx],
+                     (double)(100.0f * (float)s.n_comp / nn),
+                     (double)(f.dur_s > 0.0f ? (float)s.comp_cambios / f.dur_s : 0.0f),
+                     (double)(s.uc_sum / nn),
                      (double)s.dx_max_cm, (double)sqrtf(s.dx_sum2 / nn), (double)s.x_cm, (double)s.xref_cm,
                      s.n_th0_tope, pos);
             break;
@@ -4326,8 +4752,9 @@ static void imprimir_avisos(void)
             break;
         case AV_EQ_PULSO_INI:
             ESP_LOGW(TAG, "EQ T %" PRIu32 " INICIO | %+.1f V a las dos ruedas durante %d ms | t %.1f s desde la entrada | "
-                          "imu %d Hz | grabando %d s: NO toques el robot (solo la mano cerca)",
-                     PUL.k, (double)PUL.amp, EQ_PULSO_MS, (double)a.valor, PUL.imu_hz, EQ_PULSO_VENTANA_MS / 1000);
+                          "imu %d Hz | grabando %d s: NO toques el robot (solo la mano cerca) | comp %s Uf %.2f V / vel %s",
+                     PUL.k, (double)PUL.amp, EQ_PULSO_MS, (double)a.valor, PUL.imu_hz, EQ_PULSO_VENTANA_MS / 1000,
+                     g_f17_comp_on ? "on" : "off", (double)g_f17_uf_v, g_f17_vel10 ? "10p" : "lib");
             break;
         case AV_EQ_PULSO_FIN:
             imprimir_pulso();
@@ -4362,6 +4789,74 @@ static void imprimir_avisos(void)
             ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s)", (double)EQ_KP[g_eq_kp_idx],
                      (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx]);
             break;
+        case AV_ARR_INI:
+            /* (fase 17, G1) */
+            ESP_LOGW(TAG, "ARR INICIO | %s | %s | %d rampas (+ - + - + -) de 0 a %.2f V a %.0f mV cada %d ms, con %d ms a 0 V "
+                          "antes de cada una | arranca = %.0f gr de giro, se para = < %.0f gr en medio escalon | corte de "
+                          "recorrido %.0f gr | ESPACIO lo corta",
+                     ARR_NOMBRE[(a.motor >= 0 && a.motor < 3) ? a.motor : 0],
+                     a.motor == ARR_OBJ_LAS_DOS ? "EN EL SUELO, la mano encima y nada delante" : "EN EL AIRE, rueda libre",
+                     ARR_N, (double)ARR_UQ_MAX_V, (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, ARR_REPOSO_MS,
+                     (double)ARR_GIRA_GR, (double)ARR_QUIETO_GR, (double)ARR_RECORRIDO_GR);
+            break;
+        case AV_ARR_RAMPA: {
+            arr_rampa_t r;
+            const int k = (a.motivo < ARR_N) ? a.motivo : 0;
+            portENTER_CRITICAL(&mux_lazo);
+            r = ARR.r[k];
+            portEXIT_CRITICAL(&mux_lazo);
+            const char *nom = ARR_NOMBRE[(a.motor >= 0 && a.motor < 3) ? a.motor : 0];
+            if (r.u_arr < 0.0f) {
+                ESP_LOGW(TAG, "ARR %d | %s | sentido %+d | NO ARRANCA hasta %.2f V | ruido w reposo %.3f rad/s | giro %+.1f gr",
+                         k + 1, nom, (int)r.sentido, (double)ARR_UQ_MAX_V, (double)r.ruido_w, (double)r.giro_gr);
+            } else {
+                ESP_LOGW(TAG, "ARR %d | %s | sentido %+d | arranca %.3f V a %.2f s | para %.3f V%s | histeresis %.3f V | "
+                              "ruido w reposo %.3f rad/s | giro %+.1f gr",
+                         k + 1, nom, (int)r.sentido, (double)r.u_arr, (double)r.t_arr_s, (double)r.u_par,
+                         r.u_par <= 0.0f ? " (siguio girando hasta 0 V: inercia)" : "",
+                         (double)(r.u_arr - r.u_par), (double)r.ruido_w, (double)r.giro_gr);
+            }
+            break;
+        }
+        case AV_ARR_FIN: {
+            arr_t c;
+            portENTER_CRITICAL(&mux_lazo);
+            memcpy(&c, (const void *)&ARR, sizeof(c));
+            portEXIT_CRITICAL(&mux_lazo);
+            const int ob = (a.motor >= 0 && a.motor < 3) ? a.motor : 0;
+            char ua[96], up[96];
+            int la = 0, lp = 0;
+            float sa[2] = { 0, 0 }, sp[2] = { 0, 0 }, ruido = 0.0f;
+            int na[2] = { 0, 0 }, np[2] = { 0, 0 }, hechas = 0;
+            for (int k = 0; k < ARR_N && k < c.k; k++) {
+                const arr_rampa_t &r = c.r[k];
+                const int d = (r.sentido > 0) ? 0 : 1;
+                hechas++;
+                if (r.ruido_w > ruido) ruido = r.ruido_w;
+                if (r.u_arr >= 0.0f) { sa[d] += r.u_arr; na[d]++; la += snprintf(ua + la, sizeof(ua) - la, " %+.3f", (double)(r.sentido * r.u_arr)); }
+                else                 { la += snprintf(ua + la, sizeof(ua) - la, " %cNO", r.sentido > 0 ? '+' : '-'); }
+                if (r.u_par >= 0.0f) { sp[d] += r.u_par; np[d]++; lp += snprintf(up + lp, sizeof(up) - lp, " %+.3f", (double)(r.sentido * r.u_par)); }
+                else                 { lp += snprintf(up + lp, sizeof(up) - lp, " %c-", r.sentido > 0 ? '+' : '-'); }
+                if (la >= (int)sizeof(ua)) la = sizeof(ua) - 1;
+                if (lp >= (int)sizeof(up)) lp = sizeof(up) - 1;
+            }
+            if (la == 0) snprintf(ua, sizeof(ua), " -");
+            if (lp == 0) snprintf(up, sizeof(up), " -");
+            const char *fin = (c.motivo_fin == 0) ? "completa" :
+                              (c.motivo_fin == 2) ? "CORTADA por el recorrido de 720 gr" : "CORTADA (ESPACIO o corte)";
+            ESP_LOGW(TAG, "ARR FIN | %s | %s | rampas %d de %d | arranca [%s ] V | para [%s ] V | "
+                          "media arranca + %.3f - %.3f V | media para + %.3f - %.3f V | ruido w max %.3f rad/s | "
+                          "giro serie %+.0f gr | bat %.2f V",
+                     ARR_NOMBRE[ob], fin, hechas, ARR_N, ua, up,
+                     (double)(na[0] ? sa[0] / na[0] : -1.0f), (double)(na[1] ? sa[1] / na[1] : -1.0f),
+                     (double)(np[0] ? sp[0] / np[0] : -1.0f), (double)(np[1] ? sp[1] / np[1] : -1.0f),
+                     (double)ruido, (double)c.giro_serie_gr, (double)g_bat_ultima);
+            if (ob == ARR_OBJ_LAS_DOS && c.motivo_fin == 0) {
+                ESP_LOGW(TAG, "F17 comp | U_f %.3f V = media de las paradas de esta serie (8 / 9 lo cambian; O enciende "
+                              "la compensacion, ahora %s)", (double)g_f17_uf_v, g_f17_comp_on ? "ENCENDIDA" : "APAGADA");
+            }
+            break;
+        }
         case AV_CORTE:
             ESP_LOGE(TAG, "CORTE AUTOMATICO %s: %s (valor %.2f). Los dos motores deshabilitados. "
                           "Si el motor se embalo: BATERIA FUERA y trae el volcado", mot,
@@ -4465,7 +4960,8 @@ static void eq_linea(void)
                   "gy %+.3f rad/s | u %+.2f [%+.2f %+.2f] V techo %.2f sat %" PRIu32 " | ws %+.1f rad/s | "
                   "av FOC1 %+.0f FOC2 %+.0f gr | cruces %" PRIu32 " | imu edad max %" PRIu32 " ms | "
                   "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | "
-                  "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f int %+5.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | v %+5.1f cm/s | T %" PRIu32,
+                  "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f int %+5.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | v %+5.1f cm/s | "
+                  "comp %s Uf %.2f V uc %+.3f act %.0f %% | vel %s | T %" PRIu32,
              n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
              (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
              (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
@@ -4477,6 +4973,8 @@ static void eq_linea(void)
              g_pos_on ? "Kx" : "auto", (double)(g_pos_on ? EQ_KX[g_pos_kx_idx] : EQ_TRIM[g_eq_trim_idx]),
              (double)s_pos_int_gr, v.n_th0_tope,
              (SEG.estado == 1) ? SEG.k : (uint32_t)0, (double)s_pos_v_filt_cms,
+             g_f17_comp_on ? "on" : "off", (double)g_f17_uf_v, (double)(v.uc_sum / nn),
+             (double)(100.0f * (float)v.n_comp / nn), g_f17_vel10 ? "10p" : "lib",
              (PUL.estado == 1) ? PUL.k : (uint32_t)0);
 }
 
@@ -4613,6 +5111,9 @@ static void ayuda(void)
                   "K/J Kx sube/baja (0,01..0,4 gr/cm, arranca en 0,02) | B factor de Kxd 1/0/0,5 del critico | "
                   "S signo del termino (solo FUERA del equilibrio) | R xref = aqui | E escalon: xref = x + 5 cm "
                   "(con el termino encendido; linea EQ POS) | el pulso T tambien abre un seguimiento EQ POS de 10 s");
+    ESP_LOGI(TAG, "TECLAS FASE 17 (friccion y estimador): Z rueda del ensayo de arranque FOC1 / FOC2 / LAS DOS | "
+                  "M ensayo de arranque (en LAZO, fuera del equilibrio; lineas ARR) | O compensacion de friccion si/no | "
+                  "8 / 9 U_f baja / sube 20 mV | W estimador de wrel: libreria (0,05 s) / dx/dt 10 pasadas");
 }
 
 /* Fallo DELIBERADO para el ensayo de la red de seguridad (fase 12, criterio
@@ -4790,6 +5291,45 @@ static void tecla(char c)
         else if (!g_pos_on)       ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_OFF));
         else if (SEG.estado != 0) ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
         else g_pos_esc_pide = g_pos_esc_pide + 1;
+        break;
+    /* (fase 17) friccion y estimador. Z y M: ensayo de arranque (M va por la
+     * cola de ordenes: lo arranca el lazo). O, 8, 9 y W solo cambian un valor
+     * que el lazo lee (int / float: escritura atomica) y valen dentro y fuera
+     * del equilibrio; cada linea EQ dice la configuracion en vigor. */
+    case 'Z':
+        if (ARR.activo) {
+            ESP_LOGW(TAG, "ARR rueda RECHAZADO: hay un ensayo de arranque en marcha (espera a ARR FIN o ESPACIO)");
+        } else {
+            g_arr_obj = (g_arr_obj + 1) % 3;
+            ESP_LOGW(TAG, "ARR rueda | %s (%s) | M lanza la serie", ARR_NOMBRE[g_arr_obj],
+                     g_arr_obj == ARR_OBJ_LAS_DOS ? "EN EL SUELO: robot de pie, la mano encima, nada delante"
+                                                  : "EN EL AIRE: robot sobre los libros, rueda libre");
+        }
+        break;
+    case 'M': enviar(ORD_ARR); break;
+    case 'O':
+        g_f17_comp_on = !g_f17_comp_on;
+        ESP_LOGW(TAG, "F17 comp | compensacion de friccion %s | U_f %.3f V%s | zona muerta %.3f / %.3f rad/s",
+                 g_f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)g_f17_uf_v,
+                 g_f17_uf_auto ? " (de la serie ARR en el suelo)" : " (a mano)",
+                 (double)F17_ZM_ENTRA_RAD_S, (double)F17_ZM_SALE_RAD_S);
+        break;
+    case '8':
+    case '9': {
+        float uf = g_f17_uf_v + (c == '9' ? F17_UF_PASO_V : -F17_UF_PASO_V);
+        if (uf < 0.0f) uf = 0.0f;
+        if (uf > F17_UF_MAX_V) uf = F17_UF_MAX_V;
+        uf = roundf(uf / F17_UF_PASO_V) * F17_UF_PASO_V;   /* sin arrastrar el error de las sumas */
+        g_f17_uf_v = uf;
+        g_f17_uf_auto = 0;
+        ESP_LOGW(TAG, "F17 comp | U_f %.3f V (a mano) | compensacion %s", (double)uf,
+                 g_f17_comp_on ? "ENCENDIDA" : "APAGADA (O la enciende)");
+        break;
+    }
+    case 'W':
+        g_f17_vel10 = !g_f17_vel10;
+        ESP_LOGW(TAG, "F17 vel | estimador de wrel del termino Kv: %s",
+                 g_f17_vel10 ? "dx/dt sobre 10 pasadas (~36 ms)" : "libreria (filtro 0,05 s)");
         break;
     case ' ':
         /* (fase 14) PARADA QUE NO DEPENDE DEL LAZO (26 par. 5): los EN de los
@@ -5025,6 +5565,11 @@ extern "C" void app_main(void)
              (double)EQ_RUEDA_R_M, g_pos_pedido ? "ENCENDIDO" : "APAGADO", (double)EQ_KX[EQ_KX_INICIAL],
              (double)EQ_KXD_FACTOR[EQ_KXD_INICIAL], EQ_POS_SIGNO_INICIAL, (double)EQ_POS_TH0_MAX_GR,
              (double)EQ_POS_ESCALON_CM);
+    ESP_LOGI(TAG, "FRICCION Y ESTIMADOR (fase 17): ensayo de arranque Z / M a %.0f mV cada %d ms hasta %.2f V | "
+                  "compensacion O APAGADA, U_f %.2f V, zona muerta %.3f / %.3f rad/s | estimador W libreria | "
+                  "x con r x d(pitch)",
+             (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, (double)ARR_UQ_MAX_V, (double)g_f17_uf_v,
+             (double)F17_ZM_ENTRA_RAD_S, (double)F17_ZM_SALE_RAD_S);
     for (int i = 0; i < 2; i++) {
         ESP_LOGI(TAG, "pata %s: %s GPIO%d canal %d | limites %d..%d us (theta calc %+.1f..%+.1f) | nominal %d us "
                       "(theta calc %+.1f) | subir us %s | ancla 1500 us = -55 grados, %.2f us/grado",
