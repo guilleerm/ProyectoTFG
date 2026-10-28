@@ -7,6 +7,66 @@
  *  robot y la tabla de correccion de los encoders).
  * ===========================================================================
  *
+ *  FASE 18 - EL GIRO: RUMBO MANDADO (28/10/2026)
+ *  ---------------------------------------------------------------------------
+ *  El programa de la fase 17 (`95e3675`) sigue recuperable con
+ *  `git show 95e3675:src/main.cpp`. Sobre el punto de trabajo DECIDIDO
+ *  28/10/2026 (alumno), que ahora es el de ARRANQUE (no hace falta X, K ni O):
+ *  compensacion de friccion ENCENDIDA a 0,30 V, termino de posicion
+ *  ENCENDIDO con Kx 0,40 gr/cm, Kxd apagado, Kp 27 / Kd 3,0 / Kv 0,30, IMU a
+ *  100 Hz. No se toca nada de eso: solo cambia el u_giro.
+ *  R1) DE DONDE SALE EL RUMBO (leido en este fichero, no supuesto): el yaw es
+ *      el del informe SH2_ROTATION_VECTOR, que el BNO085 fusiona CON el
+ *      magnetometro (el que va sin magnetometro es el GAME_ROTATION_VECTOR,
+ *      que este programa no pide). O sea: no se integra solo del giroscopo;
+ *      lo que hay que medir es si deriva y si los imanes de los motores lo
+ *      tuercen. Para comparar, el programa integra ADEMAS gz (yaw_g, solo
+ *      giroscopo) y lo imprime en la linea I con la precision que da el
+ *      BNO085 al vector de rotacion (rv acc, gr, y su calidad 0-3).
+ *  R2) LA SUJECION DE RUMBO DE LA FASE 14 NO LEIA LA IMU: llevaba a 0 la
+ *      mitad de la diferencia de avance de las ruedas, a_d = (av1 - av2)/2.
+ *      En el log 261028-133858 el yaw del vector de rotacion sigue a a_d con
+ *      pendiente +0,323 (r2 0,99, 133 muestras de 1 s, residuo 0,66 gr rms):
+ *      INFERENCIA, rumbo = +0,323 a_d, o sea via ~ 2 r / 0,323 = 0,25 m y
+ *      FOC1 = rueda DERECHA (si FOC1 avanza mas, el robot gira a su
+ *      izquierda, yaw +). Con eso las ganancias de hoy (1,0 V/rad de a_d y
+ *      0,2 V/(rad/s)) equivalen a ~3,1 V/rad y ~0,6 V/(rad/s) de rumbo.
+ *  R3) LA LEY DEL GIRO (sustituye a la de la fase 14):
+ *        e_psi  = envolver180(psi - psi_ref)          [gr, CAMINO CORTO]
+ *        u_giro = -SIGNO x (Kpsi x e_psi + Kr x gz)    [V]
+ *        target_1 = s1 (u + u_giro),  target_2 = s2 (u - u_giro)
+ *      psi_ref = envolver180(psi_entrada + desfase), desfase de las teclas
+ *      0 / 3 / 4 / 5 / 6 = 0, +15 (izquierda), -15 (derecha), +45, -45 gr.
+ *      Un escalon es la DIFERENCIA entre dos desfases: 30 gr = 4 y luego 3;
+ *      90 gr = 6 y luego 5. El error va por el camino corto: un giro que
+ *      cruza +-180 no da la vuelta larga. SIGNO = EQ_GIRO_SIGNO (+1 = u_giro
+ *      positivo gira a la izquierda), de la inferencia R2: SE COMPRUEBA en el
+ *      banco con la serie GIRO de Z/M (ruedas en el aire) y con la tecla u.
+ *      Escaleras: Kpsi (C sube, V baja) y Kr (. sube, , baja); arrancan en
+ *      3,0 y 0,6, lo equivalente a la sujecion de hoy (R2).
+ *  R4) PRESUPUESTO: el equilibrio manda. |u| + |u_giro| <= techo: el u_giro
+ *      se recorta a min(0,8 V, techo - |u|), asi u llega entero a las dos
+ *      ruedas (antes se recortaba cada rueda por su lado y el recorte se
+ *      comia parte de u). Se cuenta en cada pasada si el giro va en su tope
+ *      de 0,8 V ('tope') o recortado por el presupuesto ('presu').
+ *  R5) FUENTE DEL RUMBO (tecla I, solo fuera del equilibrio): vector de
+ *      rotacion (de arranque) -> giroscopo integrado -> ruedas (+0,323 a_d,
+ *      la inferencia de R2). La amortiguacion es siempre Kr x gz.
+ *  R6) CORTES: CORTE_GIRO (diferencia de ruedas) pasa de 360 a 720 gr
+ *      (~116 gr de rumbo con R2): con 360 un giro mandado de +-45 + 10 % de
+ *      sobrepaso se quedaba a ~20 gr del corte. NUEVO CORTE_RUMBO: con la
+ *      sujecion encendida, |e_psi| mas de 30 gr por encima del minimo
+ *      desde el ultimo cambio de referencia durante 200 ms (signo del giro
+ *      al reves, o algo que lo engancha de lado).
+ *  R7) SEGUIMIENTO 'EQ GIRO k' (cada cambio de referencia): a los 6 s una
+ *      linea con la llegada a +-2 gr, el sobrepaso (gr y % del escalon), si
+ *      cruzo +-180, el pitch rms, u max, sat, tope y presu (%) y dx max; a
+ *      los 36 s 'EQ GIRO k SOSTENIDO' con |e_psi| max / rms / media de los
+ *      30 s, pitch rms y dx max. Otra referencia en los 6 primeros segundos
+ *      se rechaza; despues cierra el sostenido como INTERRUMPIDO.
+ *  R8) Linea viva EQ n: rumbo psi / ref / e, u_giro [min max], tope, presu,
+ *      Kpsi, Kr y el seguimiento en curso. EQ FIN: lo mismo de la sesion.
+ *
  *  FASE 17 - LA FRICCION DE RETENCION Y EL ESTIMADOR DE VELOCIDAD (28/10/2026)
  *  ---------------------------------------------------------------------------
  *  El programa de la fase 16 (`7aead03`) sigue recuperable con
@@ -734,7 +794,10 @@ static const float EQ_KV[] = { 0.0f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f };       
 #define EQ_SAT_FRAC        0.98f        /* "saturada" = |u_avance| >= 98 % del techo de 2,8 V */
 #define EQ_SAT_MS          300          /* saturada 300 ms seguidos: CORTE_SATURACION */
 #define EQ_RECORRIDO_GR    720.0f       /* una rueda > 720 gr desde la entrada (0,50 m con r 0,040 m): CORTE_RECORRIDO */
-#define EQ_DIFERENCIA_GR   360.0f       /* |avance FOC1 - avance FOC2| > 360 gr: CORTE_GIRO.
+#define EQ_DIFERENCIA_GR   720.0f       /* |avance FOC1 - avance FOC2| > 720 gr: CORTE_GIRO.
+                                         * CORREGIDO 28/10/2026 (fase 18, cabecera R6): era 360, que con
+                                         * la inferencia rumbo = 0,323 a_d son ~58 gr de rumbo; un giro
+                                         * mandado de +-45 gr lo rozaba. 720 = ~116 gr de rumbo.
                                          * CORREGIDO 27/10/2026: era 180. Sin control de giro el robot
                                          * gira libre hacia cualquier lado (FOC1 74/FOC2 254 y FOC1 198/
                                          * FOC2 18 en el mismo log 261027-204521) y el corte acababa la
@@ -778,7 +841,7 @@ static const float EQ_TRIM[] = { 0.0f, 0.2f, 0.4f, 0.8f };   /* (gr/s)/(rad/s) =
 #define EQ_RUEDA_R_M       0.040f
 static const float EQ_KX[] = { 0.01f, 0.02f, 0.05f, 0.10f, 0.20f, 0.30f, 0.40f };   /* gr / cm */
 #define EQ_N_KX            ((int)(sizeof(EQ_KX) / sizeof(EQ_KX[0])))
-#define EQ_KX_INICIAL      1            /* 0,02 gr/cm */
+#define EQ_KX_INICIAL      6            /* 0,40 gr/cm: DECIDIDO 28/10/2026 (alumno), fase 18. Era 1 (0,02) */
 /* (28/10/2026, banco) El critico del modelo es DEMASIADO para este robot: con
  * factor 1,0 y Kx 0,30 se cae (theta0 salta 12 gr en 0,6 s). La escalera de la
  * tecla B baja hasta 0,1 para poder meter amortiguamiento sin tumbar el lazo. */
@@ -836,6 +899,8 @@ static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x e
 #define ARR_OBJ_FOC1       0
 #define ARR_OBJ_FOC2       1
 #define ARR_OBJ_LAS_DOS    2
+#define ARR_OBJ_GIRO       3            /* (fase 18) las dos ruedas en sentidos opuestos: el signo de u_giro, EN EL AIRE */
+#define ARR_N_OBJ          4
 /* (fase 17, cabecera G2) Compensacion de la friccion */
 #define F17_UF_PASO_V      0.020f       /* teclas 8 / 9 */
 #define F17_UF_MAX_V       1.00f        /* tope de seguridad de U_f (elegido, no medido) */
@@ -854,9 +919,29 @@ static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x e
  * (las dos en el sentido "adelante" de cada rueda). Si FOC1 va por delante,
  * u_giro < 0: FOC1 empuja menos y FOC2 mas. Tope de 0,8 V, con la misma rampa
  * de entrada. Tecla G: encender / apagar. */
-#define EQ_GIRO_KP         1.0f         /* V/rad */
-#define EQ_GIRO_KD         0.2f         /* V/(rad/s) */
 #define EQ_GIRO_MAX_V      0.8f
+/* (fase 18, cabecera R3-R7) RUMBO MANDADO. La sujecion de arriba (a_d de las
+ * ruedas) se sustituye por un seguidor del rumbo con la IMU. */
+#define EQ_GIRO_SIGNO      (+1)         /* +1: u_giro positivo (FOC1 adelante, FOC2 atras) gira el robot a su
+                                         * IZQUIERDA (yaw +). INFERENCIA del log 261028-133858 (yaw / a_d =
+                                         * +0,323, r2 0,99): FOC1 es la rueda derecha. Se comprueba en el banco. */
+static const float EQ_GIRO_KPSI[] = { 1.0f, 2.0f, 3.0f, 4.5f, 6.0f, 8.0f, 10.0f };   /* V/rad de rumbo */
+#define EQ_N_KPSI          ((int)(sizeof(EQ_GIRO_KPSI) / sizeof(EQ_GIRO_KPSI[0])))
+#define EQ_KPSI_INICIAL    2            /* 3,0 V/rad ~ la sujecion de hoy: 1,0 V/rad de a_d / 0,323 (inferencia) */
+static const float EQ_GIRO_KR[] = { 0.0f, 0.2f, 0.4f, 0.6f, 0.9f, 1.2f, 1.6f };      /* V/(rad/s) de gz */
+#define EQ_N_KR            ((int)(sizeof(EQ_GIRO_KR) / sizeof(EQ_GIRO_KR[0])))
+#define EQ_KR_INICIAL      3            /* 0,6 V/(rad/s) ~ 0,2 / 0,323 (inferencia) */
+#define EQ_GIRO_K_ODO      0.323f       /* rumbo = SIGNO x 0,323 x a_d (fuente RUEDAS): INFERENCIA, cabecera R2 */
+#define GIRO_FUENTE_RV     0            /* yaw del vector de rotacion (con magnetometro): el de arranque */
+#define GIRO_FUENTE_GIRO   1            /* gz integrado (solo giroscopo) */
+#define GIRO_FUENTE_RUEDAS 2            /* a_d de los encoders x 0,323 */
+#define GIRO_N_FUENTES     3
+static const char *const GIRO_FUENTE_TXT[GIRO_N_FUENTES] = { "IMU", "GIROSCOPO", "RUEDAS" };
+#define EQ_GIRO_LLEGA_GR   2.0f         /* criterio (a): llegar a +-2 gr */
+#define EQ_GIRO_FASE1_S    6.0f         /* la linea del escalon sale a los 6 s */
+#define EQ_GIRO_FASE2_S    36.0f        /* la del sostenido, a los 36 s (30 s de sostener) */
+#define EQ_GIRO_CORTE_GR   30.0f        /* CORTE_RUMBO: |e| > minimo desde el cambio + 30 gr ... */
+#define EQ_GIRO_CORTE_MS   200          /* ... durante 200 ms */
 /* Condiciones para entrar con q (26 par. 5) */
 #define EQ_ENTRAR_ERR_GR   5.0f         /* |pitch - theta0| < 5 gr */
 #define EQ_ENTRAR_ROLL_GR  10.0f        /* |roll| < 10 gr */
@@ -1196,7 +1281,8 @@ typedef enum {
     AV_EQ_E_FIN, AV_EQ_ENTRA, AV_EQ_FIN, AV_EQ_RECHAZO, AV_EQ_GANANCIAS,
     AV_EQ_PULSO_INI, AV_EQ_PULSO_FIN,                /* (fase 15) */
     AV_EQ_POS_MODO, AV_EQ_POS_REF, AV_EQ_POS_FIN,    /* (fase 16) */
-    AV_ARR_INI, AV_ARR_RAMPA, AV_ARR_FIN             /* (fase 17) ensayo de arranque */
+    AV_ARR_INI, AV_ARR_RAMPA, AV_ARR_FIN,            /* (fase 17) ensayo de arranque */
+    AV_EQ_GIRO_REF, AV_EQ_GIRO_ESC, AV_EQ_GIRO_SOS   /* (fase 18) cambio de rumbo y las dos lineas EQ GIRO */
 } aviso_cod_t;
 
 typedef enum {
@@ -1216,7 +1302,8 @@ typedef enum {
     EQRZ_T_NO_EQ, EQRZ_T_YA, EQRZ_T_ESPERA, EQRZ_T_ERR,   /* (fase 15) tecla T */
     EQRZ_IMU_TASA,                                   /* (fase 15) cambio de tasa (H) sin aplicar todavia */
     EQRZ_POS_OFF, EQRZ_POS_SEG,                      /* (fase 16) escalon E sin termino de posicion / con seguimiento abierto */
-    EQRZ_ARR                                         /* (fase 17) ensayo de arranque en marcha */
+    EQRZ_ARR,                                        /* (fase 17) ensayo de arranque en marcha */
+    EQRZ_GIRO_OFF, EQRZ_GIRO_SEG                     /* (fase 18) rumbo sin sujecion (G) / escalon de rumbo en sus 6 s */
 } eq_rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
@@ -1225,7 +1312,8 @@ typedef enum { NVS_GRABADO = 1, NVS_GRABADO_FALLO, NVS_BORRADO, NVS_BORRADO_FALL
 typedef enum {
     CORTE_ERROR = 1, CORTE_VELOCIDAD, CORTE_I2C, CORTE_PASADA,
     /* (fase 14) cortes del modo equilibrio (26 par. 5) */
-    CORTE_CAIDA, CORTE_CAIDA_ROLL, CORTE_IMU, CORTE_SATURACION, CORTE_RECORRIDO, CORTE_GIRO, CORTE_PERRO
+    CORTE_CAIDA, CORTE_CAIDA_ROLL, CORTE_IMU, CORTE_SATURACION, CORTE_RECORRIDO, CORTE_GIRO, CORTE_PERRO,
+    CORTE_RUMBO                                      /* (fase 18) el rumbo se aleja de la referencia */
 } corte_t;
 
 /* (fase 14) Motivo de la linea EQ FIN: 0 tecla q, 1 ESPACIO, EQM_CORTE + corte_t */
@@ -1384,8 +1472,16 @@ typedef struct {
     bool    valida;             /* ya ha llegado al menos un vector de rotacion */
     int64_t t_rv_m_us, t_gyro_m_us; /* (fase 15) hora de la MUESTRA de cada uno (la del BNO085) */
     uint32_t lat_us;            /* (fase 15) despertar de la tarea en el vaciado que trajo esta foto */
+    float   yaw_gr;             /* (fase 18) yaw del vector de rotacion en ejes del robot (gr, +-180, + = a la izquierda) */
+    float   yaw_g_gr;           /* (fase 18) gz integrado desde el arranque (gr, sin envolver; solo giroscopo) */
+    float   gz;                 /* (fase 18) rad/s, + mientras gira a su izquierda (visto desde arriba, antihorario) */
 } eq_imu_t;
-static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0 };   /* SIEMPRE bajo mux_imu */
+static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0, 0.0f, 0.0f, 0.0f };   /* SIEMPRE bajo mux_imu */
+/* (fase 18, cabecera R1) gz integrado y precision del vector de rotacion: los
+ * escribe on_sensor() y los lee imu_robot(), los dos bajo mux_imu. */
+static float g_imu_yaw_g_rad = 0.0f;
+static float g_imu_rv_acc_rad = 0.0f;
+static int   g_imu_rv_cal = 0;
 
 static volatile int   g_eq = 0;                     /* 1 = la ley de equilibrio manda los motores */
 static bool           s_eq_sesion = false;          /* SOLO el lazo: hay una sesion abierta cuyo EQ FIN
@@ -1399,6 +1495,56 @@ static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilib
 static volatile float g_eq_th0_ref = 0.0f;          /* el theta0 de la ultima e aceptada (el automatico no se aleja mas de 5 gr) */
 static volatile int   g_eq_trim_idx = EQ_TRIM_INICIAL;  /* theta0 automatico (tecla A) */
 static volatile bool  g_eq_giro_on = true;          /* sujecion de rumbo (tecla G) */
+/* (fase 18, cabecera R3-R7) Rumbo mandado. Quien escribe que:
+ *  - teclado: los indices de Kpsi / Kr, la fuente (fuera del equilibrio), el
+ *    desfase pedido y el CONTADOR de peticiones (no pierde pulsaciones);
+ *  - lazo: todo lo demas (rumbo de entrada, desfase en vigor, seguimiento). */
+static volatile int   g_giro_kpsi_idx = EQ_KPSI_INICIAL;
+static volatile int   g_giro_kr_idx = EQ_KR_INICIAL;
+static volatile int   g_giro_fuente = GIRO_FUENTE_RV;
+static volatile int   g_giro_off_pedido = 0;        /* gr respecto al rumbo de entrada: 0, +-15, +-45 */
+static volatile uint32_t g_giro_off_pide = 0;       /* pulsaciones de 0 3 4 5 6 */
+static uint32_t       s_giro_off_visto = 0;         /* SOLO el lazo: las ya atendidas */
+static int            s_giro_off = 0;               /* SOLO el lazo: desfase en vigor */
+static int            s_giro_fuente = GIRO_FUENTE_RV;   /* SOLO el lazo: la de esta sesion (se fija al entrar) */
+static bool           s_giro_ini = false;           /* SOLO el lazo: rumbo de entrada ya tomado */
+static float          s_giro_psi0 = 0.0f;           /* SOLO el lazo: rumbo de entrada (gr) */
+static float          s_giro_e_min = 0.0f;          /* SOLO el lazo: |e| minimo desde el ultimo cambio (CORTE_RUMBO) */
+static int64_t        s_giro_corte_desde_us = 0;    /* SOLO el lazo: desde cuando se pasa del margen (0 = no) */
+static volatile float g_giro_psi0_gr = 0.0f;        /* copias para las lineas */
+static volatile float g_giro_ref_gr = 0.0f;
+static volatile int   g_giro_off_de = 0;            /* desfase anterior (linea del cambio) */
+static volatile char  g_giro_tecla = '0';          /* la ultima tecla de rumbo (para el texto de un rechazo) */
+/* Seguimiento de un cambio de rumbo (cabecera R7). Lo escribe SOLO el lazo;
+ * al cerrar cada fase copia el registro en GIR_ESC / GIR_SOS (mux_lazo) para
+ * la tarea de informe. */
+typedef struct {
+    volatile int estado;          /* 0 nada; 1 escalon (0-6 s); 2 sostenido (6-36 s) */
+    uint32_t k;
+    int64_t  t0_us;
+    float    t_entrada_s;
+    int      off_de, off_a;       /* desfases (gr) antes y despues */
+    float    escalon_gr;          /* off_a - off_de */
+    float    dir;                 /* sentido del escalon (+1 si es 0) */
+    float    t_llega_s;           /* primera vez |e| <= 2 gr (-1 = no llego) */
+    float    t_fuera_s;           /* ultima vez |e| > 2 gr en la fase 1 (asentamiento) */
+    float    sobrepaso_gr;        /* maximo de dir x e: pasarse de la referencia */
+    bool     cruza180;            /* el rumbo ha pasado por +-180 durante el seguimiento */
+    float    psi_ant;
+    float    e_fin;
+    uint32_t n1, sat1, tope1, presu1;          /* fase 1 */
+    float    p2_1, pmax_1, umax_1, ugmax_1, dx_max_1;
+    uint32_t n2, sat2, presu2;                 /* fase 2 */
+    float    e2_sum, e2_sum2, e2_max, p2_2, dx_max_2;
+    float    dur_s;
+    bool     interrumpido;
+    uint8_t  motivo_fin;
+    float    kpsi, kr;
+    int      fuente;
+} gir_t;
+static gir_t GIR;
+static gir_t GIR_ESC;
+static gir_t GIR_SOS;
 /* (fase 16) Termino de posicion. Quien escribe que:
  *  - teclado: g_pos_pedido (el estado que se quiere, tecla X), los indices de
  *    Kx / Kxd y el signo (S, solo fuera del equilibrio), y los CONTADORES de
@@ -1406,7 +1552,8 @@ static volatile bool  g_eq_giro_on = true;          /* sujecion de rumbo (tecla 
  *  - lazo: todo lo demas (g_pos_on, theta0_base, x_ref, la x de cada pasada).
  *    El lazo aplica las peticiones al principio de su pasada en equilibrio,
  *    que es donde sabe la x. */
-static volatile int   g_pos_pedido = 0;             /* 1 = el alumno quiere el termino explicito (tecla X) */
+static volatile int   g_pos_pedido = 1;             /* 1 = el alumno quiere el termino explicito (tecla X). (fase 18) arranca
+                                                     * ENCENDIDO con Kx 0,40: DECIDIDO 28/10/2026 (alumno) */
 static volatile int   g_pos_on = 0;                 /* 1 = el termino manda en esta sesion (lo pone el lazo) */
 static volatile int   g_pos_kx_idx = EQ_KX_INICIAL;
 static volatile int   g_pos_kxd_idx = EQ_KXD_INICIAL;
@@ -1434,7 +1581,7 @@ static volatile int64_t g_eq_t0_us = 0;             /* hora de la entrada (la ra
 /* ---- (fase 17) compensacion de la friccion (G2), estimador (G3) y x con
  * el giro del cuerpo (G4). El teclado solo cambia estos tres valores (int y
  * float alineado: escritura atomica); el resto es SOLO del lazo. ---- */
-static volatile int   g_f17_comp_on = 0;            /* tecla O: compensacion encendida (arranca APAGADA) */
+static volatile int   g_f17_comp_on = 1;            /* tecla O: compensacion. (fase 18) arranca ENCENDIDA: DECIDIDO 28/10/2026 (alumno) */
 static volatile float g_f17_uf_v = F17_UF_INICIAL_V;   /* U_f (V): 8 / 9, o la fija una serie ARR de LAS DOS */
 static volatile int   g_f17_vel10 = 0;              /* tecla W: 1 = wrel del termino Kv por dx/dt de 10 pasadas */
 static volatile int   g_f17_uf_auto = 0;            /* 1 = U_f la ha puesto una serie ARR (para la linea) */
@@ -1473,7 +1620,7 @@ typedef struct {
 } arr_t;
 static arr_t ARR;
 static volatile int g_arr_obj = ARR_OBJ_FOC1;       /* tecla Z: lo que ensayara la siguiente M */
-static const char *const ARR_NOMBRE[3] = { "FOC1", "FOC2", "LAS DOS" };
+static const char *const ARR_NOMBRE[ARR_N_OBJ] = { "FOC1", "FOC2", "LAS DOS", "GIRO" };
 static float          g_eq_pos0[2] = { 0.0f, 0.0f };/* shaft_angle de cada rueda al entrar (rad) */
 static volatile int64_t g_eq_caida_desde_us = 0;    /* desde cuando |pitch - theta0| > 20 gr (0 = no) */
 static volatile int64_t g_eq_sat_desde_us = 0;      /* desde cuando |u_avance| >= 0,98 x 2,8 V (0 = no) */
@@ -1506,6 +1653,10 @@ typedef struct {
     float    uc_sum;                               /* (fase 17) suma de u_comp (V) */
     uint32_t n_comp;                               /* (fase 17) pasadas con la compensacion empujando (signo != 0) */
     uint32_t comp_cambios;                         /* (fase 17) cambios del signo de la compensacion (0 -> +-1, +1 <-> -1) */
+    float    psi, ref, e_psi;                      /* (fase 18) rumbo, referencia y error en la ULTIMA pasada (gr) */
+    float    e_psi_max, e_psi_sum2;                /* (fase 18) |error de rumbo| maximo y suma de cuadrados */
+    float    ug_min, ug_max, ug_sum2;              /* (fase 18) u_giro (V) */
+    uint32_t n_gtope, n_gpresu;                    /* (fase 18) pasadas con el giro en su tope / recortado por el presupuesto */
 } eqv_t;
 static eqv_t EQV;                                  /* ventana de la linea EQ (mux_lazo) */
 static eqv_t EQS;                                  /* sesion entera (mux_lazo) */
@@ -1521,6 +1672,8 @@ typedef struct {
     float   pos_kx, pos_kxd, pos_th0_base;
     int     comp_on, vel10;       /* (fase 17) configuracion al cerrar */
     float   uf;
+    int     giro_on, giro_fuente; /* (fase 18) rumbo al cerrar */
+    float   kpsi, kr;
 } eqfin_t;
 static eqfin_t EQF;
 
@@ -1651,7 +1804,8 @@ static const char *texto_corte(uint8_t m)
     case CORTE_IMU:        return "CORTE_IMU: la foto de la IMU tiene mas de 50 ms o no es valida (valor = edad en ms; -1 = sin foto)";
     case CORTE_SATURACION: return "CORTE_SATURACION: u pegado al techo de 2,8 V durante 300 ms (falta fuerza; valor = ms)";
     case CORTE_RECORRIDO:  return "CORTE_RECORRIDO: una rueda ha avanzado mas de 720 grados (0,50 m) desde la entrada (valor = grados)";
-    case CORTE_GIRO:       return "CORTE_GIRO: las dos ruedas se han separado mas de 360 grados (valor = FOC1 - FOC2, grados)";
+    case CORTE_GIRO:       return "CORTE_GIRO: las dos ruedas se han separado mas de 720 grados (valor = FOC1 - FOC2, grados)";
+    case CORTE_RUMBO:      return "CORTE_RUMBO: el error de rumbo ha crecido mas de 30 gr sobre su minimo desde el ultimo cambio de referencia, 200 ms (signo del giro al reves o algo lo engancha; valor = error de rumbo, gr)";
     case CORTE_PERRO:      return "CORTE perro guardian: el lazo llevaba 50 ms sin pasada (EN ya a 0 desde la tarea del perro)";
     default:              return "?";
     }
@@ -1671,6 +1825,7 @@ static const char *nombre_corte(uint8_t m)
     case CORTE_SATURACION: return "CORTE_SATURACION";
     case CORTE_RECORRIDO:  return "CORTE_RECORRIDO";
     case CORTE_GIRO:       return "CORTE_GIRO";
+    case CORTE_RUMBO:      return "CORTE_RUMBO";
     case CORTE_PERRO:      return "CORTE_PERRO (perro guardian)";
     default:               return "CORTE_?";
     }
@@ -1710,6 +1865,8 @@ static const char *texto_eq_rechazo(uint8_t m)
     case EQRZ_POS_OFF:    return "el escalon E solo con el termino de posicion encendido (X)";
     case EQRZ_POS_SEG:    return "todavia no ha acabado el seguimiento anterior (escalon o pulso): espera a la linea EQ POS";
     case EQRZ_ARR:        return "hay un ensayo de arranque en marcha (M): espera a la linea ARR FIN";
+    case EQRZ_GIRO_OFF:   return "la sujecion de rumbo esta APAGADA: pulsa G y vuelve a pedir el rumbo";
+    case EQRZ_GIRO_SEG:   return "el escalon de rumbo anterior todavia no ha cumplido sus 6 s: espera a la linea EQ GIRO";
     default:              return "?";
     }
 }
@@ -2012,6 +2169,106 @@ static void seg_pasada(int64_t ahora, float x_cm)
     }
 }
 
+/* ===================== (FASE 18) Seguimiento de un cambio de rumbo ==========
+ * Cabecera R7. SOLO la tarea del lazo. */
+static float envolver180(float a)
+{
+    while (a > 180.0f)   a -= 360.0f;
+    while (a <= -180.0f) a += 360.0f;
+    return a;
+}
+
+static void gir_empezar(int64_t ahora, int off_de, int off_a, float psi)
+{
+    const uint32_t k = GIR.k + 1;
+    portENTER_CRITICAL(&mux_lazo);
+    memset((void *)&GIR, 0, sizeof(GIR));
+    GIR.k = k;
+    GIR.t0_us = ahora;
+    GIR.t_entrada_s = (float)(ahora - g_eq_t0_us) / 1e6f;
+    GIR.off_de = off_de;
+    GIR.off_a = off_a;
+    GIR.escalon_gr = (float)(off_a - off_de);
+    GIR.dir = (off_a >= off_de) ? 1.0f : -1.0f;
+    GIR.t_llega_s = -1.0f;
+    GIR.psi_ant = psi;
+    GIR.kpsi = EQ_GIRO_KPSI[g_giro_kpsi_idx];
+    GIR.kr = EQ_GIRO_KR[g_giro_kr_idx];
+    GIR.fuente = s_giro_fuente;
+    GIR.estado = 1;
+    portEXIT_CRITICAL(&mux_lazo);
+}
+
+/* Copia el registro para la tarea de informe y avisa: que = 1 la linea del
+ * escalon, 2 la del sostenido */
+static void gir_publicar(int que, bool interrumpido, uint8_t motivo)
+{
+    portENTER_CRITICAL(&mux_lazo);
+    GIR.interrumpido = interrumpido;
+    GIR.motivo_fin = motivo;
+    if (que == 1) GIR_ESC = GIR;
+    else          GIR_SOS = GIR;
+    portEXIT_CRITICAL(&mux_lazo);
+    avisar(que == 1 ? AV_EQ_GIRO_ESC : AV_EQ_GIRO_SOS, -1, 0, 0.0f);
+}
+
+/* Cierra el seguimiento en curso (otra referencia, q, ESPACIO o un corte) */
+static void gir_cerrar(bool interrumpido, uint8_t motivo)
+{
+    if (GIR.estado == 1)      gir_publicar(1, interrumpido, motivo);
+    else if (GIR.estado == 2) gir_publicar(2, interrumpido, motivo);
+    else return;
+    portENTER_CRITICAL(&mux_lazo);
+    GIR.estado = 0;
+    portEXIT_CRITICAL(&mux_lazo);
+}
+
+/* Una pasada del seguimiento. e = psi - ref (gr), err = pitch - theta0 (gr),
+ * dx = x - x_ref (cm). Fase 1 (0-6 s): llegada, sobrepaso, asentamiento y lo
+ * que le cuesta al equilibrio. Fase 2 (6-36 s): sostener. */
+static void gir_pasada(int64_t ahora, float e, float psi, float err, float u, float ug,
+                       bool sat, bool tope, bool presu, float dx)
+{
+    if (GIR.estado == 0) return;
+    const float t = (float)(ahora - GIR.t0_us) / 1e6f;
+    const float ae = fabsf(e);
+    GIR.dur_s = t;
+    GIR.e_fin = e;
+    if (fabsf(psi - GIR.psi_ant) > 180.0f) GIR.cruza180 = true;   /* salto de +180 a -180 (o al reves) */
+    GIR.psi_ant = psi;
+    if (GIR.estado == 1) {
+        GIR.n1++;
+        GIR.p2_1 += err * err;
+        if (fabsf(err) > GIR.pmax_1) GIR.pmax_1 = fabsf(err);
+        if (fabsf(u) > GIR.umax_1) GIR.umax_1 = fabsf(u);
+        if (fabsf(ug) > GIR.ugmax_1) GIR.ugmax_1 = fabsf(ug);
+        if (sat) GIR.sat1++;
+        if (tope) GIR.tope1++;
+        if (presu) GIR.presu1++;
+        if (fabsf(dx) > GIR.dx_max_1) GIR.dx_max_1 = fabsf(dx);
+        const float pasa = GIR.dir * e;                  /* > 0 = se ha pasado de la referencia */
+        if (pasa > GIR.sobrepaso_gr) GIR.sobrepaso_gr = pasa;
+        if (GIR.t_llega_s < 0.0f && ae <= EQ_GIRO_LLEGA_GR) GIR.t_llega_s = t;
+        if (ae > EQ_GIRO_LLEGA_GR) GIR.t_fuera_s = t;
+        if (t >= EQ_GIRO_FASE1_S) {
+            gir_publicar(1, false, 0);
+            portENTER_CRITICAL(&mux_lazo);
+            GIR.estado = 2;
+            portEXIT_CRITICAL(&mux_lazo);
+        }
+    } else {
+        GIR.n2++;
+        GIR.e2_sum += e;
+        GIR.e2_sum2 += e * e;
+        if (ae > GIR.e2_max) GIR.e2_max = ae;
+        GIR.p2_2 += err * err;
+        if (sat) GIR.sat2++;
+        if (presu) GIR.presu2++;
+        if (fabsf(dx) > GIR.dx_max_2) GIR.dx_max_2 = fabsf(dx);
+        if (t >= EQ_GIRO_FASE2_S) gir_cerrar(false, 0);
+    }
+}
+
 /* Cierra la sesion de equilibrio (SOLO desde la tarea del lazo): devuelve los
  * dos motores al modo angulo sujetando donde estan (lo que hace 'q' al
  * salir, 26 par. 5), deja la copia para EQ FIN y avisa. Lo llaman la tecla q,
@@ -2039,6 +2296,7 @@ static void eq_cerrar(uint8_t motivo)
      * (despues de copiarlo a EQ FIN, abajo), para que la tirada siguiente
      * no herede el termino de posicion del final de esta. */
     seg_cerrar(true, motivo);
+    gir_cerrar(true, motivo);                 /* (fase 18) un seguimiento de rumbo a medias, igual */
     const int64_t ahora = esp_timer_get_time();
     for (int i = 0; i < 2; i++) {
         BLDCMotor *m = MOT[i];
@@ -2071,6 +2329,10 @@ static void eq_cerrar(uint8_t motivo)
     EQF.comp_on = g_f17_comp_on;          /* (fase 17) */
     EQF.uf      = g_f17_uf_v;
     EQF.vel10   = g_f17_vel10;
+    EQF.giro_on = g_eq_giro_on ? 1 : 0;   /* (fase 18) */
+    EQF.giro_fuente = s_giro_fuente;
+    EQF.kpsi    = EQ_GIRO_KPSI[g_giro_kpsi_idx];
+    EQF.kr      = EQ_GIRO_KR[g_giro_kr_idx];
     portEXIT_CRITICAL(&mux_lazo);
     if (g_pos_on) {
         g_eq_th0_gr = g_pos_th0_base;
@@ -2093,6 +2355,8 @@ typedef struct {
     float    ucomp;               /* (fase 17) u_comp de esta pasada (V) */
     bool     comp_activa;         /* (fase 17) la compensacion empuja (O encendida y signo != 0) */
     bool     comp_cambio;         /* (fase 17) el signo de la compensacion ha cambiado a +-1 */
+    float    psi, ref, e_psi, gz, ug;   /* (fase 18) rumbo, referencia, error (gr), gz (rad/s), u_giro (V) */
+    bool     g_tope, g_presu;     /* (fase 18) giro en su tope de 0,8 V / recortado por el presupuesto */
 } eq_pasada_t;
 
 static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
@@ -2109,6 +2373,8 @@ static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc
         if (p->u < v->u_min) v->u_min = p->u;
         if (p->u > v->u_max) v->u_max = p->u;
     }
+    if (v->n == 0 || p->ug < v->ug_min) v->ug_min = p->ug;     /* (fase 18) */
+    if (v->n == 0 || p->ug > v->ug_max) v->ug_max = p->ug;
     v->n++;
     v->err_sum += p->err_gr;  v->err_sum2 += p->err_gr * p->err_gr;
     v->gy_sum  += p->gy;      v->gy_sum2  += p->gy * p->gy;
@@ -2136,6 +2402,14 @@ static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc
     v->uc_sum += p->ucomp;                /* (fase 17) */
     if (p->comp_activa) v->n_comp++;
     if (p->comp_cambio) v->comp_cambios++;
+    v->psi = p->psi;                      /* (fase 18) */
+    v->ref = p->ref;
+    v->e_psi = p->e_psi;
+    if (fabsf(p->e_psi) > v->e_psi_max) v->e_psi_max = fabsf(p->e_psi);
+    v->e_psi_sum2 += p->e_psi * p->e_psi;
+    v->ug_sum2 += p->ug * p->ug;
+    if (p->g_tope) v->n_gtope++;
+    if (p->g_presu) v->n_gpresu++;
 }
 
 /* ===================== (FASE 17, G1) Ensayo de arranque =====================
@@ -2147,7 +2421,7 @@ static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc
  * son los de la pasada anterior (los actualiza move()), como en la ley. */
 static inline bool arr_usa(int i)
 {
-    return ARR.objetivo == ARR_OBJ_LAS_DOS || ARR.objetivo == i;
+    return ARR.objetivo == ARR_OBJ_LAS_DOS || ARR.objetivo == ARR_OBJ_GIRO || ARR.objetivo == i;
 }
 
 static float arr_angulo(void)
@@ -2156,6 +2430,7 @@ static float arr_angulo(void)
     const float a1 = (float)g_eq_signo[1] * MOT[1]->shaft_angle;
     if (ARR.objetivo == ARR_OBJ_FOC1) return a0;
     if (ARR.objetivo == ARR_OBJ_FOC2) return a1;
+    if (ARR.objetivo == ARR_OBJ_GIRO) return 0.5f * (a0 - a1);   /* (fase 18) a_d: FOC1 adelante y FOC2 atras = + */
     return 0.5f * (a0 + a1);
 }
 
@@ -2165,6 +2440,7 @@ static float arr_vel(void)
     const float w1 = (float)g_eq_signo[1] * MOT[1]->shaft_velocity;
     if (ARR.objetivo == ARR_OBJ_FOC1) return w0;
     if (ARR.objetivo == ARR_OBJ_FOC2) return w1;
+    if (ARR.objetivo == ARR_OBJ_GIRO) return 0.5f * (w0 - w1);   /* (fase 18) */
     return 0.5f * (w0 + w1);
 }
 
@@ -2173,7 +2449,10 @@ static void arr_mandar(float u)
 {
     const float sentido = (ARR.k % 2 == 0) ? 1.0f : -1.0f;      /* + - + - + - */
     for (int i = 0; i < 2; i++) {
-        if (arr_usa(i)) MOT[i]->target = (float)g_eq_signo[i] * sentido * u;
+        /* (fase 18) GIRO: lo mismo que la ley con u = 0 y u_giro = sentido x u,
+         * o sea target_1 = s1 (+u_giro), target_2 = s2 (-u_giro) */
+        const float lado = (ARR.objetivo == ARR_OBJ_GIRO && i == 1) ? -1.0f : 1.0f;
+        if (arr_usa(i)) MOT[i]->target = (float)g_eq_signo[i] * sentido * lado * u;
     }
 }
 
@@ -2549,25 +2828,69 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     s_f17_lado = lado;
     const float u_comp = comp_on ? g_f17_uf_v * (float)lado * frac : 0.0f;
     const float u_pedida = u_avance + u_comp;     /* lo que se pide antes del recorte */
-    /* 5. (27/10/2026) Sujecion de rumbo: las dos ruedas tienen que avanzar
-     *    lo mismo. a_d y w_d: mitad de la diferencia FOC1 - FOC2 en el sentido
-     *    "adelante" de cada rueda. Si FOC1 va por delante, u_giro < 0. */
-    float u_giro = 0.0f;
-    if (g_eq_giro_on) {
-        const float a_d = 0.5f * (av[0] - av[1]) / RAD_A_GRADOS;
-        const float w_d = 0.5f * (s0 * MOT[0]->shaft_velocity - s1 * MOT[1]->shaft_velocity);
-        u_giro = -(EQ_GIRO_KP * a_d + EQ_GIRO_KD * w_d);
-        const float tope_g = EQ_GIRO_MAX_V * frac;
-        if (u_giro >  tope_g) u_giro =  tope_g;
-        if (u_giro < -tope_g) u_giro = -tope_g;
-    }
-    /* 6. Techo con rampa de 500 ms desde la entrada, y recorte */
+    /* 5. Techo con rampa de 500 ms desde la entrada, y recorte de u. (fase 18)
+     *    ANTES del giro: el giro se queda con lo que el equilibrio deja libre. */
     const float techo = EQ_TECHO_V * frac;
     float u = u_pedida;                           /* (fase 17) = u_avance + u_comp (u_comp = 0 sin O) */
     if (u >  techo) u =  techo;
     if (u < -techo) u = -techo;
-    /* 7. A cada motor, con su signo (Uq en voltios: modo torque). Cada motor
-     *    se recorta al techo tambien con el giro sumado. */
+    /* 6. (fase 18, cabecera R3-R6) SEGUIDOR DE RUMBO.
+     *  6a. Rumbo de la fuente de esta sesion, en gr, envuelto a +-180. RUEDAS:
+     *      la inferencia rumbo = SIGNO x 0,323 x a_d (cabecera R2), 0 al entrar. */
+    const float a_d_gr = 0.5f * (av[0] - av[1]);
+    float psi;
+    if (s_giro_fuente == GIRO_FUENTE_GIRO)        psi = envolver180(f.yaw_g_gr);
+    else if (s_giro_fuente == GIRO_FUENTE_RUEDAS) psi = envolver180((float)EQ_GIRO_SIGNO * EQ_GIRO_K_ODO * a_d_gr);
+    else                                          psi = envolver180(f.yaw_gr);
+    if (!s_giro_ini) {                            /* primera pasada: el rumbo de entrada es la referencia */
+        s_giro_ini = true;
+        s_giro_psi0 = psi;
+        s_giro_off = 0;
+        s_giro_e_min = 0.0f;
+        g_giro_psi0_gr = psi;
+    }
+    /*  6b. Peticion de rumbo (teclas 0 3 4 5 6): el teclado ya lo comprobo;
+     *      si entre medias ha cambiado algo, se rechaza aqui. Con un
+     *      seguimiento en su fase 2 (sostenido), este se cierra INTERRUMPIDO. */
+    if (g_giro_off_pide != s_giro_off_visto) {
+        s_giro_off_visto = g_giro_off_pide;
+        if (!g_eq_giro_on) {
+            avisar(AV_EQ_RECHAZO, (int)g_giro_tecla, EQRZ_GIRO_OFF, 0.0f);
+        } else if (GIR.estado == 1) {
+            avisar(AV_EQ_RECHAZO, (int)g_giro_tecla, EQRZ_GIRO_SEG, 0.0f);
+        } else {
+            gir_cerrar(true, 254);
+            const int de = s_giro_off;
+            s_giro_off = g_giro_off_pedido;
+            const float ref_n = envolver180(s_giro_psi0 + (float)s_giro_off);
+            s_giro_e_min = fabsf(envolver180(psi - ref_n));
+            s_giro_corte_desde_us = 0;
+            g_giro_off_de = de;
+            g_giro_ref_gr = ref_n;
+            gir_empezar(ahora, de, s_giro_off, psi);
+            avisar(AV_EQ_GIRO_REF, -1, 0, (float)s_giro_off);
+        }
+    }
+    const float ref = envolver180(s_giro_psi0 + (float)s_giro_off);
+    g_giro_ref_gr = ref;
+    const float e_psi = envolver180(psi - ref);   /* CAMINO CORTO: nunca mas de 180 gr */
+    /*  6c. La ley del giro y su presupuesto: |u| + |u_giro| <= techo. */
+    float u_giro = 0.0f;
+    bool g_tope = false, g_presu = false;
+    if (g_eq_giro_on) {
+        u_giro = -(float)EQ_GIRO_SIGNO * (EQ_GIRO_KPSI[g_giro_kpsi_idx] * e_psi / RAD_A_GRADOS
+                                          + EQ_GIRO_KR[g_giro_kr_idx] * f.gz);
+        const float tope_g = EQ_GIRO_MAX_V * frac;
+        if (u_giro >  tope_g) { u_giro =  tope_g; g_tope = true; }
+        if (u_giro < -tope_g) { u_giro = -tope_g; g_tope = true; }
+        float presu = techo - fabsf(u);
+        if (presu < 0.0f) presu = 0.0f;
+        if (u_giro >  presu) { u_giro =  presu; g_presu = true; }
+        if (u_giro < -presu) { u_giro = -presu; g_presu = true; }
+    }
+    /* 7. A cada motor, con su signo (Uq en voltios: modo torque). Con el
+     *    presupuesto de 6c ninguna rueda pasa del techo; el recorte de cada
+     *    una se deja como segunda barrera. */
     float c0 = u + u_giro, c1 = u - u_giro;
     if (c0 >  techo) c0 =  techo;
     if (c0 < -techo) c0 = -techo;
@@ -2605,6 +2928,14 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     p->ucomp   = u_comp;                  /* (fase 17) */
     p->comp_activa = comp_on && lado != 0;
     p->comp_cambio = comp_cambio;
+    p->psi     = psi;                     /* (fase 18) */
+    p->ref     = ref;
+    p->e_psi   = e_psi;
+    p->gz      = f.gz;
+    p->ug      = u_giro;
+    p->g_tope  = g_tope;
+    p->g_presu = g_presu;
+    gir_pasada(ahora, e_psi, psi, err_gr, u, u_giro, sat, g_tope, g_presu, x_cm - g_pos_xref_cm);
 
     /* (fase 15) Registro del pulso: t y err de cada pasada durante 4 s, el
      * |u| maximo y las pasadas en el techo. Al acabar, a la tarea de informe. */
@@ -2650,6 +2981,25 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         if (fabsf(av[i]) > EQ_RECORRIDO_GR) { cortar(i, CORTE_RECORRIDO, av[i]); return; }
     }
     if (fabsf(av[0] - av[1]) > EQ_DIFERENCIA_GR) { cortar(-1, CORTE_GIRO, av[0] - av[1]); return; }
+    /* (fase 18, cabecera R6) CORTE_RUMBO: con la sujecion encendida y la rampa
+     * completa, el error de rumbo crece 30 gr por encima de su minimo desde el
+     * ultimo cambio de referencia durante 200 ms. Un giro bueno solo baja el
+     * error (y un sobrepaso del 10 % de 90 gr son 9 gr); un signo al reves o
+     * algo que lo engancha de lado lo hace crecer. Con G apagada el minimo
+     * sigue al error, para que al encenderla no salte. */
+    {
+        const float ae = fabsf(e_psi);
+        if (!g_eq_giro_on || ae < s_giro_e_min) s_giro_e_min = ae;
+        if (g_eq_giro_on && frac >= 1.0f && ae > s_giro_e_min + EQ_GIRO_CORTE_GR) {
+            if (s_giro_corte_desde_us == 0) s_giro_corte_desde_us = ahora;
+            else if (ahora - s_giro_corte_desde_us >= (int64_t)EQ_GIRO_CORTE_MS * 1000) {
+                cortar(-1, CORTE_RUMBO, e_psi);
+                return;
+            }
+        } else {
+            s_giro_corte_desde_us = 0;
+        }
+    }
 }
 
 /* Tecla q, ENTRAR (dentro de aplicar_orden, en la tarea del lazo). Devuelve
@@ -2707,6 +3057,16 @@ static uint8_t eq_entrar(int est, float *valor)
     s_f17_n = 0;
     s_f17_i = 0;
     s_f17_lado = 0;
+    /* (fase 18) rumbo: la referencia es el rumbo de la primera pasada (desfase
+     * 0), con la fuente elegida ahora; peticiones viejas, descartadas */
+    s_giro_ini = false;
+    s_giro_fuente = g_giro_fuente;
+    s_giro_off = 0;
+    g_giro_off_pedido = 0;
+    s_giro_off_visto = g_giro_off_pide;
+    s_giro_corte_desde_us = 0;
+    s_giro_e_min = 0.0f;
+    GIR.estado = 0;
     s_f17_pitch0_ok = false;
     portENTER_CRITICAL(&mux_lazo);
     memset(&EQV, 0, sizeof(EQV));
@@ -3759,6 +4119,19 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
         IMU.hay_gyro = true;
         IMU.t_gyro_us = t;
         IMU.t_gyro_m_us = imu_hora_muestra(pEvent, t);   /* (fase 15) */
+        /* (fase 18, cabecera R1) yaw solo del giroscopo: gz (el eje z del
+         * sensor es el del robot: el montaje gira alrededor de z) por el dt
+         * entre las horas de MUESTRA de dos informes seguidos. Un dt fuera de
+         * 0-100 ms (el primero, o tras un hueco) no suma. */
+        {
+            static int64_t t_ant = 0;
+            const int64_t tm = IMU.t_gyro_m_us;
+            if (t_ant != 0) {
+                const float dt = (float)(tm - t_ant) / 1e6f;
+                if (dt > 0.0f && dt < 0.1f) g_imu_yaw_g_rad += v.un.gyroscope.z * dt;
+            }
+            t_ant = tm;
+        }
         portEXIT_CRITICAL(&mux_imu);
         return;
     }
@@ -3777,6 +4150,8 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     IMU.qi = v.un.rotationVector.i;
     IMU.qj = v.un.rotationVector.j;
     IMU.qk = v.un.rotationVector.k;
+    g_imu_rv_acc_rad = v.un.rotationVector.accuracy;     /* (fase 18) precision que estima el BNO085 (rad) */
+    g_imu_rv_cal = (int)(v.status & 0x03);               /* (fase 18) calidad 0-3 (bits 1-0 del estado, sh2_SensorValue.h:487) */
     IMU.t_rv_us = t;
     IMU.t_rv_m_us = imu_hora_muestra(pEvent, t);         /* (fase 15) */
     portEXIT_CRITICAL(&mux_imu);
@@ -3809,7 +4184,8 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
  *    convenio.
  * Con estos ejes: morro abajo = pitch positivo; ladeado a la izquierda (lado
  * izquierdo abajo) = roll negativo. Devuelve false si aun no hay datos. */
-typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us, t_rv_m_us, t_gyro_m_us; } imu_robot_t;
+typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us, t_rv_m_us, t_gyro_m_us;
+                 float yaw_g, rv_acc; int rv_cal; } imu_robot_t;   /* (fase 18) yaw_g (gr), rv_acc (gr), rv_cal (0-3) */
 
 static bool imu_robot(imu_robot_t *r)
 {
@@ -3823,6 +4199,9 @@ static bool imu_robot(imu_robot_t *r)
     r->t_gyro_us = IMU.t_gyro_us;
     r->t_rv_m_us = IMU.t_rv_m_us;      /* (fase 15) */
     r->t_gyro_m_us = IMU.t_gyro_m_us;
+    r->yaw_g = g_imu_yaw_g_rad * RAD_A_GRADOS;       /* (fase 18) */
+    r->rv_acc = g_imu_rv_acc_rad * RAD_A_GRADOS;
+    r->rv_cal = g_imu_rv_cal;
     portEXIT_CRITICAL(&mux_imu);
     if (!ok) return false;
 
@@ -3902,6 +4281,9 @@ static void eq_foto_publicar(void)
     g_eq_imu.t_rv_m_us = r.t_rv_m_us;    /* (fase 15) */
     g_eq_imu.t_gyro_m_us = r.t_gyro_m_us;
     g_eq_imu.lat_us    = s_ult_lat_us;
+    g_eq_imu.yaw_gr    = r.yaw;               /* (fase 18) */
+    g_eq_imu.yaw_g_gr  = r.yaw_g;
+    g_eq_imu.gz        = r.gz;
     g_eq_imu.valida    = true;
     portEXIT_CRITICAL(&mux_imu);
 }
@@ -4708,12 +5090,14 @@ static void imprimir_avisos(void)
             texto_pos(pos, sizeof(pos), g_pos_pedido, EQ_KX[g_pos_kx_idx], pos_kxd_actual(), g_pos_signo,
                       g_f17_comp_on, g_f17_uf_v, g_f17_vel10);
             ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
-                          "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s | ESPACIO para, q sale"
-                          " | imu %d Hz | pulso T %+.1f V %d ms | x 0 cm xref 0 cm | pos %s",
+                          "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s (fuente %s Kpsi %.1f Kr %.2f signo %+d) | "
+                          "ESPACIO para, q sale | imu %d Hz | pulso T %+.1f V %d ms | x 0 cm xref 0 cm | pos %s",
                      (double)EQ_KP[g_eq_kp_idx],
                      (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
                      (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS,
                      (double)EQ_TRIM[g_eq_trim_idx], g_eq_giro_on ? "si" : "no",
+                     GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[g_giro_kpsi_idx],   /* (fase 18) */
+                     (double)EQ_GIRO_KR[g_giro_kr_idx], (int)EQ_GIRO_SIGNO,
                      IMU_HZ_ESC[g_imu_hz_aplicada], (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS, pos);
             break;
         }
@@ -4735,7 +5119,9 @@ static void imprimir_avisos(void)
                           "calc max %" PRIu32 " us | bat %.2f V | pasadas %" PRIu32
                           " | imu %d Hz | muestra max %.1f ms | lat max %" PRIu32 " us | auto-th0 %.1f"
                           " | comp act %.0f %% cambios/s %.2f uc media %+.3f V"
-                          " | dx max %.1f rms %.1f cm | x fin %+.1f xref %+.1f cm | th0 tope %" PRIu32 " | pos %s",
+                          " | dx max %.1f rms %.1f cm | x fin %+.1f xref %+.1f cm | th0 tope %" PRIu32 " | pos %s"
+                          " | rumbo %s fuente %s Kpsi %.1f Kr %.2f | e rumbo rms %.2f max %.1f gr | ug rms %.2f V | "
+                          "giro tope %.1f %% presu %.1f %%",
                      texto_eq_motivo(f.motivo), (double)f.dur_s, (double)f.kp, (double)f.kd, (double)f.kv,
                      (double)f.th0, (double)sqrtf(s.err_sum2 / nn), (double)(s.n ? err_max : 0.0f),
                      (double)(f.dur_s > 0.0f ? (float)s.cruces / f.dur_s : 0.0f),
@@ -4748,7 +5134,10 @@ static void imprimir_avisos(void)
                      (double)(f.dur_s > 0.0f ? (float)s.comp_cambios / f.dur_s : 0.0f),
                      (double)(s.uc_sum / nn),
                      (double)s.dx_max_cm, (double)sqrtf(s.dx_sum2 / nn), (double)s.x_cm, (double)s.xref_cm,
-                     s.n_th0_tope, pos);
+                     s.n_th0_tope, pos,
+                     f.giro_on ? "si" : "no", GIRO_FUENTE_TXT[f.giro_fuente], (double)f.kpsi, (double)f.kr,   /* (fase 18) */
+                     (double)sqrtf(s.e_psi_sum2 / nn), (double)s.e_psi_max, (double)sqrtf(s.ug_sum2 / nn),
+                     (double)(100.0f * (float)s.n_gtope / nn), (double)(100.0f * (float)s.n_gpresu / nn));
             break;
         }
         case AV_EQ_RECHAZO:
@@ -4790,6 +5179,67 @@ static void imprimir_avisos(void)
         case AV_EQ_POS_FIN:
             imprimir_seg();
             break;
+        case AV_EQ_GIRO_REF:
+            /* (fase 18) lo escribe el lazo al aplicar una tecla de rumbo */
+            ESP_LOGW(TAG, "EQ giro ref | desfase %+d gr (antes %+d) | rumbo de entrada %+.1f gr -> referencia %+.1f gr | "
+                          "escalon %+d gr | fuente %s Kpsi %.1f Kr %.2f | seguimiento EQ GIRO %" PRIu32
+                          " empezado: NO toques el robot (la mano cerca)",
+                     (int)a.valor, (int)g_giro_off_de, (double)g_giro_psi0_gr, (double)g_giro_ref_gr,
+                     (int)a.valor - (int)g_giro_off_de, GIRO_FUENTE_TXT[s_giro_fuente],
+                     (double)EQ_GIRO_KPSI[g_giro_kpsi_idx], (double)EQ_GIRO_KR[g_giro_kr_idx], GIR.k);
+            break;
+        case AV_EQ_GIRO_ESC: {
+            /* (fase 18, cabecera R7) la linea del escalon, a los 6 s */
+            gir_t g;
+            portENTER_CRITICAL(&mux_lazo);
+            g = GIR_ESC;
+            portEXIT_CRITICAL(&mux_lazo);
+            const float n1 = g.n1 ? (float)g.n1 : 1.0f;
+            const float esc = fabsf(g.escalon_gr);
+            const float sob_pc = (esc > 0.5f) ? 100.0f * g.sobrepaso_gr / esc : 0.0f;
+            char llega[40], asienta[48], fin[48];
+            if (g.t_llega_s >= 0.0f) snprintf(llega, sizeof(llega), "en %.2f s", (double)g.t_llega_s);
+            else                     snprintf(llega, sizeof(llega), "NO LLEGA");
+            if (fabsf(g.e_fin) <= EQ_GIRO_LLEGA_GR) snprintf(asienta, sizeof(asienta), "a %.2f s", (double)g.t_fuera_s);
+            else                                     snprintf(asienta, sizeof(asienta), "NO (fuera al final)");
+            const bool cumple = g.t_llega_s >= 0.0f && g.t_llega_s <= 3.0f && (esc < 0.5f || sob_pc <= 10.0f);
+            if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO a %.1f s (%s)", (double)g.dur_s,
+                                         g.motivo_fin == 254 ? "otra referencia" : texto_eq_motivo(g.motivo_fin));
+            else                snprintf(fin, sizeof(fin), "%s", cumple ? "CUMPLE" : "NO CUMPLE");
+            ESP_LOGW(TAG, "EQ GIRO %" PRIu32 " | escalon %+.0f gr (desfase %+d -> %+d) | t %.1f s | fuente %s Kpsi %.1f Kr %.2f | "
+                          "llega a 2 gr %s | asentado en 2 gr %s | sobrepaso %.1f gr (%.0f %%) | cruza 180 %s | e fin %+.1f gr | "
+                          "pitch rms %.2f max %.2f gr | u max %.2f V ug max %.2f V | sat %.1f %% tope %.1f %% presu %.1f %% | "
+                          "dx max %.1f cm | %s (llega <= 3 s y sobrepaso <= 10 %%)",
+                     g.k, (double)g.escalon_gr, g.off_de, g.off_a, (double)g.t_entrada_s, GIRO_FUENTE_TXT[g.fuente],
+                     (double)g.kpsi, (double)g.kr, llega, asienta, (double)g.sobrepaso_gr, (double)sob_pc,
+                     g.cruza180 ? "si" : "no", (double)g.e_fin, (double)sqrtf(g.p2_1 / n1), (double)g.pmax_1,
+                     (double)g.umax_1, (double)g.ugmax_1, (double)(100.0f * (float)g.sat1 / n1),
+                     (double)(100.0f * (float)g.tope1 / n1), (double)(100.0f * (float)g.presu1 / n1),
+                     (double)g.dx_max_1, fin);
+            break;
+        }
+        case AV_EQ_GIRO_SOS: {
+            /* (fase 18, cabecera R7) la linea del sostenido, a los 36 s */
+            gir_t g;
+            portENTER_CRITICAL(&mux_lazo);
+            g = GIR_SOS;
+            portEXIT_CRITICAL(&mux_lazo);
+            const float n2 = g.n2 ? (float)g.n2 : 1.0f;
+            const float sost = g.dur_s - EQ_GIRO_FASE1_S;
+            char fin[64];
+            if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO (%s)",
+                                         g.motivo_fin == 254 ? "otra referencia" : texto_eq_motivo(g.motivo_fin));
+            else                snprintf(fin, sizeof(fin), "%s", g.e2_max <= 3.0f ? "CUMPLE" : "NO CUMPLE");
+            ESP_LOGW(TAG, "EQ GIRO %" PRIu32 " SOSTENIDO | %.1f s de %.0f | desfase %+d gr | fuente %s Kpsi %.1f Kr %.2f | "
+                          "e max %.1f rms %.2f media %+.2f gr | cruza 180 %s | pitch rms %.2f gr | sat %.1f %% presu %.1f %% | "
+                          "dx max %.1f cm | %s (|e| <= 3 gr)",
+                     g.k, (double)sost, (double)(EQ_GIRO_FASE2_S - EQ_GIRO_FASE1_S), g.off_a, GIRO_FUENTE_TXT[g.fuente],
+                     (double)g.kpsi, (double)g.kr, (double)g.e2_max, (double)sqrtf(g.e2_sum2 / n2),
+                     (double)(g.e2_sum / n2), g.cruza180 ? "si" : "no", (double)sqrtf(g.p2_2 / n2),
+                     (double)(100.0f * (float)g.sat2 / n2), (double)(100.0f * (float)g.presu2 / n2),
+                     (double)g.dx_max_2, fin);
+            break;
+        }
         case AV_EQ_GANANCIAS:
             ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s)", (double)EQ_KP[g_eq_kp_idx],
                      (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx]);
@@ -4799,7 +5249,7 @@ static void imprimir_avisos(void)
             ESP_LOGW(TAG, "ARR INICIO | %s | %s | %d rampas (+ - + - + -) de 0 a %.2f V a %.0f mV cada %d ms, con %d ms a 0 V "
                           "antes de cada una | arranca = %.0f gr de giro, se para = < %.0f gr en medio escalon | corte de "
                           "recorrido %.0f gr | ESPACIO lo corta",
-                     ARR_NOMBRE[(a.motor >= 0 && a.motor < 3) ? a.motor : 0],
+                     ARR_NOMBRE[(a.motor >= 0 && a.motor < ARR_N_OBJ) ? a.motor : 0],
                      a.motor == ARR_OBJ_LAS_DOS ? "EN EL SUELO, la mano encima y nada delante" : "EN EL AIRE, rueda libre",
                      ARR_N, (double)ARR_UQ_MAX_V, (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, ARR_REPOSO_MS,
                      (double)ARR_GIRA_GR, (double)ARR_QUIETO_GR, (double)ARR_RECORRIDO_GR);
@@ -4810,7 +5260,7 @@ static void imprimir_avisos(void)
             portENTER_CRITICAL(&mux_lazo);
             r = ARR.r[k];
             portEXIT_CRITICAL(&mux_lazo);
-            const char *nom = ARR_NOMBRE[(a.motor >= 0 && a.motor < 3) ? a.motor : 0];
+            const char *nom = ARR_NOMBRE[(a.motor >= 0 && a.motor < ARR_N_OBJ) ? a.motor : 0];
             if (r.u_arr < 0.0f) {
                 ESP_LOGW(TAG, "ARR %d | %s | sentido %+d | NO ARRANCA hasta %.2f V | ruido w reposo %.3f rad/s | giro %+.1f gr",
                          k + 1, nom, (int)r.sentido, (double)ARR_UQ_MAX_V, (double)r.ruido_w, (double)r.giro_gr);
@@ -4937,12 +5387,18 @@ static void imu_tick(void)
      * desde que se pulso u, y las tres velocidades (el pico con signo de la
      * ventana: en una postura quieta el giroscopo da ~0, el signo se ve
      * mientras se inclina). */
+    /* (fase 18) el cambio de yaw por el camino corto (puede cruzar +-180) */
+    float dyaw = g_cap_ini_ok ? (r.yaw - a.yaw) : 0.0f;
+    while (dyaw > 180.0f) dyaw -= 360.0f;
+    while (dyaw < -180.0f) dyaw += 360.0f;
     ESP_LOGW(TAG, "IMU u %" PRIu32 " | FINAL pitch %+.1f roll %+.1f yaw %+.1f gr | CAMBIO pitch %+.1f roll %+.1f gr"
                   " | PICO gx %+.3f gy %+.3f gz %+.3f rad/s | montaje IMU %d gr | esperado: morro abajo -> pitch + y gy +;"
-                  " ladeado a la izquierda -> roll - y gx -",
+                  " ladeado a la izquierda -> roll - y gx - | CAMBIO yaw %+.1f gr yaw_g %+.1f gr | esperado (fase 18):"
+                  " girado a SU izquierda (antihorario visto desde arriba) -> yaw + y gz +",
              g_cap_n, (double)r.pitch, (double)r.roll, (double)r.yaw,
              g_cap_ini_ok ? (double)(r.pitch - a.pitch) : 0.0, g_cap_ini_ok ? (double)(r.roll - a.roll) : 0.0,
-             (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], (int)IMU_GIRO_MONTAJE_GRADOS);
+             (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], (int)IMU_GIRO_MONTAJE_GRADOS,
+             (double)dyaw, g_cap_ini_ok ? (double)(r.yaw_g - a.yaw_g) : 0.0);
 }
 
 /* (fase 14) Linea EQ: cada 100 ms mientras la ley manda. Copia y vacia la
@@ -4966,7 +5422,8 @@ static void eq_linea(void)
                   "av FOC1 %+.0f FOC2 %+.0f gr | cruces %" PRIu32 " | imu edad max %" PRIu32 " ms | "
                   "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | "
                   "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f int %+5.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | v %+5.1f cm/s | "
-                  "comp %s Uf %.2f V uc %+.3f act %.0f %% | vel %s | T %" PRIu32,
+                  "comp %s Uf %.2f V uc %+.3f act %.0f %% | vel %s | rumbo %s psi %+.1f ref %+.1f e %+.1f max %.1f gr | "
+                  "ug rms %.2f [%+.2f %+.2f] V tope %" PRIu32 " presu %" PRIu32 " | Kpsi %.1f Kr %.2f | GIRO %" PRIu32 " | T %" PRIu32,
              n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
              (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
              (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
@@ -4980,6 +5437,11 @@ static void eq_linea(void)
              (SEG.estado == 1) ? SEG.k : (uint32_t)0, (double)s_pos_v_filt_cms,
              g_f17_comp_on ? "on" : "off", (double)g_f17_uf_v, (double)(v.uc_sum / nn),
              (double)(100.0f * (float)v.n_comp / nn), g_f17_vel10 ? "10p" : "lib",
+             g_eq_giro_on ? GIRO_FUENTE_TXT[s_giro_fuente] : "off",          /* (fase 18) */
+             (double)v.psi, (double)v.ref, (double)v.e_psi, (double)v.e_psi_max,
+             (double)sqrtf(v.ug_sum2 / nn), (double)v.ug_min, (double)v.ug_max, v.n_gtope, v.n_gpresu,
+             (double)EQ_GIRO_KPSI[g_giro_kpsi_idx], (double)EQ_GIRO_KR[g_giro_kr_idx],
+             (GIR.estado != 0) ? GIR.k : (uint32_t)0,
              (PUL.estado == 1) ? PUL.k : (uint32_t)0);
 }
 
@@ -5053,9 +5515,10 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
     gyro_prev = im.gyro_total;
     if (imu_robot(&ir)) {
         ESP_LOGI(TAG, "I n %" PRIu32 " | pitch %+.2f [%+.2f %+.2f] roll %+.2f yaw %+.1f gr | gx %+.3f gy %+.3f gz %+.3f rad/s"
-                      " | giro %.1f Hz | montaje IMU %d gr",
+                      " | giro %.1f Hz | montaje IMU %d gr | yaw_g %+.2f gr | rv acc %.1f gr cal %d",
                  n, (double)ir.pitch, (double)g_pitch_min, (double)g_pitch_max, (double)ir.roll, (double)ir.yaw,
-                 (double)ir.gx, (double)ir.gy, (double)ir.gz, (double)hz_gyro, (int)IMU_GIRO_MONTAJE_GRADOS);
+                 (double)ir.gx, (double)ir.gy, (double)ir.gz, (double)hz_gyro, (int)IMU_GIRO_MONTAJE_GRADOS,
+                 (double)ir.yaw_g, (double)ir.rv_acc, ir.rv_cal);   /* (fase 18) deriva del yaw: R1 de la cabecera */
     } else {
         ESP_LOGI(TAG, "I n %" PRIu32 " | IMU SIN DATOS | montaje IMU %d gr", n, (int)IMU_GIRO_MONTAJE_GRADOS);
     }
@@ -5109,6 +5572,10 @@ static void ayuda(void)
                   "e THETA0 (1 s quieto en el punto en que no pesa) | q ENTRAR / SALIR del equilibrio | f/F Kp sube/baja | "
                   "d/D Kd sube/baja | y/Y Kv sube/baja | A theta0 automatico 0/0,2/0,4/0,8 | G sujecion de rumbo si/no | orden: i, s, g, e, q (los signos de las ruedas ya van fijos: r solo los comprueba) | en equilibrio solo valen ESPACIO, q, "
                   "f F d D y Y, m, j, u, z, h | ESPACIO baja los EN de los drivers desde el teclado");
+    ESP_LOGI(TAG, "TECLAS FASE 18 (rumbo mandado) | en equilibrio: 0 rumbo de entrada | 3 +15 gr (a SU izquierda) | "
+                  "4 -15 gr (derecha) | 5 +45 gr (izquierda) | 6 -45 gr (derecha): un escalon es la diferencia entre dos "
+                  "(30 gr = 4 y luego 3; 90 gr = 6 y luego 5) | C/V Kpsi sube/baja | . / , Kr sube/baja | G sujecion "
+                  "si/no | fuera: I fuente del rumbo (IMU / GIROSCOPO / RUEDAS) | Z hasta GIRO y M: signo del giro EN EL AIRE");
     ESP_LOGI(TAG, "TECLAS FASE 15 (el rebote): H tasa de la IMU 100/200/400 Hz (FUERA del equilibrio; la linea B dice "
                   "la real) | T PULSO de par en equilibrio (+A V a las dos ruedas 150 ms, registro de 4 s, linea EQ T) | "
                   "U amplitud del pulso 0,5/1,0/1,5/2,0 V (arranca en 0,5) | Kd ya sube hasta 6,0 con d");
@@ -5305,9 +5772,11 @@ static void tecla(char c)
         if (ARR.activo) {
             ESP_LOGW(TAG, "ARR rueda RECHAZADO: hay un ensayo de arranque en marcha (espera a ARR FIN o ESPACIO)");
         } else {
-            g_arr_obj = (g_arr_obj + 1) % 3;
+            g_arr_obj = (g_arr_obj + 1) % ARR_N_OBJ;
             ESP_LOGW(TAG, "ARR rueda | %s (%s) | M lanza la serie", ARR_NOMBRE[g_arr_obj],
                      g_arr_obj == ARR_OBJ_LAS_DOS ? "EN EL SUELO: robot de pie, la mano encima, nada delante"
+                     : g_arr_obj == ARR_OBJ_GIRO  ? "EN EL AIRE: robot sobre los libros, las dos ruedas libres; rampa 1 = "
+                                                    "u_giro + (FOC1 adelante, FOC2 atras): mira que rueda va ADELANTE"
                                                   : "EN EL AIRE: robot sobre los libros, rueda libre");
         }
         break;
@@ -5348,6 +5817,66 @@ static void tecla(char c)
             gpio_set_level((gpio_num_t)FOC[1].en, 0);
         }
         enviar(ORD_PARAR);
+        break;
+    /* (fase 18, cabecera R3) RUMBO MANDADO. El teclado solo comprueba y deja
+     * el desfase pedido y un contador; el lazo lo aplica en su pasada. */
+    case '0':
+    case '3':
+    case '4':
+    case '5':
+    case '6': {
+        const int off = (c == '3') ? 15 : (c == '4') ? -15 : (c == '5') ? 45 : (c == '6') ? -45 : 0;
+        g_giro_tecla = c;
+        if (!g_eq) {
+            ESP_LOGW(TAG, "EQ %c RECHAZADO: el rumbo solo se manda en equilibrio (q primero); al entrar, la referencia "
+                          "es el rumbo de entrada", c);
+        } else if (!g_eq_giro_on) {
+            ESP_LOGW(TAG, "EQ %c RECHAZADO: %s", c, texto_eq_rechazo(EQRZ_GIRO_OFF));
+        } else if (GIR.estado == 1) {
+            ESP_LOGW(TAG, "EQ %c RECHAZADO: %s", c, texto_eq_rechazo(EQRZ_GIRO_SEG));
+        } else {
+            g_giro_off_pedido = off;
+            g_giro_off_pide = g_giro_off_pide + 1;
+            ESP_LOGW(TAG, "EQ giro pedido | desfase %+d gr respecto al rumbo de entrada (%s); lo aplica el lazo: espera "
+                          "la linea 'EQ giro ref'", off,
+                     off > 0 ? "a SU izquierda" : (off < 0 ? "a SU derecha" : "volver al de entrada"));
+        }
+        break;
+    }
+    case 'C':
+    case 'V': {
+        const int k = g_giro_kpsi_idx + (c == 'C' ? 1 : -1);
+        const bool fuera = (k < 0 || k >= EQ_N_KPSI);
+        if (!fuera) g_giro_kpsi_idx = k;
+        ESP_LOGW(TAG, "EQ giro ganancias | Kpsi %.1f V/rad (%.3f V por gr) Kr %.2f V/(rad/s) | fuente %s | signo %+d | "
+                      "tope %.1f V%s", (double)EQ_GIRO_KPSI[g_giro_kpsi_idx],
+                 (double)(EQ_GIRO_KPSI[g_giro_kpsi_idx] / RAD_A_GRADOS), (double)EQ_GIRO_KR[g_giro_kr_idx],
+                 GIRO_FUENTE_TXT[g_giro_fuente], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V,
+                 fuera ? (c == 'C' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
+        break;
+    }
+    case '.':
+    case ',': {
+        const int k = g_giro_kr_idx + (c == '.' ? 1 : -1);
+        const bool fuera = (k < 0 || k >= EQ_N_KR);
+        if (!fuera) g_giro_kr_idx = k;
+        ESP_LOGW(TAG, "EQ giro ganancias | Kpsi %.1f V/rad (%.3f V por gr) Kr %.2f V/(rad/s) | fuente %s | signo %+d | "
+                      "tope %.1f V%s", (double)EQ_GIRO_KPSI[g_giro_kpsi_idx],
+                 (double)(EQ_GIRO_KPSI[g_giro_kpsi_idx] / RAD_A_GRADOS), (double)EQ_GIRO_KR[g_giro_kr_idx],
+                 GIRO_FUENTE_TXT[g_giro_fuente], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V,
+                 fuera ? (c == '.' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
+        break;
+    }
+    case 'I':
+        if (g_eq) {
+            ESP_LOGW(TAG, "EQ I RECHAZADO: la fuente del rumbo solo se cambia fuera del equilibrio (sal con q o ESPACIO)");
+        } else {
+            g_giro_fuente = (g_giro_fuente + 1) % GIRO_N_FUENTES;
+            ESP_LOGW(TAG, "EQ giro fuente | %s (%s) | se aplica al entrar con q", GIRO_FUENTE_TXT[g_giro_fuente],
+                     g_giro_fuente == GIRO_FUENTE_RV ? "yaw del vector de rotacion, con magnetometro"
+                     : g_giro_fuente == GIRO_FUENTE_GIRO ? "gz integrado, solo giroscopo"
+                                                          : "a_d de las ruedas x 0,323 (inferencia)");
+        }
         break;
     case 'm': marca(); break;
     case 'j': resumen("a peticion", (uint32_t)(esp_timer_get_time() / 1000000)); break;
@@ -5586,6 +6115,14 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "servos: LEDC_TIMER_2 a %d Hz, SIN PULSOS hasta pulsar s | montaje IMU %d gr alrededor de Z "
                   "(-90: delante = -Y del sensor, izquierda = +X; medido en el banco el 26/10/2026)",
              SERVO_FREQ_HZ, (int)IMU_GIRO_MONTAJE_GRADOS);
+    ESP_LOGW(TAG, "FASE 18 RUMBO MANDADO | arranque: compensacion %s U_f %.2f V, termino de posicion %s Kx %.2f gr/cm "
+                  "(DECIDIDO 28/10/2026) | rumbo: fuente %s, Kpsi %.1f V/rad, Kr %.2f V/(rad/s), signo %+d (inferencia, se "
+                  "comprueba), tope %.1f V dentro del presupuesto |u|+|u_giro| <= techo | CORTE_GIRO %.0f gr de ruedas, "
+                  "CORTE_RUMBO +%.0f gr durante %d ms",
+             g_f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)g_f17_uf_v, g_pos_pedido ? "ENCENDIDO" : "APAGADO",
+             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
+             (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
+             (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
     ESP_LOGI(TAG, "divisor de bateria: GPIO1 / ADC1_CH0, atenuacion 12 dB, ratio %.4f, techo de lectura %.2f V",
              (double)BAT_RATIO, (double)((ADC_TECHO_MV / 1000.0f) * BAT_RATIO));
     ESP_LOGI(TAG, "IMU: SPI%d a %d kHz, SCK %d MISO %d MOSI %d CS %d INT %d RST %d | vector de rotacion a %d Hz | "
