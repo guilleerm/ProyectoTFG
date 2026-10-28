@@ -4709,6 +4709,12 @@ static void tecla(char c)
     case 'J': {
         const int k = g_pos_kx_idx + (c == 'K' ? 1 : -1);
         if (k >= 0 && k < EQ_N_KX) g_pos_kx_idx = k;
+        /* (fase 16) si el termino esta apagado, Kx no hace nada: decirlo, que
+         * una sesion entera se ha perdido cambiando Kx con el th0 automatico */
+        if (!g_pos_pedido) {
+            ESP_LOGW(TAG, "EQ pos ganancias | OJO: el termino de posicion esta APAGADO (la linea viva dice "
+                          "'th0 auto'): Kx no hace nada hasta que pulses X");
+        }
         ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
                       "sobre Kv) | signo %+d%s",
                  (double)EQ_KX[g_pos_kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[g_pos_kxd_idx],
@@ -4718,6 +4724,9 @@ static void tecla(char c)
     }
     case 'B':
         g_pos_kxd_idx = (g_pos_kxd_idx + 1) % EQ_N_KXD;
+        if (!g_pos_pedido) {
+            ESP_LOGW(TAG, "EQ pos ganancias | OJO: el termino de posicion esta APAGADO: Kxd no hace nada hasta que pulses X");
+        }
         ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
                       "sobre Kv) | signo %+d",
                  (double)EQ_KX[g_pos_kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[g_pos_kxd_idx],
