@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14).
+"""Filtro del monitor de PlatformIO para el banco del robot VEGA (fase 14; fase 15: teclas H, U, T).
 
 POR QUE EXISTE: la consola del programa imprime cuatro lineas de informe por
 segundo (A, B, I, M) y, en equilibrio, diez lineas EQ por segundo. Todo eso hace
@@ -62,6 +62,14 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.n_eq = 0
         self.ult_estado_txt = ""
         self.ult_estado_t = 0.0
+        # (fase 15) tasa de la IMU, pulso T y cuenta de pulsos validos por configuracion
+        self.imu_hz = 100          # la aplicada (la de arranque del programa)
+        self.imu_real = None       # Hz reales del vector de rotacion (linea B)
+        self.giro_real = None      # Hz reales del giroscopo (linea I)
+        self.lat_max = None        # lat max de la ultima ventana de 1 s (us)
+        self.bno_lat = None        # (min, max) de la fusion interna (us)
+        self.pulso_v = 0.5
+        self.pulsos = {}           # (imu Hz, Kd, amplitud) -> [validos, cumplen]
 
     # ------------------------------------------------------------------ rx
     def rx(self, text):
@@ -103,6 +111,20 @@ class VegaBanco(DeviceMonitorFilterBase):
         if m:
             self.patas = int(m.group(1)) > 0 and int(m.group(2)) > 0
             self.bat = _f(m, 3)
+            # (fase 15) la tasa REAL de la IMU y el retardo, para la linea de estado
+            mi = re.search(r"IMU ([\d.]+) Hz \(pedidos (\d+)\)", l)
+            if mi:
+                self.imu_real = _f(mi, 1)
+            ml = re.search(r"lat max (\d+) us \(1 s\)", l)
+            if ml:
+                self.lat_max = int(ml.group(1))
+            mb = re.search(r"bno lat (-?\d+)\.\.(-?\d+) us", l)
+            if mb:
+                self.bno_lat = (int(mb.group(1)), int(mb.group(2)))
+            return None
+        m = re.search(r"robot: I n \d+ .*?giro ([\d.]+) Hz", l)
+        if m:
+            self.giro_real = _f(m, 1)
             return None
         if re.search(r"robot: (I|M) n \d+", l):
             return None
@@ -112,12 +134,20 @@ class VegaBanco(DeviceMonitorFilterBase):
                       r"u ([-+\d.]+) \[.*?\] V techo [\d.]+ sat (\d+)", l)
         if m:
             self.n_eq += 1
+            mt = re.search(r"\| T (\d+)$", l)          # (fase 15) pulso en marcha
+            en_pulso = mt is not None and int(mt.group(1)) > 0
             if self.n_eq % 5:
                 return None                      # 2 lineas por segundo
             err = _f(m, 4)
-            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s" % (
+            return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s%s" % (
                 _f(m, 2), err, self._barra(err), _f(m, 7), _f(m, 3),
-                " | SATURADO" if int(m.group(8)) > 0 else "")
+                " | SATURADO" if int(m.group(8)) > 0 else "",
+                (" | PULSO T%s grabando" % mt.group(1)) if en_pulso else "")
+
+        # --- (fase 15) tasa de la IMU, pulso T
+        r15 = self._fase15(l)
+        if r15:
+            return r15
 
         # --- avisos que deciden algo
         if "robot: ARMADO:" in l:
@@ -159,9 +189,16 @@ class VegaBanco(DeviceMonitorFilterBase):
             self.kp, self.kd, self.kv = _f(m, 1), _f(m, 2), _f(m, 3)
             self.eq = True
             self.n_eq = 0
-            return ("\r\n######## EQUILIBRIO ACTIVO | Kp %.0f  Kd %.2f  Kv %.2f ########\r\n"
-                    "     Las ruedas ya se mueven solas. m para marcar, q para acabar la tirada."
-                    % (self.kp, self.kd, self.kv))
+            mi = re.search(r"\| imu (\d+) Hz \| pulso T ([-+\d.]+) V", l)   # (fase 15)
+            if mi:
+                self.imu_hz, self.pulso_v = int(mi.group(1)), _f(mi, 2)
+            ma = re.search(r"auto-th0 ([\d.]+)", l)
+            extra = ("\r\n     IMU %d Hz | pulso T %+.1f V 150 ms | auto-th0 %s"
+                     % (self.imu_hz, self.pulso_v, ma.group(1) if ma else "?")) if mi else ""
+            return ("\r\n######## EQUILIBRIO ACTIVO | Kp %.0f  Kd %.2f  Kv %.2f ########%s\r\n"
+                    "     Las ruedas ya se mueven solas. m para marcar, T para un pulso (espera 2 s), "
+                    "q para acabar la tirada."
+                    % (self.kp, self.kd, self.kv, extra))
         if "EQ FIN" in l:
             self.eq = False
             return self._fin(l)
@@ -186,6 +223,72 @@ class VegaBanco(DeviceMonitorFilterBase):
         if re.match(r"E \(\d+\)", l):
             return "!!! ERROR: " + l
         return None
+
+    # ------------------------------------------------- (fase 15) H, U, T
+    def _fase15(self, l):
+        """Lineas nuevas de la fase 15 (commit 0cdf950): tasa de la IMU (tecla H),
+        amplitud del pulso (U) y el pulso de par (T) con su lectura."""
+        if "IMU tasa" in l:
+            if "RECHAZADO" in l:
+                return ("[NO] H RECHAZADA: la tasa no se cambia en equilibrio. "
+                        "Sal con q, pulsa H, espera el [OK] y vuelve a entrar con e, q")
+            m = re.search(r"pedidos (\d+) Hz .*\| OK", l)
+            if m:
+                self.imu_hz = int(m.group(1))
+                self.imu_real = self.giro_real = self.lat_max = self.bno_lat = None
+                return ("[OK] IMU a %d Hz (vector de rotacion y giroscopo). La tasa REAL sale en la linea de "
+                        "estado en 1-2 s. Siguiente: e, q" % self.imu_hz)
+            m = re.search(r"pedida (\d+) Hz \(ahora (\d+)\)", l)
+            if m:
+                return "[..] IMU: pedida %s Hz (ahora %s). Espera el [OK]..." % (m.group(1), m.group(2))
+            if "FALLO" in l:
+                return "[NO] IMU: NO ha aceptado la tasa nueva y sigue en la de antes. PARA y trae el log"
+        m = re.search(r"EQ pulso \| amplitud ([-+\d.]+) V", l)
+        if m:
+            self.pulso_v = _f(m, 1)
+            return "[..] PULSO T: amplitud %+.1f V durante 150 ms (T lo dispara, en equilibrio)" % self.pulso_v
+        m = re.search(r"EQ T (\d+) INICIO \| ([-+\d.]+) V", l)
+        if m:
+            return ("[..] PULSO T%s: %+.1f V a las ruedas. Grabando 4 s: NO lo toques (la mano cerca, sin rozar)"
+                    % (m.group(1), _f(m, 2)))
+        m = re.search(r"EQ T (\d+) \| la tirada acabo a los ([\d.]+) s del pulso: (.*)$", l)
+        if m:
+            return ("[!!] PULSO T%s INTERRUMPIDO a los %s s (%s): no cuenta. Si hubo corte: g, e, q y repite T"
+                    % (m.group(1), m.group(2), m.group(3).strip()))
+        if re.search(r"EQ T \d+ \| sin pasadas grabadas", l):
+            return "[!!] PULSO sin datos grabados: no cuenta. Repite T"
+        m = re.search(r"EQ T (\d+) \| A ([-+\d.]+) V .*?lado (\w+) .*?pico A ([\d.]+) gr a ([\d.]+) s \| "
+                      r"rebote B ([\d.]+) gr a ([\d.]+) s \| B/A ([\d.]+) \| vuelve a 1 gr (en |NO \(sigue fuera a los )"
+                      r"([\d.]+) s \| cruces (\d+) \| u max ([\d.]+) V sat (\d+) \| Kp ([\d.]+) Kd ([\d.]+) "
+                      r".*?\| imu (\d+) Hz .*\| ([^|]+)$", l)
+        if not m:
+            return None
+        k, amp = m.group(1), _f(m, 2)
+        lado = "ATRAS" if m.group(3) == "atras" else "DELANTE"
+        a, ta, b, tb, ba = _f(m, 4), _f(m, 5), _f(m, 6), _f(m, 7), _f(m, 8)
+        vuelve = m.group(9).startswith("en")
+        tv, cruces, umax, sat = _f(m, 10), int(m.group(11)), _f(m, 12), int(m.group(13))
+        kd, hz = _f(m, 15), int(m.group(16))
+        ver = m.group(17).strip()
+        txt = ("[%s] PULSO T%s (%+.1f V, IMU %d Hz, Kd %.1f): se va %s %.1f gr (a %.2f s), "
+               "REBOTE al otro lado %.1f gr (a %.2f s) -> B/A %.2f\r\n"
+               "     vuelve a 1 gr: %s | cruces %d | ruedas max %.2f V%s"
+               % ("OK" if ver.startswith("CUMPLE") else "NO" if ver.startswith("NO") else "!!", k, amp, hz, kd,
+                  lado, a, ta, b, tb, ba, ("%.1f s" % tv) if vuelve else "NO en 4 s", cruces, umax,
+                  " (llego al techo)" if sat > 0 else ""))
+        if ver.startswith("A PEQUENO"):
+            return (txt + "\r\n     A PEQUENO (< 2 gr): no cuenta. Si se ha recuperado limpio: U (mas amplitud) y T")
+        if ver.startswith("INTERRUMPIDO"):
+            return txt + "\r\n     INTERRUMPIDO: no cuenta. Si hubo corte: g, e, q y repite T"
+        clave = (hz, kd, amp)
+        cuenta = self.pulsos.setdefault(clave, [0, 0])
+        cuenta[0] += 1
+        if ver.startswith("CUMPLE"):
+            cuenta[1] += 1
+        sig = ("T otra vez cuando la barra este quieta" if cuenta[0] < 6 else
+               "6 hechos: q y sigue con el bloque siguiente")
+        return (txt + "\r\n     %s | con esta configuracion: %d validos, %d cumplen B/A <= 0,5 (hace falta 5 de 6)"
+                      " -> siguiente: %s" % (ver, cuenta[0], cuenta[1], sig))
 
     # ---------------------------------------------------------- utilidades
     @staticmethod
@@ -224,8 +327,19 @@ class VegaBanco(DeviceMonitorFilterBase):
         if txt != self.ult_estado_txt or ahora - self.ult_estado_t > 10:
             self.ult_estado_txt, self.ult_estado_t = txt, ahora
             bat = " | bateria %.2f V" % self.bat if self.bat else ""
-            return "-- " + txt + bat
+            return "-- " + txt + bat + self._imu_txt()
         return None
+
+    def _imu_txt(self):
+        """(fase 15) tasa de la IMU en vigor, la real y el retardo, para la linea de estado."""
+        t = " | IMU %d Hz" % self.imu_hz
+        if self.imu_real is not None:
+            t += " (real %.0f" % self.imu_real + (", giro %.0f)" % self.giro_real if self.giro_real else ")")
+        if self.lat_max is not None:
+            t += " | despertar max %.1f ms" % (self.lat_max / 1000.0)
+        if self.bno_lat is not None:
+            t += " | BNO %.1f..%.1f ms" % (self.bno_lat[0] / 1000.0, self.bno_lat[1] / 1000.0)
+        return t
 
     def _fin(self, l):
         g = lambda pat, d=0.0: (lambda m: _f(m, 1, d) if m else d)(re.search(pat, l))
@@ -273,6 +387,15 @@ class VegaBanco(DeviceMonitorFilterBase):
         return ("\r\n======== FIN DE TIRADA: %s | duro %.1f s ========\r\n"
                 "   inclinacion: media %.1f gr, maxima %.1f gr | oscilaciones %.1f/s | saturado %.0f %%\r\n"
                 "   LECTURA: %s  ->  siguiente tecla: %s\r\n"
-                "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)"
+                "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)%s"
                 % (motivo, dur, rms, emax, cps, sat, lect, tecla, self.kp, self.kd, self.kv,
-                   "g y luego q" if corte else "q"))
+                   "g y luego q" if corte else "q", self._fin15(l, rms)))
+
+    def _fin15(self, l, rms):
+        """(fase 15) tasa y retardo de la tirada, y si cumple el rms de 1 gr."""
+        m = re.search(r"\| imu (\d+) Hz \| muestra max ([\d.]+) ms \| lat max (\d+) us \| auto-th0 ([\d.]+)", l)
+        if not m:
+            return ""
+        return ("\r\n   IMU %s Hz | edad de la muestra max %s ms | despertar max %.1f ms | auto-th0 %s | "
+                "rms %.2f gr: %s" % (m.group(1), m.group(2), int(m.group(3)) / 1000.0, m.group(4), rms,
+                                     "<= 1 gr, vale" if rms <= 1.0 else "PASA DE 1 gr"))
