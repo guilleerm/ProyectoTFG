@@ -3,7 +3,8 @@
 fase 16: posicion x, teclas X K J B S R E y la linea EQ POS; fase 17: ensayo de arranque Z / M con
 las lineas ARR, compensacion O / 8 / 9 y estimador W, que salen en la linea viva y en el fin de tirada;
 fase 18: rumbo mandado, teclas 0 3 4 5 6 C V . , I, las lineas EQ giro / EQ GIRO k / SOSTENIDO, la serie
-GIRO de Z / M y la prueba u con el cambio de yaw).
+GIRO de Z / M y la prueba u con el cambio de yaw; fase 19: la altura, teclas < > = * / 7 y e en
+equilibrio, las lineas ALT rampa / llega / PARADA, EQ ALT tabla, EQ e POSTURA, PEND y EQ ALT k / QUIETO).
 
 POR QUE EXISTE: la consola del programa imprime cuatro lineas de informe por
 segundo (A, B, I, M) y, en equilibrio, diez lineas EQ por segundo. Todo eso hace
@@ -90,6 +91,9 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.kr = 0.6
         self.fuente = "GIROSCOPO"  # (29/10/2026) la de arranque del programa
         self.giros = {}            # (Kpsi, Kr, |escalon|) -> [validos, cumplen]
+        # (fase 19) la altura: postura en vigor y cuenta de cambios por (de, a, tabla, rampa)
+        self.alt = "SUELTAS"
+        self.cambios = {}          # (de, a, tabla, rampa s) -> [validos, cumplen]
 
     # ------------------------------------------------------------------ rx
     def rx(self, text):
@@ -189,10 +193,23 @@ class VegaBanco(DeviceMonitorFilterBase):
                         _f(mr, 4), _f(mr, 3), _f(mr, 7), _f(mr, 8),
                         " SIN PRESUPUESTO" if int(mr.group(10)) > 0 else "",
                         (" | ESCALON %s" % mr.group(11)) if int(mr.group(11)) > 0 else "")
+            # (fase 19) postura de las patas y la rampa en marcha
+            ma = re.search(r"\| ALT (\w+) lam ([\d.]+) th0b ([-+\d.]+) seg (\d+) \|", l)
+            if ma:
+                self.alt = ma.group(1) if ma.group(1) != "RAMPA" else self.alt
+                if ma.group(1) == "RAMPA":
+                    pos += " | PATAS MOVIENDOSE %.0f %%" % (100.0 * _f(ma, 2))
+                else:
+                    pos += " | ALTURA %s" % ma.group(1)
             return "  EQ %5.1f s | inclinacion %+5.1f gr %s | ruedas %+5.2f V | th0 %+.1f%s%s%s" % (
                 _f(m, 2), err, self._barra(err), _f(m, 7), _f(m, 3),
                 " | SATURADO" if int(m.group(8)) > 0 else "",
                 (" | PULSO T%s grabando" % mt.group(1)) if en_pulso else "", pos)
+
+        # --- (fase 19) la altura
+        r19 = self._fase19(l)
+        if r19:
+            return r19
 
         # --- (fase 18) rumbo mandado
         r18 = self._fase18(l)
@@ -220,6 +237,7 @@ class VegaBanco(DeviceMonitorFilterBase):
             return "[OK] ARMADO: motores SIN fuerza. Siguiente: s"
         if "robot: patas:" in l and "enganchada" in l:
             self.patas = True
+            self.alt = "NOMINAL"                 # (fase 19) enganchar = la nominal
             return "[OK] PATAS sujetas en su posicion normal. Siguiente: robot de pie en el suelo, g"
         if "LAZO CERRADO" in l:
             self.estado = "LAZO"
@@ -305,6 +323,123 @@ class VegaBanco(DeviceMonitorFilterBase):
         if re.match(r"E \(\d+\)", l):
             return "!!! ERROR: " + l
         return None
+
+    # ---------------------------------------------- (fase 19) < > = * / 7 e
+    def _fase19(self, l):
+        """Lineas nuevas de la fase 19: banner, rampa de las patas, tabla, tomas e en equilibrio, pendulo
+        y las dos lineas del seguimiento EQ ALT k / QUIETO."""
+        m = re.search(r"FASE 19 ALTURA \| (.*)$", l)
+        if m:
+            return "[..] FASE 19: " + m.group(1)
+        m = re.search(r"ALT rampa (\d+) \| (\w+) -> (\w+) \| .*?\| ([\d.]+) s \(([\d.]+) s para todo baja <-> alta\) \| "
+                      r"([^|]+)\| tabla (\w+)", l)
+        if m:
+            self.alt = "RAMPA"
+            return "[..] PATAS %s -> %s en %s s (tabla %s): %s" % (m.group(2), m.group(3), m.group(4), m.group(7),
+                                                                   m.group(6).strip())
+        m = re.search(r"ALT llega (\d+) \| postura (\w+) \| L (\d+) us R (\d+) us", l)
+        if m:
+            self.alt = m.group(2)
+            sig = ("espera la linea del CAMBIO (5 s), la mano cerca" if self.eq
+                   else "mide la altura con la regla, o 7 para el pendulo")
+            return "[OK] PATAS en %s (L %s R %s us). Siguiente: %s" % (m.group(2), m.group(3), m.group(4), sig)
+        m = re.search(r"ALT PARADA (\d+) \| rampa congelada al (\d+) % \(([^)]*)\)", l)
+        if m:
+            self.alt = "INTERMEDIA"
+            return ("[!!] RAMPA CONGELADA al %s %% (%s): las patas se quedan AHI. < o > para salir de ahi"
+                    % (m.group(2), m.group(3)))
+        m = re.search(r"ALT rampa \| ([\d.]+) s para todo", l)
+        if m:
+            return "[..] RAMPA: %s s de baja a alta (la mitad de una postura a la de al lado)" % m.group(1)
+        m = re.search(r"ALT tabla \| modo (\w+) \| (.*)$", l)
+        if m:
+            return "[..] TABLA %s | %s" % (m.group(1), m.group(2))
+        m = re.search(r"EQ ALT tabla \| (\w+) \| postura (\w+) \| th0 base ([-+\d.]+) -> ([-+\d.]+) gr \(([^)]*)\) \| "
+                      r"Kd ([\d.]+) -> ([\d.]+) \(([^)]*)\)", l)
+        if m:
+            return ("[..] TABLA (%s) en %s: th0 %s -> %s gr (%s) | Kd %s -> %s (%s)"
+                    % (m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6), m.group(7), m.group(8)))
+        m = re.search(r"EQ e POSTURA (\w+): midiendo", l)
+        if m:
+            return "[..] e: midiendo el pitch de %s 1 s (equilibrando), NO lo toques" % m.group(1)
+        m = re.search(r"EQ e POSTURA (\w+) \| pitch medio ([-+\d.]+) gr desv ([\d.]+) .*?roll medio ([-+\d.]+) gr .*?"
+                      r"tabla th0 \w+ ([-+\d.]+) gr \(media de (\d+) tomas\) \| (ACEPTADO|RECHAZADO.*)$", l)
+        if m:
+            if m.group(7) == "ACEPTADO":
+                return ("[OK] th0 de %s: %s gr (desv %s, roll %s gr) | en la tabla %s gr con %s tomas. "
+                        "Siguiente: e otra vez hasta 3 tomas, luego =" % (m.group(1), m.group(2), m.group(3),
+                                                                          m.group(4), m.group(5), m.group(6)))
+            return "[NO] e RECHAZADA (%s): %s" % (m.group(1), m.group(7).replace("RECHAZADO: ", ""))
+        m = re.search(r"PEND (\d+) \| postura (\w+) \(L", l)
+        if m:
+            return "[..] PENDULO %s en %s: 12 s YA. Empuja el cuerpo ~10 gr y SUELTALO; no lo toques" % (
+                m.group(1), m.group(2))
+        m = re.search(r"PEND (\d+) \| postura (\w+) \| NO VALE: ([^|]+)\|", l)
+        if m:
+            return "[NO] PENDULO %s en %s NO VALE: %s. Empujalo algo mas y repite 7" % (
+                m.group(1), m.group(2), m.group(3).strip())
+        m = re.search(r"PEND (\d+) \| postura (\w+) \| medias oscilaciones (\d+) .*?\| T ([\d.]+) s .*?omega0 ([\d.]+) rad/s "
+                      r"\| l = g/omega0\^2 ([\d.]+) m .*?\(([\d.]+) Hz\) \| ([^|]+)\|", l)
+        if m:
+            return ("[OK] PENDULO %s en %s: T %s s, omega0 %s rad/s, l %s m (%s medias, %s Hz) | %s"
+                    % (m.group(1), m.group(2), m.group(4), m.group(5), m.group(6), m.group(3), m.group(7),
+                       m.group(8).strip()))
+        m = re.search(r"PEND 7 RECHAZADO: (.*)$", l)
+        if m:
+            return "[NO] tecla 7 RECHAZADA: " + m.group(1)
+        m = re.search(r"ALT (.) RECHAZADO: (.*)$", l)
+        if m:
+            return "[NO] tecla %s RECHAZADA: %s" % (m.group(1), m.group(2))
+        m = re.search(r"EQ ([<>=]) RECHAZADO: (.*?)(\(valor.*)?$", l)
+        if m:
+            return "[NO] tecla %s RECHAZADA: %s" % (m.group(1), m.group(2).strip())
+        m = re.search(r"EQ ALT (\d+) QUIETO empezado \| postura (\w+)", l)
+        if m:
+            return "[..] QUIETO %s en %s: 30 s, SUELTA el robot (la mano cerca)" % (m.group(1), m.group(2))
+        m = re.search(r"EQ ALT (\d+) \| (\w+) -> (\w+) \| rampa ([\d.]+) s .*?tabla (\w+) \| err max rampa ([\d.]+) "
+                      r"despues ([\d.]+) gr \| asentado en \d+ gr a ([\d.]+) s .*?salto ([-+\d.]+)\) \| Kd ([\d.]+) -> "
+                      r"([\d.]+) \| roll ([-+\d.]+) .*?cambio max ([\d.]+) .*?sat ([\d.]+) % \| dx max ([\d.]+) .*?\| "
+                      r"(CUMPLE|NO CUMPLE|INTERRUMPIDO[^(]*)", l)
+        if m:
+            v = m.group(16).strip()
+            clave = (m.group(2), m.group(3), m.group(5), round(_f(m, 4), 1))
+            if not v.startswith("INTERRUMPIDO"):
+                c = self.cambios.setdefault(clave, [0, 0])
+                c[0] += 1
+                if v == "CUMPLE":
+                    c[1] += 1
+            cuenta = self.cambios.get(clave, [0, 0])
+            ok = "OK" if v == "CUMPLE" else ("!!" if v.startswith("INTERRUMPIDO") else "NO")
+            aviso = ""
+            if _f(m, 13) > 2.0:
+                aviso = "\r\n[!!] se ha ladeado %s gr durante el cambio: apuntalo (reparto L/R)" % m.group(13)
+            if _f(m, 14) > 0:
+                aviso += "\r\n[!!] ha saturado %s %% de las pasadas en el cambio: avisa" % m.group(14)
+            sig = ("la tirada se ha cortado: recoge el robot y avisa si no lo has parado tu" if ok == "!!"
+                   else "30 s quieto (sale QUIETO)")
+            return ("[%s] CAMBIO %s %s -> %s (%s s, tabla %s): err max rampa %s / despues %s gr, asentado %s s, "
+                    "salto th0 %s gr, Kd %s -> %s, roll cambio max %s gr, sat %s %%, dx %s cm -> %s | asi %d de %d "
+                    "cumplen. Siguiente: %s%s"
+                    % (ok, m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6), m.group(7),
+                       m.group(8), m.group(9), m.group(10), m.group(11), m.group(13), m.group(14), m.group(15), v,
+                       cuenta[1], cuenta[0], sig, aviso))
+        m = re.search(r"EQ ALT (\d+) QUIETO \| ([\d.]+) s de \d+ \| postura (\w+) \(([^)]*)\) \| Kd ([\d.]+) \| "
+                      r"pitch rms ([\d.]+) max ([\d.]+) gr \| dx max ([\d.]+) rms ([\d.]+) cm \| roll medio ([-+\d.]+) gr "
+                      r"\| sat ([\d.]+) % \| (CUMPLE|NO CUMPLE|INTERRUMPIDO[^(]*)", l)
+        if m:
+            v = m.group(12).strip()
+            return ("[%s] QUIETO %s en %s (%s, Kd %s): %s s, pitch rms %s gr (max %s), dx max %s cm, roll %s gr -> %s"
+                    % ("OK" if v == "CUMPLE" else ("!!" if v.startswith("INTERRUMPIDO") else "NO"), m.group(1),
+                       m.group(3), m.group(4), m.group(5), m.group(2), m.group(6), m.group(7), m.group(8),
+                       m.group(10), v))
+        return None
+
+    def _fin19(self, l):
+        """(fase 19) la postura de la tirada (EQ FIN)."""
+        m = re.search(r"\| altura (\w+) tabla (\w+)$", l)
+        if not m:
+            return ""
+        return "\r\n   ALTURA %s | tabla %s" % (m.group(1), m.group(2))
 
     # ------------------------------------------- (fase 18) 0 3 4 5 6 C V . , I
     def _fase18(self, l):
@@ -642,6 +777,8 @@ class VegaBanco(DeviceMonitorFilterBase):
                   "ARRANCANDO": "ARRANCANDO", "LAZO": "LAZO (ruedas rigidas, NO equilibra)",
                   "CALIBRANDO": "CALIBRANDO"}.get(self.estado, self.estado)
         txt = "ESTADO: %s | siguiente: %s" % (nombre, self._siguiente())
+        if self.patas:                            # (fase 19) la postura de las patas
+            txt += " | altura %s" % self.alt
         if self.estado in ("ARMADO", "LAZO"):     # (fase 17) lo que lanzaria M
             txt += " | ensayo M: %s" % self.arr_obj
         ahora = time.time()
@@ -713,7 +850,8 @@ class VegaBanco(DeviceMonitorFilterBase):
                 "   LECTURA: %s  ->  siguiente tecla: %s\r\n"
                 "   (Kp %.0f  Kd %.2f  Kv %.2f; para otra tirada: %s)%s"
                 % (motivo, dur, rms, emax, cps, sat, lect, tecla, self.kp, self.kd, self.kv,
-                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l) + self._fin17(l) + self._fin18(l)))
+                   "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l) + self._fin17(l) + self._fin18(l)
+                   + self._fin19(l)))
 
     def _fin15(self, l, rms):
         """(fase 15) tasa y retardo de la tirada, y si cumple el rms de 1 gr."""
