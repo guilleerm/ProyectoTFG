@@ -86,7 +86,7 @@ class VegaBanco(DeviceMonitorFilterBase):
         self.uf = 0.30
         self.vel = "lib"
         # (fase 18) rumbo: ganancias, fuente y cuenta de escalones por (Kpsi, Kr, |escalon|)
-        self.kpsi = 3.0
+        self.kpsi = 4.5            # (29/10/2026) la de arranque del programa
         self.kr = 0.6
         self.fuente = "GIROSCOPO"  # (29/10/2026) la de arranque del programa
         self.giros = {}            # (Kpsi, Kr, |escalon|) -> [validos, cumplen]
