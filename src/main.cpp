@@ -7,6 +7,90 @@
  *  robot y la tabla de correccion de los encoders).
  * ===========================================================================
  *
+ *  FASE 19 - LA ALTURA: TRES POSTURAS (29/10/2026)
+ *  ---------------------------------------------------------------------------
+ *  El programa de la fase 18 (`c7ade33`) sigue recuperable con
+ *  `git show c7ade33:src/main.cpp`. El punto de trabajo de arranque NO cambia
+ *  (Kp 27 / Kd 3,0 / Kv 0,30, compensacion 0,30 V, Kx 0,40, Kpsi 4,5 / Kr 0,6,
+ *  IMU a 100 Hz, periodo 3 ms): solo se anade lo que mueve las patas.
+ *  A1) LAS TRES POSTURAS (DECIDIDO 29/10/2026, alumno: opcion (b), 2,5 gr
+ *      dentro de cada extremo de los limites en vigor). Las dos patas van al
+ *      MISMO theta calculado (ancla 1500 us = -55 gr, 10,21 / 10,14 us/gr),
+ *      para que suban a la misma altura:
+ *        BAJA    theta -34,5 calc: L 1291 us, R 1708 us
+ *        NOMINAL (la de siempre):  L 1424 us, R 1571 us (-47,6 / -48,0 calc)
+ *        ALTA    theta -60,5 calc: L 1556 us, R 1444 us
+ *      Recoger (theta menos negativo) BAJA el cuerpo; extender lo SUBE. La R
+ *      no llega a su propio limite de extender (1408): se queda en el angulo
+ *      al que llega la L. Todo pulso sigue pasando por servo_us_limitado().
+ *  A2) EL CAMBIO DE POSTURA (teclas < baja una, > sube una): las dos patas se
+ *      mueven con UNA rampa comun, lambda de 0 a 1 en el tiempo, us_i =
+ *      us_salida_i + lambda (us_llegada_i - us_salida_i): las dos empiezan y
+ *      acaban a la vez. Tiempo de la rampa (tecla *): 1 / 2 / 3 / 4 s para TODO
+ *      el recorrido de baja a alta (26 gr calc), arranca en 2 s (el del
+ *      encargo); un cambio de una sola postura (13 gr) tarda la mitad. La
+ *      rampa la lleva la tarea del LAZO (es la duena de la transicion y de la
+ *      ley); el tick de 10 ms de los servos solo saca el pulso. Vale en
+ *      REPOSO/ARMADO con las patas enganchadas (para el pendulo y la regla) y
+ *      EN EQUILIBRIO (el lazo sigue mandando durante el cambio). Se rechaza
+ *      con el lazo en modo angulo, con un barrido v, un ensayo o un pulso T
+ *      en marcha. ESPACIO, q o un corte la CONGELAN: las patas se quedan
+ *      sujetas donde estaban (postura INTERMEDIA); la siguiente < o > sale de
+ *      ahi hacia la postura de ese lado.
+ *  A3) LA TABLA DE THETA0 Y Kd POR POSTURA (solo en RAM, nada en la NVS):
+ *      - theta0: tecla e EN EQUILIBRIO (antes se rechazaba: con el termino de
+ *        posicion encendido, theta0 = base + termino se recalcula en cada
+ *        pasada y una e lo habria pisado). Ahora en equilibrio la e NO cambia
+ *        nada: MIDE 1 s el pitch medio (que con el robot quieto es su punto de
+ *        equilibrio real en esa postura) y lo guarda en la tabla, media de las
+ *        tomas de este arranque. Fuera del equilibrio la e es la de siempre.
+ *      - Kd: Kd_postura = 3,0 x T_postura / T_nominal. POR QUE: el diseno (26
+ *        par. 4 y 8) da Kd ~ 1,4 Kp_min / omega0, o sea Kd proporcional a 1/omega0
+ *        = T/(2 pi), con Kp_min = m g r / Ktau que NO depende de la altura; pero
+ *        en la nominal esa formula da 1,5-2,6 y la escalera eligio 3,0 en el
+ *        banco. Se conserva la dependencia del diseno y se ancla en el valor
+ *        medido: es una decision del programa, no una medida. T sale de la
+ *        tecla 7 (A4), la nominal incluida, en el MISMO arranque. d / D
+ *        cambian el Kd en vigor y lo apuntan en la tabla de la postura en que
+ *        estan las patas (dentro o fuera del equilibrio). Con la tabla
+ *        encendida, al entrar con q manda el Kd de la tabla de esa postura.
+ *      - Como se usa (tecla /): APAGADA (no toca nada: control) -> SALTO (al
+ *        LLEGAR a la postura, theta0 base = el de la tabla y Kd = el de la
+ *        tabla, de golpe) -> INTERPOLA (durante la rampa, de lo que hay al de
+ *        la tabla, con el mismo lambda que las patas). Arranca en SALTO: lo
+ *        simple primero, y se mide si da golpe. Al aplicar la tabla el
+ *        integrador lento del termino de posicion (Ti 20 s, +-3 gr) pasa a 0:
+ *        el theta0 de la tabla es el punto de equilibrio ENTERO (la media del
+ *        pitch ya incluye lo que el integrador estaba compensando). En
+ *        INTERPOLA el integrador se suma a la base al empezar (sin escalon). Si
+ *        la postura de llegada no tiene theta0 (o Kd) medido, ese no se toca.
+ *  A4) EL PENDULO COLGADO (tecla 7, motores SIN par: REPOSO o ARMADO, patas
+ *      enganchadas en una postura): graba 12 s del giroscopo gy (100 Hz, con la
+ *      hora de cada muestra del BNO085) y cuenta los pasos por cero con
+ *      histeresis de 0,05 rad/s; solo valen las medias oscilaciones cuyo pico
+ *      pasa de 0,15 rad/s (la cola amortiguada no), y la primera de la tanda
+ *      se descarta si sobran (puede llevar el empujon). T = 2 (t_ultimo -
+ *      t_primero) / medias oscilaciones; omega0 = 2 pi / T; l = g / omega0^2
+ *      (longitud equivalente: cota del centro de masas, no su altura). Sustituye
+ *      al cronometro del movil (+-0,09 s por medida en la fase 14).
+ *  A5) SEGUIMIENTO 'EQ ALT k' de cada cambio en equilibrio: a los 5 s del
+ *      final de la rampa, una linea con |err| max (err = pitch - theta0, el de
+ *      la ley) durante la rampa y despues, el asentamiento (ultima vez con
+ *      |err| > 2 gr, contada desde el final de la rampa), el roll (al empezar,
+ *      min/max, el cambio maximo y al final), u max, sat, dx max, el theta0
+ *      base y el Kd antes y despues y el salto; CUMPLE = |err| <= 5 gr y
+ *      asentado <= 2 s. Despues 'EQ ALT k QUIETO' a los 30 s: err rms / max,
+ *      dx max / rms, roll medio, sat; CUMPLE = rms <= 1 gr y dx max <= 1,60 cm
+ *      (el de la nominal, fase 17). La tecla = abre un QUIETO de 30 s sin
+ *      cambio de postura (el equilibrio en cada postura). OJO: el criterio
+ *      '|pitch| <= 5 gr' del encargo se aplica al ERROR: el pitch absoluto de
+ *      pie es +7..+8 gr con el robot quieto.
+ *  A6) La linea EQ n lleva la postura, lambda y la base de theta0; EQ ENTRA y
+ *      EQ FIN el Kd en vigor (que ya no tiene por que ser un escalon de la
+ *      escalera) y la postura. Nada se guarda en la NVS.
+ *  No se toca: Kp, Kv, la compensacion, Kx, el giro, Kxd, el periodo, la tasa
+ *  de la IMU, la geometria, la calibracion ni los signos.
+ *
  *  FASE 18 - EL GIRO: RUMBO MANDADO (28/10/2026)
  *  ---------------------------------------------------------------------------
  *  El programa de la fase 17 (`95e3675`) sigue recuperable con
@@ -948,6 +1032,44 @@ static const char *const GIRO_FUENTE_TXT[GIRO_N_FUENTES] = { "IMU", "GIROSCOPO",
 #define EQ_GIRO_FASE2_S    36.0f        /* la del sostenido, a los 36 s (30 s de sostener) */
 #define EQ_GIRO_CORTE_GR   30.0f        /* CORTE_RUMBO: |e| > minimo desde el cambio + 30 gr ... */
 #define EQ_GIRO_CORTE_MS   200          /* ... durante 200 ms */
+
+/* (fase 19, cabecera A1-A5) La altura: tres posturas de las patas */
+#define ALT_N              3
+#define ALT_BAJA           0
+#define ALT_NOMINAL        1
+#define ALT_ALTA           2
+static const char *const ALT_NOMBRE[ALT_N] = { "BAJA", "NOMINAL", "ALTA" };
+/* us de [postura][pata L (S1), pata R (S2)]. DECIDIDO 29/10/2026 (alumno), opcion (b):
+ * 2,5 gr dentro de los limites en vigor (L 1265..1582, R 1408..1733), las dos al mismo
+ * theta calculado: BAJA -34,5 gr, ALTA -60,5 gr. La NOMINAL es SERVO_NOMINAL_US (fase 13). */
+static const int ALT_US[ALT_N][2] = { { 1291, 1708 }, { 1424, 1571 }, { 1556, 1444 } };
+static const float ALT_RAMPA_S[] = { 1.0f, 2.0f, 3.0f, 4.0f };   /* s para TODO el recorrido baja <-> alta (tecla *) */
+#define ALT_N_RAMPA        4
+#define ALT_RAMPA_INICIAL  1            /* 2 s: el del encargo ("empieza en 2 s y ajustala") */
+#define ALT_RECORRIDO_GR   26.0f        /* theta calc de BAJA (-34,5) a ALTA (-60,5) */
+#define ALT_RAMPA_MIN_S    0.2f         /* una rampa nunca mas corta que esto (un resto de pocos us) */
+#define ALT_TABLA_OFF      0            /* tecla /: la tabla no se aplica (control) */
+#define ALT_TABLA_SALTO    1            /* al llegar, theta0 y Kd de la tabla de golpe */
+#define ALT_TABLA_INTERP   2            /* durante la rampa, con el mismo lambda que las patas */
+#define ALT_TABLA_INICIAL  ALT_TABLA_SALTO   /* encargo, punto 6: lo simple primero */
+static const char *const ALT_TABLA_TXT[3] = { "APAGADA", "SALTO", "INTERPOLA" };
+#define ALT_KD_REF         3.0f         /* Kd de la nominal (escalera de la fase 14, 4273b87) */
+#define ALT_KD_MIN         1.0f         /* recorte del Kd calculado por postura (seguridad, no medido) */
+#define ALT_KD_MAX         6.0f         /* = el tope de la escalera de Kd */
+#define ALT_ERR_MAX_GR     5.0f         /* criterio del cambio: |pitch - theta0| <= 5 gr */
+#define ALT_ASIENTA_GR     2.0f         /* "asentado" = |err| <= 2 gr (el maximo de una tirada quieta buena,
+                                         * criterio 'bien' de 26 par. 4; quieto se han medido 1,4-1,7 gr) */
+#define ALT_ASIENTA_MAX_S  2.0f         /* criterio: asentado en <= 2 s desde el final de la rampa */
+#define ALT_FASE1_S        5.0f         /* la linea EQ ALT k sale 5 s despues del final de la rampa */
+#define ALT_QUIETO_S       30.0f        /* y la de QUIETO, 30 s despues de esa (o de la tecla =) */
+#define ALT_QUIETO_RMS_GR  1.0f         /* criterio: pitch rms <= 1 gr ... */
+#define ALT_QUIETO_DX_CM   1.60f        /* ... y vaiven <= el de la nominal (fase 17, 1,60 cm) */
+#define ALT_E_DESV_MAX_GR  1.0f         /* toma de theta0 en equilibrio: mas desviacion en 1 s = se movia */
+#define PEND_MS            12000        /* tecla 7: 12 s de captura del giroscopo */
+#define PEND_N             1400         /* muestras (12 s a 100 Hz, con margen) */
+#define PEND_HIST_RAD_S    0.05f        /* histeresis del paso por cero */
+#define PEND_PICO_MIN_RAD_S 0.15f       /* una media oscilacion vale si su pico pasa de esto */
+#define PEND_MIN_MEDIAS    4            /* menos medias oscilaciones validas = no se da T */
 /* Condiciones para entrar con q (26 par. 5) */
 #define EQ_ENTRAR_ERR_GR   5.0f         /* |pitch - theta0| < 5 gr */
 #define EQ_ENTRAR_ROLL_GR  10.0f        /* |roll| < 10 gr */
@@ -1273,7 +1395,8 @@ typedef enum {
     ORD_EQ_KP_SUBE, ORD_EQ_KP_BAJA, ORD_EQ_KD_SUBE,  /* (fase 14) f F d D y Y */
     ORD_EQ_KD_BAJA, ORD_EQ_KV_SUBE, ORD_EQ_KV_BAJA,
     ORD_EQ_PULSO,                                    /* (fase 15) tecla T */
-    ORD_ARR                                          /* (fase 17) tecla M: ensayo de arranque */
+    ORD_ARR,                                         /* (fase 17) tecla M: ensayo de arranque */
+    ORD_ALT_BAJA, ORD_ALT_SUBE, ORD_ALT_QUIETO       /* (fase 19) teclas < > = */
 } orden_t;
 
 typedef enum {
@@ -1288,7 +1411,10 @@ typedef enum {
     AV_EQ_PULSO_INI, AV_EQ_PULSO_FIN,                /* (fase 15) */
     AV_EQ_POS_MODO, AV_EQ_POS_REF, AV_EQ_POS_FIN,    /* (fase 16) */
     AV_ARR_INI, AV_ARR_RAMPA, AV_ARR_FIN,            /* (fase 17) ensayo de arranque */
-    AV_EQ_GIRO_REF, AV_EQ_GIRO_ESC, AV_EQ_GIRO_SOS   /* (fase 18) cambio de rumbo y las dos lineas EQ GIRO */
+    AV_EQ_GIRO_REF, AV_EQ_GIRO_ESC, AV_EQ_GIRO_SOS,  /* (fase 18) cambio de rumbo y las dos lineas EQ GIRO */
+    AV_ALT_EMPIEZA, AV_ALT_LLEGA, AV_ALT_PARADA,     /* (fase 19) rampa de las patas: empieza, llega, se congela */
+    AV_ALT_CAMBIO, AV_ALT_QUIETO, AV_ALT_TABLA,      /* (fase 19) lineas EQ ALT k / QUIETO y la tabla aplicada */
+    AV_ALT_QUIETO_INI                                /* (fase 19) tecla = */
 } aviso_cod_t;
 
 typedef enum {
@@ -1296,7 +1422,8 @@ typedef enum {
     RZ_SIN_PRODUCCION, RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
     RZ_PATAS_LAZO, RZ_SIN_RAPIDO, RZ_SIN_CAL,        /* (robot) */
     RZ_EQ, RZ_R_EN_MARCHA,                           /* (fase 14) */
-    RZ_ARR, RZ_ARR_ESTADO                            /* (fase 17) ensayo de arranque en marcha / fuera de LAZO */
+    RZ_ARR, RZ_ARR_ESTADO,                           /* (fase 17) ensayo de arranque en marcha / fuera de LAZO */
+    RZ_ALT_RAMPA                                     /* (fase 19) las patas estan en una rampa de altura */
 } rechazo_t;
 
 /* (fase 14) Motivos de rechazo de las teclas r, e y q (aviso AV_EQ_RECHAZO;
@@ -1309,7 +1436,11 @@ typedef enum {
     EQRZ_IMU_TASA,                                   /* (fase 15) cambio de tasa (H) sin aplicar todavia */
     EQRZ_POS_OFF, EQRZ_POS_SEG,                      /* (fase 16) escalon E sin termino de posicion / con seguimiento abierto */
     EQRZ_ARR,                                        /* (fase 17) ensayo de arranque en marcha */
-    EQRZ_GIRO_OFF, EQRZ_GIRO_SEG                     /* (fase 18) rumbo sin sujecion (G) / escalon de rumbo en sus 6 s */
+    EQRZ_GIRO_OFF, EQRZ_GIRO_SEG,                    /* (fase 18) rumbo sin sujecion (G) / escalon de rumbo en sus 6 s */
+    EQRZ_ALT_ESTADO, EQRZ_ALT_PATAS, EQRZ_ALT_RAMPA, /* (fase 19) teclas < > = e 7: estado, patas, rampa en marcha */
+    EQRZ_ALT_SEG, EQRZ_ALT_TOPE, EQRZ_ALT_OCUPADO,   /* (fase 19) seguimiento abierto / ya en el extremo / pulso o giro */
+    EQRZ_ALT_POSTURA,                                /* (fase 19) las patas no estan en una de las tres posturas */
+    EQRZ_ALT_NO_EQ                                   /* (fase 19) tecla = fuera del equilibrio */
 } eq_rechazo_t;
 
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
@@ -1553,6 +1684,72 @@ typedef struct {
 static gir_t GIR;
 static gir_t GIR_ESC;
 static gir_t GIR_SOS;
+/* (fase 19, cabecera A2-A5) La altura. Quien escribe que:
+ *  - teclado: el indice del tiempo de rampa (*) y el modo de la tabla (/),
+ *    que son ints (escritura atomica), y la captura del pendulo (7), que es
+ *    toda de la tarea de informe (como la prueba u);
+ *  - lazo: la rampa (ALR), la postura en vigor, la tabla de theta0, el Kd en
+ *    vigor y el seguimiento (ALS); al cerrar cada fase copia ALS en
+ *    ALS_CAMBIO / ALS_QUIETO (mux_lazo) para la tarea de informe;
+ *  - informe: T y el Kd calculado de cada postura al acabar una captura 7
+ *    (floats y flags: escrituras atomicas; el lazo solo los lee al llegar). */
+typedef struct {
+    int      activo;              /* 1 = las patas se estan moviendo */
+    uint32_t k;                   /* rampas desde el arranque */
+    int64_t  t0_us;
+    float    dur_s;
+    int      us0[2], us1[2];      /* us de salida y de llegada de cada pata */
+    int      de, a;               /* postura de salida (-1 = intermedia) y de llegada */
+    float    lambda;              /* 0..1 */
+    int      llego;               /* 1 SOLO en la pasada en que acaba (la consume la ley) */
+    int      en_eq;               /* empezo con el equilibrio mandando */
+} alt_rampa_t;
+static alt_rampa_t ALR;                              /* SOLO el lazo */
+static volatile int   g_alt_rampa_activa = 0;        /* copia de ALR.activo para las otras tareas */
+static volatile float g_alt_lambda = 0.0f;           /* copia de ALR.lambda (lineas) */
+static volatile int   g_alt_post = -1;               /* postura en la que estan las patas (-1 = intermedia o sueltas) */
+static volatile int   g_alt_rampa_idx = ALT_RAMPA_INICIAL;   /* tecla * */
+static volatile int   g_alt_tabla_modo = ALT_TABLA_INICIAL;  /* tecla / */
+static volatile float g_alt_th0[ALT_N] = { 0.0f, 0.0f, 0.0f };   /* theta0 medido en equilibrio (gr): media de las tomas */
+static volatile int   g_alt_th0_n[ALT_N] = { 0, 0, 0 };          /* tomas e de este arranque (0 = sin medir) */
+static volatile float g_alt_T[ALT_N] = { 0.0f, 0.0f, 0.0f };     /* periodo del pendulo (s), 0 = sin medir */
+static volatile float g_alt_kd[ALT_N] = { 0.0f, ALT_KD_REF, 0.0f };   /* Kd de cada postura (V/(rad/s)) */
+static volatile int   g_alt_kd_ok[ALT_N] = { 0, 1, 0 };          /* la nominal vale 3,0 desde el arranque */
+static volatile int   g_alt_kd_mano[ALT_N] = { 0, 0, 0 };        /* 1 = el Kd lo puso d/D en esa postura */
+static volatile float g_eq_kd_v = ALT_KD_REF;        /* (fase 19) Kd EN VIGOR (V/(rad/s)): la ley usa este, no EQ_KD[idx] */
+static volatile int   g_alt_e_post = -1;             /* postura de la toma e en equilibrio en curso */
+static volatile bool  g_pend_activa = false;         /* captura del pendulo (tecla 7) en marcha: la escribe la tarea de informe */
+/* Seguimiento de un cambio (o de un quieto con =). Lo escribe SOLO el lazo. */
+typedef struct {
+    volatile int estado;          /* 0 nada; 1 rampa; 2 tras la rampa (5 s); 3 quieto (30 s) */
+    uint32_t k;
+    int      tipo;                /* 0 cambio de postura; 1 quieto sin cambio (tecla =) */
+    int      de, a;               /* posturas (-1 = intermedia) */
+    int      modo_tabla;
+    float    dur_rampa_s;
+    int64_t  t0_us, t_fin_us, t_q0_us;
+    float    t_entrada_s;
+    float    th0_antes, th0_desp, kd_antes, kd_desp;   /* base de theta0 (con el integrador) y Kd */
+    float    salto_gr;            /* escalon de theta0 aplicado al llegar (SALTO) */
+    bool     salto;
+    float    err_max_r, err_max_t;   /* |err| maximo en la rampa y despues (gr) */
+    float    t_fuera_s;           /* ultima vez |err| > 2 gr, desde el final de la rampa (-1 = nunca) */
+    float    pitch_ini, pitch_fin;
+    float    roll_ini, roll_min, roll_max, droll_max, roll_fin;
+    float    u_max, dx_max_1, dx_fin;
+    uint32_t n1, sat1;
+    uint32_t n3, sat3;            /* quieto */
+    float    e3_sum2, e3_max, dx3_max, dx3_sum2, roll3_sum;
+    float    dur_q_s;
+    bool     interrumpido;
+    uint8_t  motivo_fin;          /* EQM_* o 253 = otra postura */
+} alt_seg_t;
+static alt_seg_t ALS;
+static alt_seg_t ALS_CAMBIO;
+static alt_seg_t ALS_QUIETO;
+/* La ultima tabla aplicada (aviso AV_ALT_TABLA): lo escribe el lazo */
+static volatile float g_alt_av_th0_de = 0.0f, g_alt_av_th0_a = 0.0f, g_alt_av_kd_de = 0.0f, g_alt_av_kd_a = 0.0f;
+static volatile int   g_alt_av_post = -1, g_alt_av_th0_ok = 0, g_alt_av_kd_ok = 0;
 /* (fase 16) Termino de posicion. Quien escribe que:
  *  - teclado: g_pos_pedido (el estado que se quiere, tecla X), los indices de
  *    Kx / Kxd y el signo (S, solo fuera del equilibrio), y los CONTADORES de
@@ -1709,6 +1906,13 @@ typedef struct {
     float    media, desv;
     int      ok;
     const char *motivo;
+    /* (fase 19, cabecera A3) toma de theta0 EN EQUILIBRIO: no cambia nada, mide */
+    int      en_eq;               /* 1 = toma en equilibrio (va a la tabla de la postura) */
+    int      post;                /* la postura de la toma */
+    float    th0_s, roll_s;       /* sumas del theta0 en vigor (base + termino) y del roll */
+    uint32_t n_lazo;              /* pasadas sumadas para th0_s / roll_s */
+    float    th0_media, roll_media, tabla_media;
+    int      tabla_n;
 } eq_e_t;
 static eq_e_t EQE;
 
@@ -1875,6 +2079,14 @@ static const char *texto_eq_rechazo(uint8_t m)
     case EQRZ_ARR:        return "hay un ensayo de arranque en marcha (M): espera a la linea ARR FIN";
     case EQRZ_GIRO_OFF:   return "la sujecion de rumbo esta APAGADA: pulsa G y vuelve a pedir el rumbo";
     case EQRZ_GIRO_SEG:   return "el escalon de rumbo anterior todavia no ha cumplido sus 6 s: espera a la linea EQ GIRO";
+    case EQRZ_ALT_ESTADO: return "la altura se cambia con los motores SIN par (REPOSO / ARMADO) o EN EQUILIBRIO; con el lazo en modo angulo, no (ESPACIO o q)";
+    case EQRZ_ALT_PATAS:  return "las dos patas tienen que estar enganchadas y sin barrido (s; el barrido v se para con v)";
+    case EQRZ_ALT_RAMPA:  return "las patas todavia se estan moviendo: espera a la linea 'ALT llega'";
+    case EQRZ_ALT_SEG:    return "el cambio anterior todavia no ha dado su linea EQ ALT (5 s tras la rampa): espera";
+    case EQRZ_ALT_TOPE:   return "ya esta en la postura de ese extremo (BAJA o ALTA)";
+    case EQRZ_ALT_OCUPADO: return "hay un pulso T, un escalon de rumbo (6 s) o una medida e en marcha, o el equilibrio acaba de entrar (0,5 s): espera a su linea";
+    case EQRZ_ALT_POSTURA: return "las patas no estan en una de las tres posturas (rampa congelada): < o > primero";
+    case EQRZ_ALT_NO_EQ:  return "el quieto de 30 s (=) solo va en EQUILIBRIO (q primero)";
     default:              return "?";
     }
 }
@@ -1897,10 +2109,11 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_PATAS_LAZO:      return "con el lazo cerrado las patas no se sueltan ni se barren (el robot puede estar de pie): ESPACIO primero";
     case RZ_SIN_RAPIDO:      return "el barrido rapido de las patas esta retirado en el robot montado (v = lento, de limite a limite)";
     case RZ_SIN_CAL:         return "no hay una calibracion buena de los DOS motores en esta sesion: pulsa c primero";
-    case RZ_EQ:              return "en EQUILIBRIO no se acepta esta tecla (solo ESPACIO, q, f F d D y Y, A G, T U, m, j, u, z, h): sal con q o ESPACIO";
+    case RZ_EQ:              return "en EQUILIBRIO no se acepta esta tecla (solo ESPACIO, q, f F d D y Y, A G, T U, < > = e * /, m, j, u, z, h): sal con q o ESPACIO";
     case RZ_R_EN_MARCHA:     return "hay una medida r en marcha (3 s): espera a la linea EQ r";
     case RZ_ARR:             return "hay un ensayo de arranque en marcha (M): solo vale ESPACIO; espera a la linea ARR FIN";
     case RZ_ARR_ESTADO:      return "el ensayo de arranque (M) va en LAZO y FUERA del equilibrio, sin ensayo ni bloqueo: i, s, g primero (o q para salir)";
+    case RZ_ALT_RAMPA:       return "las patas estan en una rampa de altura: espera a la linea 'ALT llega' (o ESPACIO la congela)";
     default:                 return "?";
     }
 }
@@ -2277,6 +2490,279 @@ static void gir_pasada(int64_t ahora, float e, float psi, float err, float u, fl
     }
 }
 
+/* ===================== (FASE 19) La altura: rampa, tabla y seguimiento =====
+ * Cabecera A2-A5. Todo esto lo llama SOLO la tarea del lazo. */
+static int servo_us_limitado(int i, int us);   /* (mas abajo, con el LEDC) */
+
+/* theta calculado de la pata L para unos us: sirve para ordenar posturas */
+static float alt_theta_L(int us)
+{
+    return SERVO_ANCLA_THETA + ((float)us - SERVO_ANCLA_US) / ((float)SERVO_SIGNO[0] * SERVO_US_POR_GRADO[0]);
+}
+
+/* Postura de llegada de < (sube = 0) o > (sube = 1), o -1 si ya esta en ese
+ * extremo. Desde una postura, la de al lado; desde una rampa congelada
+ * (intermedia), la mas cercana hacia ese lado. Subir = extender = theta MAS
+ * negativo. */
+static int alt_destino(int sube)
+{
+    const int p = g_alt_post;
+    if (p >= 0) {
+        const int a = p + (sube ? 1 : -1);
+        return (a >= 0 && a < ALT_N) ? a : -1;
+    }
+    const float th = alt_theta_L(SERVO_EST[0].actual_us);
+    int mejor = -1;
+    float dmejor = 1e9f;
+    for (int q = 0; q < ALT_N; q++) {
+        const float tq = alt_theta_L(ALT_US[q][0]);
+        const float d = sube ? (th - tq) : (tq - th);    /* > 0 = esta hacia ese lado */
+        if (d > 0.3f && d < dmejor) { dmejor = d; mejor = q; }
+    }
+    return mejor;
+}
+
+/* Base del theta0 que esta mandando (gr): con el termino de posicion, la base
+ * MAS el integrador lento (lo que queda cuando x = x_ref); con el theta0
+ * automatico, el theta0 en vigor. */
+static float alt_base_actual(void)
+{
+    return g_pos_on ? (g_pos_th0_base + s_pos_int_gr) : g_eq_th0_gr;
+}
+
+/* Pone la base del theta0 (gr). Con el termino de posicion, el integrador
+ * pasa a 0 (cabecera A3): b es el punto de equilibrio entero. */
+static void alt_fijar_base(float b)
+{
+    if (g_pos_on) {
+        g_pos_th0_base = b;
+        s_pos_int_gr = 0.0f;
+    } else {
+        g_eq_th0_gr = b;
+        g_eq_th0_ref = b;
+    }
+}
+
+/* Empieza la rampa hacia la postura a (las patas ya estan enganchadas y
+ * quietas: lo ha comprobado quien llama). La duracion es proporcional al
+ * angulo de la pata que mas se mueve. */
+static void alt_rampa_empezar(int a, int64_t ahora)
+{
+    float dmax = 0.0f;
+    for (int i = 0; i < 2; i++) {
+        ALR.us0[i] = SERVO_EST[i].actual_us;
+        ALR.us1[i] = servo_us_limitado(i, ALT_US[a][i]);
+        const float d = fabsf((float)(ALR.us1[i] - ALR.us0[i])) / SERVO_US_POR_GRADO[i];
+        if (d > dmax) dmax = d;
+        SERVO_EST[i].modo = SERVO_PARADO;
+    }
+    float dur = ALT_RAMPA_S[g_alt_rampa_idx] * dmax / ALT_RECORRIDO_GR;
+    if (dur < ALT_RAMPA_MIN_S) dur = ALT_RAMPA_MIN_S;
+    ALR.k++;
+    ALR.t0_us  = ahora;
+    ALR.dur_s  = dur;
+    ALR.de     = g_alt_post;
+    ALR.a      = a;
+    ALR.lambda = 0.0f;
+    ALR.llego  = 0;
+    ALR.en_eq  = (s_eq_sesion && g_eq) ? 1 : 0;
+    ALR.activo = 1;
+    g_alt_rampa_activa = 1;
+    g_alt_lambda = 0.0f;
+    g_alt_post = -1;                                  /* mientras se mueve, intermedia */
+    avisar(AV_ALT_EMPIEZA, -1, (uint8_t)a, dur);
+}
+
+/* Cada pasada del lazo, en CUALQUIER estado: avanza la rampa. Escribe el
+ * objetivo ANTES que el actual: si el tick de 10 ms de los servos lee entre
+ * medias, como mucho da un paso de 5 us hacia el sitio bueno, nunca hacia
+ * atras. ALR.llego vale 1 solo en la pasada en que acaba (la consume la ley,
+ * que va despues en esta misma pasada). */
+static void alt_rampa_pasada(int64_t ahora)
+{
+    ALR.llego = 0;
+    if (!ALR.activo) return;
+    float lam = (float)(ahora - ALR.t0_us) / (ALR.dur_s * 1e6f);
+    if (lam < 0.0f) lam = 0.0f;
+    if (lam > 1.0f) lam = 1.0f;
+    ALR.lambda = lam;
+    g_alt_lambda = lam;
+    for (int i = 0; i < 2; i++) {
+        const int us = (int)lroundf((float)ALR.us0[i] + lam * (float)(ALR.us1[i] - ALR.us0[i]));
+        SERVO_EST[i].objetivo_us = us;
+        SERVO_EST[i].actual_us   = us;
+    }
+    if (lam >= 1.0f) {
+        ALR.activo = 0;
+        g_alt_rampa_activa = 0;
+        ALR.llego = 1;
+        g_alt_post = ALR.a;
+        avisar(AV_ALT_LLEGA, -1, (uint8_t)ALR.a, ALR.dur_s);
+    }
+}
+
+/* ESPACIO, q o un corte con la rampa en marcha: las patas se quedan sujetas
+ * donde estan (postura intermedia, salvo que no hubiera empezado a moverse). */
+static void alt_rampa_parar(uint8_t motivo)
+{
+    if (!ALR.activo) return;
+    ALR.activo = 0;
+    g_alt_rampa_activa = 0;
+    for (int i = 0; i < 2; i++) SERVO_EST[i].objetivo_us = SERVO_EST[i].actual_us;
+    g_alt_post = (ALR.lambda <= 0.0f) ? ALR.de : -1;
+    avisar(AV_ALT_PARADA, -1, motivo, ALR.lambda);
+}
+
+/* Copia el seguimiento para la tarea de informe y avisa: que = 1 la linea del
+ * cambio, 2 la del quieto */
+static void alt_seg_publicar(int que, bool interrumpido, uint8_t motivo)
+{
+    portENTER_CRITICAL(&mux_lazo);
+    ALS.interrumpido = interrumpido;
+    ALS.motivo_fin = motivo;
+    if (que == 1) ALS_CAMBIO = ALS;
+    else          ALS_QUIETO = ALS;
+    portEXIT_CRITICAL(&mux_lazo);
+    avisar(que == 1 ? AV_ALT_CAMBIO : AV_ALT_QUIETO, -1, 0, 0.0f);
+}
+
+/* Cierra el seguimiento en curso (otra postura, q, ESPACIO o un corte) */
+static void alt_seg_cerrar(bool interrumpido, uint8_t motivo)
+{
+    if (ALS.estado == 1 || ALS.estado == 2) alt_seg_publicar(1, interrumpido, motivo);
+    else if (ALS.estado == 3)               alt_seg_publicar(2, interrumpido, motivo);
+    else return;
+    portENTER_CRITICAL(&mux_lazo);
+    ALS.estado = 0;
+    portEXIT_CRITICAL(&mux_lazo);
+}
+
+/* Abre un seguimiento: tipo 0 = un cambio de postura (empieza en la rampa),
+ * tipo 1 = un quieto de 30 s sin cambio (tecla =) */
+static void alt_seg_empezar(int tipo, int64_t ahora, int de, int a, float dur)
+{
+    const uint32_t k = ALS.k + 1;
+    eq_imu_t f;
+    eq_foto(&f);
+    const float base = alt_base_actual();
+    const float kd = g_eq_kd_v;
+    portENTER_CRITICAL(&mux_lazo);
+    memset((void *)&ALS, 0, sizeof(ALS));
+    ALS.k = k;
+    ALS.tipo = tipo;
+    ALS.de = de;
+    ALS.a = a;
+    ALS.modo_tabla = g_alt_tabla_modo;
+    ALS.dur_rampa_s = dur;
+    ALS.t0_us = ahora;
+    ALS.t_entrada_s = (float)(ahora - g_eq_t0_us) / 1e6f;
+    ALS.th0_antes = ALS.th0_desp = base;
+    ALS.kd_antes = ALS.kd_desp = kd;
+    ALS.t_fuera_s = -1.0f;
+    ALS.pitch_ini = ALS.pitch_fin = f.pitch_gr;
+    ALS.roll_ini = ALS.roll_min = ALS.roll_max = ALS.roll_fin = f.roll_gr;
+    if (tipo == 1) { ALS.t_q0_us = ahora; ALS.estado = 3; }
+    else           { ALS.estado = 1; }
+    portEXIT_CRITICAL(&mux_lazo);
+    if (tipo == 1) avisar(AV_ALT_QUIETO_INI, -1, 0, 0.0f);
+}
+
+/* Inicio de la rampa en equilibrio con la tabla en INTERPOLA: lo que hay al
+ * empezar (el integrador sumado a la base, sin escalon) */
+static float s_alt_i_th0_0 = 0.0f;                   /* SOLO el lazo */
+static float s_alt_i_kd0 = ALT_KD_REF;
+
+/* Dentro de eq_ley, antes del theta0 automatico y del termino de posicion:
+ * aplica la tabla de la postura de llegada (cabecera A3). */
+static void alt_aplicar_tabla(void)
+{
+    if (!ALR.en_eq || ALR.a < 0) return;
+    if (!ALR.activo && !ALR.llego) return;           /* solo durante la rampa y en la pasada en que llega */
+    const int modo = ALS.modo_tabla;                 /* el de cuando empezo la rampa */
+    if (modo == ALT_TABLA_OFF) return;
+    const int a = ALR.a;
+    const bool th_ok = g_alt_th0_n[a] > 0;
+    const bool kd_ok = g_alt_kd_ok[a] != 0;
+    if (modo == ALT_TABLA_INTERP) {
+        const float lam = ALR.lambda;
+        if (th_ok) alt_fijar_base(s_alt_i_th0_0 + lam * (g_alt_th0[a] - s_alt_i_th0_0));
+        if (kd_ok) g_eq_kd_v = s_alt_i_kd0 + lam * (g_alt_kd[a] - s_alt_i_kd0);
+        if (!ALR.llego) return;
+        g_alt_av_th0_de = s_alt_i_th0_0;
+        g_alt_av_kd_de = s_alt_i_kd0;
+    } else {                                         /* SALTO: solo al llegar */
+        if (!ALR.llego) return;
+        g_alt_av_th0_de = alt_base_actual();
+        g_alt_av_kd_de = g_eq_kd_v;
+        if (th_ok) {
+            ALS.salto_gr = g_alt_th0[a] - g_alt_av_th0_de;
+            ALS.salto = true;
+            alt_fijar_base(g_alt_th0[a]);
+        }
+        if (kd_ok) g_eq_kd_v = g_alt_kd[a];
+    }
+    g_alt_av_th0_a = alt_base_actual();
+    g_alt_av_kd_a = g_eq_kd_v;
+    g_alt_av_post = a;
+    g_alt_av_th0_ok = th_ok ? 1 : 0;
+    g_alt_av_kd_ok = kd_ok ? 1 : 0;
+    avisar(AV_ALT_TABLA, -1, (uint8_t)modo, 0.0f);
+}
+
+/* Una pasada del seguimiento (dentro de eq_ley, despues de la ley). err =
+ * pitch - theta0 (gr), dx = x - x_ref (cm). */
+static void alt_seg_pasada(int64_t ahora, float err, float pitch, float roll, float u, bool sat, float dx)
+{
+    if (ALS.estado == 0) return;
+    const float ae = fabsf(err);
+    if (ALS.estado == 1 || ALS.estado == 2) {
+        ALS.n1++;
+        if (sat) ALS.sat1++;
+        if (fabsf(u) > ALS.u_max) ALS.u_max = fabsf(u);
+        if (fabsf(dx) > ALS.dx_max_1) ALS.dx_max_1 = fabsf(dx);
+        ALS.dx_fin = dx;
+        if (roll < ALS.roll_min) ALS.roll_min = roll;
+        if (roll > ALS.roll_max) ALS.roll_max = roll;
+        const float dr = fabsf(roll - ALS.roll_ini);
+        if (dr > ALS.droll_max) ALS.droll_max = dr;
+        ALS.roll_fin = roll;
+        ALS.pitch_fin = pitch;
+        if (ALS.estado == 1) {
+            if (ae > ALS.err_max_r) ALS.err_max_r = ae;
+            if (ALR.llego || !ALR.activo) {          /* la rampa acaba en esta pasada */
+                ALS.t_fin_us = ahora;
+                ALS.dur_rampa_s = (float)(ahora - ALS.t0_us) / 1e6f;
+                ALS.th0_desp = alt_base_actual();
+                ALS.kd_desp = g_eq_kd_v;
+                portENTER_CRITICAL(&mux_lazo);
+                ALS.estado = 2;
+                portEXIT_CRITICAL(&mux_lazo);
+            }
+        } else {
+            if (ae > ALS.err_max_t) ALS.err_max_t = ae;
+            const float t = (float)(ahora - ALS.t_fin_us) / 1e6f;
+            if (ae > ALT_ASIENTA_GR) ALS.t_fuera_s = t;
+            if (t >= ALT_FASE1_S) {
+                alt_seg_publicar(1, false, 0);
+                portENTER_CRITICAL(&mux_lazo);
+                ALS.estado = 3;
+                ALS.t_q0_us = ahora;
+                portEXIT_CRITICAL(&mux_lazo);
+            }
+        }
+    } else {                                          /* 3: quieto */
+        ALS.n3++;
+        if (sat) ALS.sat3++;
+        ALS.e3_sum2 += err * err;
+        if (ae > ALS.e3_max) ALS.e3_max = ae;
+        if (fabsf(dx) > ALS.dx3_max) ALS.dx3_max = fabsf(dx);
+        ALS.dx3_sum2 += dx * dx;
+        ALS.roll3_sum += roll;
+        ALS.dur_q_s = (float)(ahora - ALS.t_q0_us) / 1e6f;
+        if (ALS.dur_q_s >= ALT_QUIETO_S) alt_seg_cerrar(false, 0);
+    }
+}
+
 /* Cierra la sesion de equilibrio (SOLO desde la tarea del lazo): devuelve los
  * dos motores al modo angulo sujetando donde estan (lo que hace 'q' al
  * salir, 26 par. 5), deja la copia para EQ FIN y avisa. Lo llaman la tecla q,
@@ -2305,6 +2791,8 @@ static void eq_cerrar(uint8_t motivo)
      * no herede el termino de posicion del final de esta. */
     seg_cerrar(true, motivo);
     gir_cerrar(true, motivo);                 /* (fase 18) un seguimiento de rumbo a medias, igual */
+    alt_seg_cerrar(true, motivo);             /* (fase 19) un cambio de altura o un quieto a medias, igual */
+    alt_rampa_parar(motivo);                  /* (fase 19) y las patas se quedan donde esten */
     const int64_t ahora = esp_timer_get_time();
     for (int i = 0; i < 2; i++) {
         BLDCMotor *m = MOT[i];
@@ -2326,7 +2814,7 @@ static void eq_cerrar(uint8_t motivo)
     EQF.motivo = motivo;
     EQF.dur_s  = (float)(ahora - g_eq_t0_us) / 1e6f;
     EQF.kp     = EQ_KP[g_eq_kp_idx];
-    EQF.kd     = EQ_KD[g_eq_kd_idx];
+    EQF.kd     = g_eq_kd_v;                /* (fase 19) el Kd EN VIGOR */
     EQF.kv     = EQ_KV[g_eq_kv_idx];
     EQF.th0    = g_eq_th0_gr;
     EQF.pos_on = g_pos_on;
@@ -2762,6 +3250,10 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         }
     }
     seg_pasada(ahora, x_cm);
+    /* 3a'. (fase 19, cabecera A3) la tabla de theta0 y Kd de la postura de
+     *      llegada: durante la rampa (INTERPOLA) o al llegar (SALTO). Antes del
+     *      theta0 automatico y del termino de posicion, que parten de la base. */
+    alt_aplicar_tabla();
     /* 3b. (27/10/2026) theta0 automatico: se mueve en contra del rodar, solo
      *     con la rampa ya completa, y sin alejarse 5 gr del de la e. El dt es el
      *     real entre pasadas (tope 10 ms, para que una pasada larga no de un
@@ -2813,7 +3305,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const float e_rad  = err_gr / RAD_A_GRADOS;
     /* 4. La ley. Kv con el MISMO signo que Kp (cabecera): NO invertirlo. */
     const float kp = EQ_KP[g_eq_kp_idx];
-    const float kd = EQ_KD[g_eq_kd_idx];
+    const float kd = g_eq_kd_v;                   /* (fase 19) el Kd EN VIGOR (escalera o tabla de la postura) */
     const float kv = EQ_KV[g_eq_kv_idx];
     float u_avance = kp * e_rad + kd * f.gy + kv * w_s;
     /* 4b. (fase 15) Pulso de par (tecla T): +A voltios los primeros 150 ms,
@@ -2944,6 +3436,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     p->g_tope  = g_tope;
     p->g_presu = g_presu;
     gir_pasada(ahora, e_psi, psi, err_gr, u, u_giro, sat, g_tope, g_presu, x_cm - g_pos_xref_cm);
+    alt_seg_pasada(ahora, err_gr, f.pitch_gr, f.roll_gr, u, sat, x_cm - g_pos_xref_cm);   /* (fase 19) */
 
     /* (fase 15) Registro del pulso: t y err de cada pasada durante 4 s, el
      * |u| maximo y las pasadas en el techo. Al acabar, a la tarea de informe. */
@@ -3036,8 +3529,17 @@ static uint8_t eq_entrar(int est, float *valor)
     /* Patas enganchadas = el servo recibe pulsos (servo_est_t.activo, el
      * mismo campo que la linea "patas" imprime como "enganchada"). */
     if (!SERVO_EST[0].activo || !SERVO_EST[1].activo) return EQRZ_PATAS;
+    if (ALR.activo) return EQRZ_ALT_RAMPA;               /* (fase 19) no se entra con las patas moviendose */
 
     /* ---- Entra ---- */
+    /* (fase 19, cabecera A3) Kd en vigor: el de la tabla de la postura si la
+     * tabla esta encendida y esa postura tiene Kd; si no, el de la escalera. */
+    {
+        const int p = g_alt_post;
+        if (g_alt_tabla_modo != ALT_TABLA_OFF && p >= 0 && g_alt_kd_ok[p]) g_eq_kd_v = g_alt_kd[p];
+        else                                                               g_eq_kd_v = EQ_KD[g_eq_kd_idx];
+        ALS.estado = 0;
+    }
     g_escalon = ESCALON_CONTINUO;                        /* el techo es 2,8 V; fuera el pico */
     g_pico_queda_s = 0;
     for (int i = 0; i < 2; i++) {
@@ -3135,6 +3637,13 @@ static void eq_e_muestrear(int64_t ahora)
         EQE.s2 += d * d;
         EQE.n++;
     }
+    /* (fase 19) en equilibrio, tambien el theta0 en vigor (base + termino de
+     * posicion) y el roll de cada pasada */
+    if (EQE.en_eq && f.valida) {
+        EQE.th0_s  += g_eq_th0_gr;
+        EQE.roll_s += f.roll_gr;
+        EQE.n_lazo++;
+    }
     if ((ahora - EQE.t0_us) < (int64_t)EQ_TH0_MS * 1000) return;
     EQE.activo = 0;
     EQE.ok = 0;
@@ -3142,6 +3651,31 @@ static void eq_e_muestrear(int64_t ahora)
         EQE.media = 0.0f;
         EQE.desv = 0.0f;
         EQE.motivo = "la IMU no ha dado informes en 1 s";
+    } else if (EQE.en_eq) {
+        /* (fase 19, cabecera A3) toma en equilibrio: NO cambia theta0, lo apunta
+         * en la tabla de la postura (media de las tomas de este arranque) */
+        const float m = EQE.s / (float)EQE.n;
+        float var = EQE.s2 / (float)EQE.n - m * m;
+        if (var < 0.0f) var = 0.0f;
+        EQE.media = EQE.ref + m;
+        EQE.desv  = sqrtf(var);
+        const float nl = EQE.n_lazo ? (float)EQE.n_lazo : 1.0f;
+        EQE.th0_media  = EQE.th0_s / nl;
+        EQE.roll_media = EQE.roll_s / nl;
+        const int p = EQE.post;
+        if (!(s_eq_sesion && g_eq))                  EQE.motivo = "el equilibrio se ha cerrado durante la toma";
+        else if (p < 0 || g_alt_post != p)           EQE.motivo = "las patas han cambiado de postura durante la toma";
+        else if (fabsf(EQE.media) > EQ_TH0_MAX_GR)   EQE.motivo = "|pitch medio| mayor de 15 gr: no estaba equilibrando quieto";
+        else if (EQE.desv > ALT_E_DESV_MAX_GR)       EQE.motivo = "desviacion mayor de 1 gr: el robot se movia; repite e con el robot quieto";
+        else {
+            const int n = g_alt_th0_n[p];
+            g_alt_th0[p] = (g_alt_th0[p] * (float)n + EQE.media) / (float)(n + 1);
+            g_alt_th0_n[p] = n + 1;
+            EQE.ok = 1;
+            EQE.motivo = "ACEPTADO";
+        }
+        EQE.tabla_media = g_alt_th0[p >= 0 ? p : 0];
+        EQE.tabla_n = (p >= 0) ? g_alt_th0_n[p] : 0;
     } else {
         const float m = EQE.s / (float)EQE.n;
         float var = EQE.s2 / (float)EQE.n - m * m;
@@ -3413,9 +3947,6 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         case ORD_SERVO_ENGANCHAR: case ORD_SERVO_LENTO: case ORD_SERVO_RAPIDO:
             avisar(AV_RECHAZO, -1, RZ_EQ, 0);
             return;
-        case ORD_EQ_TH0:
-            avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0);
-            return;
         case ORD_EQ_SIGNOS:
             avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0);
             return;
@@ -3460,6 +3991,26 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         break;
 
     case ORD_EQ_TH0: {
+        /* (fase 19, cabecera A3) EN EQUILIBRIO, la e MIDE el theta0 de la postura
+         * (media del pitch 1 s) y lo apunta en la tabla; no cambia nada */
+        if (s_eq_sesion) {
+            if (!g_eq)                                 { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); break; }
+            if (EQE.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); break; }
+            if (ALR.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_RAMPA, 0); break; }
+            if (ALS.estado == 1 || ALS.estado == 2)    { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_SEG, 0); break; }
+            if (g_alt_post < 0)                        { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_POSTURA, 0); break; }
+            eq_imu_t f;
+            eq_foto(&f);
+            memset(&EQE, 0, sizeof(EQE));
+            EQE.en_eq    = 1;
+            EQE.post     = g_alt_post;
+            EQE.ult_t_rv = f.t_rv_us;
+            EQE.t0_us    = esp_timer_get_time();
+            EQE.activo   = 1;
+            g_alt_e_post = EQE.post;
+            avisar(AV_EQ_E_INICIO, -1, 1, 0.0f);
+            break;
+        }
         /* (fase 14) Tecla e: theta0 = media del pitch durante 1 s */
         if (est != EST_ARMADO && est != EST_LAZO) { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); break; }
         if (EQE.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); break; }
@@ -3508,7 +4059,7 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         PUL.interrumpido = false;
         PUL.motivo_fin = 0;
         PUL.kp = EQ_KP[g_eq_kp_idx];
-        PUL.kd = EQ_KD[g_eq_kd_idx];
+        PUL.kd = g_eq_kd_v;
         PUL.kv = EQ_KV[g_eq_kv_idx];
         PUL.trim = EQ_TRIM[g_eq_trim_idx];
         PUL.imu_hz = IMU_HZ_ESC[g_imu_hz_aplicada];
@@ -3531,10 +4082,31 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
          * no hace nada. */
         volatile int *idx;
         int n;
-        if (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KP_BAJA)      { idx = &g_eq_kp_idx; n = EQ_N_KP; }
-        else if (o == ORD_EQ_KD_SUBE || o == ORD_EQ_KD_BAJA) { idx = &g_eq_kd_idx; n = EQ_N_KD; }
-        else                                                 { idx = &g_eq_kv_idx; n = EQ_N_KV; }
         const bool sube = (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KD_SUBE || o == ORD_EQ_KV_SUBE);
+        if (o == ORD_EQ_KD_SUBE || o == ORD_EQ_KD_BAJA) {
+            /* (fase 19, cabecera A3) el Kd en vigor puede no ser un escalon (el
+             * de la tabla de una postura): d va al escalon de la escalera justo
+             * por encima, D al de justo por debajo. Con las patas quietas en una
+             * postura (dentro o fuera del equilibrio), el nuevo Kd queda apuntado
+             * en la tabla de esa postura: es el que usara al entrar o al llegar. */
+            const float kv_ahora = g_eq_kd_v;
+            int k = -1;
+            if (sube) { for (int j = 0; j < EQ_N_KD; j++)      if (EQ_KD[j] > kv_ahora + 1e-3f) { k = j; break; } }
+            else      { for (int j = EQ_N_KD - 1; j >= 0; j--) if (EQ_KD[j] < kv_ahora - 1e-3f) { k = j; break; } }
+            if (k < 0) break;
+            g_eq_kd_idx = k;
+            g_eq_kd_v = EQ_KD[k];
+            const int p = g_alt_post;
+            if (p >= 0 && !ALR.activo) {
+                g_alt_kd[p] = EQ_KD[k];
+                g_alt_kd_ok[p] = 1;
+                g_alt_kd_mano[p] = 1;
+            }
+            avisar(AV_EQ_GANANCIAS, -1, 0, 0.0f);
+            break;
+        }
+        if (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KP_BAJA) { idx = &g_eq_kp_idx; n = EQ_N_KP; }
+        else                                            { idx = &g_eq_kv_idx; n = EQ_N_KV; }
         const int k = *idx + (sube ? 1 : -1);
         if (k < 0 || k >= n) break;
         *idx = k;
@@ -3699,6 +4271,7 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
          * sueltan ni se barren las patas (R5 de la cabecera). */
         if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_PATAS_LAZO, 0); break; }
         if (o == ORD_SERVO_RAPIDO) { avisar(AV_RECHAZO, -1, RZ_SIN_RAPIDO, 0); break; }
+        if (ALR.activo) { avisar(AV_RECHAZO, -1, RZ_ALT_RAMPA, 0); break; }   /* (fase 19) */
         if (o == ORD_SERVO_ENGANCHAR) {
             for (int i = 0; i < 2; i++) {
                 SERVO_EST[i].activo   = !SERVO_EST[i].activo;
@@ -3714,6 +4287,8 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
                     SERVO_EST[i].modo = SERVO_PARADO;
                 }
             }
+            /* (fase 19) enganchar = la NOMINAL; soltar = sin postura */
+            g_alt_post = (SERVO_EST[0].activo && SERVO_EST[1].activo) ? ALT_NOMINAL : -1;
         } else {
             for (int i = 0; i < 2; i++) {
                 if (!SERVO_EST[i].activo) {          /* encender y enganchar de una vez */
@@ -3729,6 +4304,9 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
                 }
                 SERVO_EST[i].espera_ms = 0;
             }
+            /* (fase 19) barriendo no hay postura; al parar vuelve a la nominal
+             * (las teclas < > esperan a que haya llegado: actual = objetivo) */
+            g_alt_post = (SERVO_EST[0].modo == SERVO_LENTO) ? -1 : ALT_NOMINAL;
         }
         avisar(AV_SERVO, -1, 0, 0);
         break;
@@ -3737,6 +4315,59 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         g_vigilante = !g_vigilante;
         avisar(AV_VIGILANTE, -1, 0, 0);
         break;
+
+    case ORD_ALT_BAJA:
+    case ORD_ALT_SUBE: {
+        /* (fase 19, cabecera A2) cambio de postura: < baja una, > sube una */
+        const bool sube = (o == ORD_ALT_SUBE);
+        const int tecla_c = sube ? '>' : '<';
+        const bool en_eq = s_eq_sesion && g_eq;
+        const int64_t ahora = esp_timer_get_time();
+        if (s_eq_sesion && !g_eq)                          { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); break; }
+        if (!en_eq && est != EST_REPOSO && est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); break; }
+        if (ALR.activo)                                    { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_RAMPA, 0); break; }
+        if (g_pend_activa)                                 { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_OCUPADO, 0); break; }
+        bool patas_ok = g_ledc_ok;
+        for (int i = 0; i < 2; i++) {
+            if (!SERVO_EST[i].activo || SERVO_EST[i].modo != SERVO_PARADO ||
+                SERVO_EST[i].actual_us != SERVO_EST[i].objetivo_us) patas_ok = false;
+        }
+        if (!patas_ok)                                     { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_PATAS, 0); break; }
+        if (en_eq) {
+            if (ALS.estado == 1 || ALS.estado == 2)        { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_SEG, 0); break; }
+            if (PUL.estado != 0 || GIR.estado == 1 || EQE.activo ||
+                (ahora - g_eq_t0_us) < (int64_t)EQ_RAMPA_MS * 1000) {
+                avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_OCUPADO, 0);
+                break;
+            }
+        }
+        const int a = alt_destino(sube ? 1 : 0);
+        if (a < 0)                                         { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_TOPE, 0); break; }
+        const int de = g_alt_post;
+        if (en_eq) {
+            if (ALS.estado == 3) alt_seg_cerrar(true, 253);  /* un quieto a medias: otra postura */
+            /* INTERPOLA: el integrador pasa a la base sin escalon, y se apunta de donde se parte */
+            if (g_alt_tabla_modo == ALT_TABLA_INTERP) {
+                const float b = alt_base_actual();
+                if (g_pos_on) { g_pos_th0_base = b; s_pos_int_gr = 0.0f; }
+                s_alt_i_th0_0 = b;
+                s_alt_i_kd0 = g_eq_kd_v;
+            }
+        }
+        alt_rampa_empezar(a, ahora);
+        if (en_eq) alt_seg_empezar(0, ahora, de, a, ALR.dur_s);
+        break;
+    }
+
+    case ORD_ALT_QUIETO: {
+        /* (fase 19, cabecera A5) tecla =: 30 s de quieto en la postura en que esta */
+        if (!(s_eq_sesion && g_eq))                        { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_NO_EQ, 0); break; }
+        if (ALR.activo)                                    { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_RAMPA, 0); break; }
+        if (ALS.estado == 1 || ALS.estado == 2)            { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_SEG, 0); break; }
+        if (ALS.estado == 3) alt_seg_cerrar(true, 253);
+        alt_seg_empezar(1, esp_timer_get_time(), g_alt_post, g_alt_post, 0.0f);
+        break;
+    }
 
     case ORD_ARR: {
         /* (fase 17, cabecera G1) Tecla M: ensayo de arranque de lo que diga
@@ -3819,11 +4450,16 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
     }
 
     case ORD_PARAR:
-        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
+        if (est == EST_REPOSO) {
+            alt_rampa_parar(EQM_ESPACIO);                /* (fase 19) las patas se pueden mover en REPOSO */
+            avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0);
+            break;
+        }
         /* (fase 14) Los EN ya los ha bajado la tarea de teclado al pulsar
          * ESPACIO. Aqui se cierra la sesion ANTES de parar_todo() (que
          * escribe la flash): modo angulo, g_eq = 0 y EQ FIN "ESPACIO". */
         if (s_eq_sesion) eq_cerrar(EQM_ESPACIO);
+        alt_rampa_parar(EQM_ESPACIO);                    /* (fase 19) una rampa en ARMADO, tambien */
         parar_todo();
         g_ensayo = 0;
         /* (robot) R5: los barridos se paran, pero las patas SIGUEN SUJETAS
@@ -3868,6 +4504,9 @@ static void tarea_lazo(void *arg)
         }
         /* (fase 14) Tecla e: muestrear la foto de la IMU (ARMADO o LAZO) */
         eq_e_muestrear(t0);
+        /* (fase 19, cabecera A2) la rampa de las patas, en cualquier estado;
+         * antes de la ley, que en esta misma pasada usa su lambda */
+        alt_rampa_pasada(t0);
 
         /* En que estado corre ESTA pasada (los cortes pueden cambiarlo a mitad) */
         const bool en_lazo = (g_estado == EST_LAZO);
@@ -5086,12 +5725,29 @@ static void imprimir_avisos(void)
             }
             break;
         case AV_EQ_E_INICIO:
-            ESP_LOGW(TAG, "EQ e: midiendo theta0 %d s YA -> sujeta el robot QUIETO en el punto en que no pesa",
-                     EQ_TH0_MS / 1000);
+            if (a.motivo == 1) {                  /* (fase 19) toma en equilibrio */
+                ESP_LOGW(TAG, "EQ e POSTURA %s: midiendo el pitch medio %d s YA (equilibrando) -> NO toques el robot; "
+                              "no cambia theta0, va a la tabla", ALT_NOMBRE[g_alt_e_post >= 0 ? g_alt_e_post : 1],
+                         EQ_TH0_MS / 1000);
+            } else {
+                ESP_LOGW(TAG, "EQ e: midiendo theta0 %d s YA -> sujeta el robot QUIETO en el punto en que no pesa",
+                         EQ_TH0_MS / 1000);
+            }
             break;
         case AV_EQ_E_FIN:
-            ESP_LOGW(TAG, "EQ e | th0 %+.2f gr | n %" PRIu32 " desv %.2f gr | %s%s",
-                     (double)EQE.media, EQE.n, (double)EQE.desv, EQE.ok ? "" : "RECHAZADO: ", EQE.motivo);
+            if (EQE.en_eq) {                      /* (fase 19, cabecera A3) */
+                const int pp = (EQE.post >= 0) ? EQE.post : 1;
+                ESP_LOGW(TAG, "EQ e POSTURA %s | pitch medio %+.2f gr desv %.2f (n %" PRIu32 ") | th0 en vigor medio %+.2f gr "
+                              "(err medio %+.2f) | roll medio %+.1f gr | patas L %d R %d us | tabla th0 %s %+.2f gr (media de %d "
+                              "tomas) | %s%s",
+                         ALT_NOMBRE[pp], (double)EQE.media, (double)EQE.desv, EQE.n, (double)EQE.th0_media,
+                         (double)(EQE.media - EQE.th0_media), (double)EQE.roll_media, SERVO_EST[0].actual_us,
+                         SERVO_EST[1].actual_us, ALT_NOMBRE[pp], (double)EQE.tabla_media, EQE.tabla_n,
+                         EQE.ok ? "" : "RECHAZADO: ", EQE.motivo);
+            } else {
+                ESP_LOGW(TAG, "EQ e | th0 %+.2f gr | n %" PRIu32 " desv %.2f gr | %s%s",
+                         (double)EQE.media, EQE.n, (double)EQE.desv, EQE.ok ? "" : "RECHAZADO: ", EQE.motivo);
+            }
             break;
         case AV_EQ_ENTRA: {
             char pos[144];
@@ -5099,14 +5755,18 @@ static void imprimir_avisos(void)
                       g_f17_comp_on, g_f17_uf_v, g_f17_vel10);
             ESP_LOGW(TAG, "EQ ENTRA | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | th0 %+.2f gr | signos FOC1 %+d FOC2 %+d | "
                           "techo %.1f V con rampa de %d ms | auto-th0 %.1f | rumbo %s (fuente %s Kpsi %.1f Kr %.2f signo %+d) | "
-                          "ESPACIO para, q sale | imu %d Hz | pulso T %+.1f V %d ms | x 0 cm xref 0 cm | pos %s",
+                          "ESPACIO para, q sale | imu %d Hz | pulso T %+.1f V %d ms | altura %s Kd %s tabla %s | "
+                          "x 0 cm xref 0 cm | pos %s",
                      (double)EQ_KP[g_eq_kp_idx],
-                     (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
+                     (double)g_eq_kd_v, (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
                      (int)g_eq_signo[0], (int)g_eq_signo[1], (double)EQ_TECHO_V, EQ_RAMPA_MS,
                      (double)EQ_TRIM[g_eq_trim_idx], g_eq_giro_on ? "si" : "no",
                      GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[g_giro_kpsi_idx],   /* (fase 18) */
                      (double)EQ_GIRO_KR[g_giro_kr_idx], (int)EQ_GIRO_SIGNO,
-                     IMU_HZ_ESC[g_imu_hz_aplicada], (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS, pos);
+                     IMU_HZ_ESC[g_imu_hz_aplicada], (double)EQ_PULSO_V[g_pulso_idx], EQ_PULSO_MS,
+                     g_alt_post >= 0 ? ALT_NOMBRE[g_alt_post] : "INTERMEDIA",       /* (fase 19) */
+                     (g_alt_tabla_modo != ALT_TABLA_OFF && g_alt_post >= 0 && g_alt_kd_ok[g_alt_post]) ? "de la tabla" : "de la escalera",
+                     ALT_TABLA_TXT[g_alt_tabla_modo], pos);
             break;
         }
         case AV_EQ_FIN: {
@@ -5129,7 +5789,7 @@ static void imprimir_avisos(void)
                           " | comp act %.0f %% cambios/s %.2f uc media %+.3f V"
                           " | dx max %.1f rms %.1f cm | x fin %+.1f xref %+.1f cm | th0 tope %" PRIu32 " | pos %s"
                           " | rumbo %s fuente %s Kpsi %.1f Kr %.2f | e rumbo rms %.2f max %.1f gr | ug rms %.2f V | "
-                          "giro tope %.1f %% presu %.1f %%",
+                          "giro tope %.1f %% presu %.1f %% | altura %s tabla %s",
                      texto_eq_motivo(f.motivo), (double)f.dur_s, (double)f.kp, (double)f.kd, (double)f.kv,
                      (double)f.th0, (double)sqrtf(s.err_sum2 / nn), (double)(s.n ? err_max : 0.0f),
                      (double)(f.dur_s > 0.0f ? (float)s.cruces / f.dur_s : 0.0f),
@@ -5145,7 +5805,8 @@ static void imprimir_avisos(void)
                      s.n_th0_tope, pos,
                      f.giro_on ? "si" : "no", GIRO_FUENTE_TXT[f.giro_fuente], (double)f.kpsi, (double)f.kr,   /* (fase 18) */
                      (double)sqrtf(s.e_psi_sum2 / nn), (double)s.e_psi_max, (double)sqrtf(s.ug_sum2 / nn),
-                     (double)(100.0f * (float)s.n_gtope / nn), (double)(100.0f * (float)s.n_gpresu / nn));
+                     (double)(100.0f * (float)s.n_gtope / nn), (double)(100.0f * (float)s.n_gpresu / nn),
+                     g_alt_post >= 0 ? ALT_NOMBRE[g_alt_post] : "INTERMEDIA", ALT_TABLA_TXT[g_alt_tabla_modo]);   /* (fase 19) */
             break;
         }
         case AV_EQ_RECHAZO:
@@ -5249,8 +5910,10 @@ static void imprimir_avisos(void)
             break;
         }
         case AV_EQ_GANANCIAS:
-            ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s)", (double)EQ_KP[g_eq_kp_idx],
-                     (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx]);
+            ESP_LOGW(TAG, "EQ ganancias | Kp %.1f V/rad Kd %.2f Kv %.2f V/(rad/s) | tabla Kd: BAJA %s%.2f NOMINAL %s%.2f ALTA %s%.2f",
+                     (double)EQ_KP[g_eq_kp_idx], (double)g_eq_kd_v, (double)EQ_KV[g_eq_kv_idx],
+                     g_alt_kd_ok[0] ? "" : "(sin) ", (double)g_alt_kd[0], g_alt_kd_ok[1] ? "" : "(sin) ", (double)g_alt_kd[1],
+                     g_alt_kd_ok[2] ? "" : "(sin) ", (double)g_alt_kd[2]);
             break;
         case AV_ARR_INI:
             /* (fase 17, G1) */
@@ -5320,6 +5983,90 @@ static void imprimir_avisos(void)
             }
             break;
         }
+        /* ---- (fase 19, cabecera A2-A5) la altura ---- */
+        case AV_ALT_EMPIEZA: {
+            const int aa = (int)a.motivo;
+            ESP_LOGW(TAG, "ALT rampa %" PRIu32 " | %s -> %s | L %d -> %d us, R %d -> %d us (theta calc L %+.1f -> %+.1f gr) | "
+                          "%.2f s (%.0f s para todo baja <-> alta) | %s | tabla %s",
+                     ALR.k, ALR.de >= 0 ? ALT_NOMBRE[ALR.de] : "INTERMEDIA", ALT_NOMBRE[aa], ALR.us0[0], ALR.us1[0],
+                     ALR.us0[1], ALR.us1[1], (double)alt_theta_L(ALR.us0[0]), (double)alt_theta_L(ALR.us1[0]),
+                     (double)a.valor, (double)ALT_RAMPA_S[g_alt_rampa_idx],
+                     ALR.en_eq ? "EQUILIBRANDO: la mano encima la primera vez; seguimiento EQ ALT abierto"
+                               : "motores SIN par (patas solo)",
+                     ALT_TABLA_TXT[g_alt_tabla_modo]);
+            break;
+        }
+        case AV_ALT_LLEGA:
+            ESP_LOGW(TAG, "ALT llega %" PRIu32 " | postura %s | L %d us R %d us (theta calc L %+.1f R %+.1f gr) | rampa %.2f s",
+                     ALR.k, ALT_NOMBRE[(int)a.motivo], SERVO_EST[0].actual_us, SERVO_EST[1].actual_us,
+                     (double)servo_theta_de_us(0, SERVO_EST[0].actual_us), (double)servo_theta_de_us(1, SERVO_EST[1].actual_us),
+                     (double)a.valor);
+            break;
+        case AV_ALT_PARADA:
+            ESP_LOGW(TAG, "ALT PARADA %" PRIu32 " | rampa congelada al %.0f %% (%s) | L %d us R %d us: las patas se quedan "
+                          "sujetas AHI (postura %s); < o > sale de ahi",
+                     ALR.k, (double)(100.0f * a.valor), texto_eq_motivo(a.motivo), SERVO_EST[0].actual_us,
+                     SERVO_EST[1].actual_us, g_alt_post >= 0 ? ALT_NOMBRE[g_alt_post] : "INTERMEDIA");
+            break;
+        case AV_ALT_TABLA:
+            ESP_LOGW(TAG, "EQ ALT tabla | %s | postura %s | th0 base %+.2f -> %+.2f gr (%s) | Kd %.2f -> %.2f (%s)",
+                     ALT_TABLA_TXT[a.motivo < 3 ? a.motivo : 0], ALT_NOMBRE[g_alt_av_post >= 0 ? g_alt_av_post : 1],
+                     (double)g_alt_av_th0_de, (double)g_alt_av_th0_a,
+                     g_alt_av_th0_ok ? "de la tabla" : "SIN theta0 medido en esa postura: no se toca",
+                     (double)g_alt_av_kd_de, (double)g_alt_av_kd_a,
+                     g_alt_av_kd_ok ? "de la tabla" : "SIN Kd en esa postura: no se toca");
+            break;
+        case AV_ALT_QUIETO_INI:
+            ESP_LOGW(TAG, "EQ ALT %" PRIu32 " QUIETO empezado | postura %s | %.0f s: SUELTA el robot (la mano cerca) | "
+                          "criterio pitch rms <= %.1f gr, dx max <= %.2f cm, sin cortes",
+                     ALS.k, g_alt_post >= 0 ? ALT_NOMBRE[g_alt_post] : "INTERMEDIA", (double)ALT_QUIETO_S,
+                     (double)ALT_QUIETO_RMS_GR, (double)ALT_QUIETO_DX_CM);
+            break;
+        case AV_ALT_CAMBIO: {
+            alt_seg_t g;
+            portENTER_CRITICAL(&mux_lazo);
+            g = ALS_CAMBIO;
+            portEXIT_CRITICAL(&mux_lazo);
+            const float n1 = g.n1 ? (float)g.n1 : 1.0f;
+            const float err_max = fmaxf(g.err_max_r, g.err_max_t);
+            const float asienta = (g.t_fuera_s < 0.0f) ? 0.0f : g.t_fuera_s;
+            char fin[72];
+            if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO (%s)",
+                                         g.motivo_fin == 253 ? "otra postura" : texto_eq_motivo(g.motivo_fin));
+            else snprintf(fin, sizeof(fin), "%s", (err_max <= ALT_ERR_MAX_GR && asienta <= ALT_ASIENTA_MAX_S) ? "CUMPLE" : "NO CUMPLE");
+            ESP_LOGW(TAG, "EQ ALT %" PRIu32 " | %s -> %s | rampa %.2f s | t %.1f s | tabla %s | err max rampa %.2f despues %.2f gr | "
+                          "asentado en %.0f gr a %.2f s | pitch %+.2f -> %+.2f gr | th0 base %+.2f -> %+.2f gr (salto %+.2f) | "
+                          "Kd %.2f -> %.2f | roll %+.1f [%+.1f %+.1f] cambio max %.1f fin %+.1f gr | u max %.2f V sat %.1f %% | "
+                          "dx max %.1f fin %+.1f cm | %s (|err| <= %.0f gr y asentado <= %.0f s)",
+                     g.k, g.de >= 0 ? ALT_NOMBRE[g.de] : "INTERMEDIA", g.a >= 0 ? ALT_NOMBRE[g.a] : "?",
+                     (double)g.dur_rampa_s, (double)g.t_entrada_s, ALT_TABLA_TXT[g.modo_tabla],
+                     (double)g.err_max_r, (double)g.err_max_t, (double)ALT_ASIENTA_GR, (double)asienta,
+                     (double)g.pitch_ini, (double)g.pitch_fin, (double)g.th0_antes, (double)g.th0_desp,
+                     (double)(g.salto ? g.salto_gr : 0.0f), (double)g.kd_antes, (double)g.kd_desp,
+                     (double)g.roll_ini, (double)g.roll_min, (double)g.roll_max, (double)g.droll_max, (double)g.roll_fin,
+                     (double)g.u_max, (double)(100.0f * (float)g.sat1 / n1), (double)g.dx_max_1, (double)g.dx_fin,
+                     fin, (double)ALT_ERR_MAX_GR, (double)ALT_ASIENTA_MAX_S);
+            break;
+        }
+        case AV_ALT_QUIETO: {
+            alt_seg_t g;
+            portENTER_CRITICAL(&mux_lazo);
+            g = ALS_QUIETO;
+            portEXIT_CRITICAL(&mux_lazo);
+            const float n3 = g.n3 ? (float)g.n3 : 1.0f;
+            const float rms = sqrtf(g.e3_sum2 / n3);
+            char fin[72];
+            if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO a %.1f s (%s)", (double)g.dur_q_s,
+                                         g.motivo_fin == 253 ? "otra postura" : texto_eq_motivo(g.motivo_fin));
+            else snprintf(fin, sizeof(fin), "%s", (rms <= ALT_QUIETO_RMS_GR && g.dx3_max <= ALT_QUIETO_DX_CM) ? "CUMPLE" : "NO CUMPLE");
+            ESP_LOGW(TAG, "EQ ALT %" PRIu32 " QUIETO | %.1f s de %.0f | postura %s (%s) | Kd %.2f | pitch rms %.2f max %.2f gr | "
+                          "dx max %.2f rms %.2f cm | roll medio %+.1f gr | sat %.1f %% | %s (rms <= %.1f gr y dx max <= %.2f cm)",
+                     g.k, (double)g.dur_q_s, (double)ALT_QUIETO_S, g.a >= 0 ? ALT_NOMBRE[g.a] : "INTERMEDIA",
+                     g.tipo == 1 ? "tecla =" : "tras el cambio", (double)g.kd_desp, (double)rms, (double)g.e3_max,
+                     (double)g.dx3_max, (double)sqrtf(g.dx3_sum2 / n3), (double)(g.roll3_sum / n3),
+                     (double)(100.0f * (float)g.sat3 / n3), fin, (double)ALT_QUIETO_RMS_GR, (double)ALT_QUIETO_DX_CM);
+            break;
+        }
         case AV_CORTE:
             ESP_LOGE(TAG, "CORTE AUTOMATICO %s: %s (valor %.2f). Los dos motores deshabilitados. "
                           "Si el motor se embalo: BATERIA FUERA y trae el volcado", mot,
@@ -5377,12 +6124,160 @@ static void tecla_captura(void)
                   "en ella hasta que salga la linea 'IMU u %" PRIu32 "'", g_cap_n, IMU_CAPTURA_MS / 1000, g_cap_n);
 }
 
+/* ---- (fase 19, cabecera A4) El pendulo colgado: tecla 7 ----
+ * Toda de la tarea de informe (como la prueba u). Graba gy con la hora de la
+ * MUESTRA que da el BNO085 (t_gyro_m_us) y, al acabar, cuenta los pasos por
+ * cero. */
+static int64_t  g_pend_t0_us = 0, g_pend_fin_us = 0, g_pend_ult_us = 0;
+static uint32_t g_pend_k = 0, g_pend_n = 0;
+static int      g_pend_post = -1;
+static float    g_pend_t[PEND_N];             /* s desde la tecla */
+static float    g_pend_gy[PEND_N];            /* rad/s */
+static float    g_pend_pitch_s = 0.0f;
+
+static void tecla_pendulo(void)
+{
+    const int est = g_estado;
+    if (g_pend_activa) { ESP_LOGW(TAG, "PEND 7 RECHAZADO: ya hay una captura en marcha (12 s)"); return; }
+    if (est != EST_REPOSO && est != EST_ARMADO) {
+        ESP_LOGW(TAG, "PEND 7 RECHAZADO: el pendulo va con los motores SIN par (REPOSO o ARMADO): ESPACIO primero");
+        return;
+    }
+    if (g_alt_rampa_activa || g_alt_post < 0 || !SERVO_EST[0].activo || !SERVO_EST[1].activo) {
+        ESP_LOGW(TAG, "PEND 7 RECHAZADO: las patas tienen que estar enganchadas y quietas en una postura (s, y < o >)");
+        return;
+    }
+    g_pend_k++;
+    g_pend_post = g_alt_post;
+    g_pend_n = 0;
+    g_pend_pitch_s = 0.0f;
+    g_pend_ult_us = 0;
+    g_pend_t0_us = esp_timer_get_time();
+    g_pend_fin_us = g_pend_t0_us + (int64_t)PEND_MS * 1000;
+    g_pend_activa = true;
+    ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s (L %d R %d us) | %d s de captura YA: robot boca abajo cogido por las DOS "
+                  "ruedas, empuja el cuerpo unos 10 gr, SUELTALO y no lo toques hasta la linea 'PEND %" PRIu32 " |'",
+             g_pend_k, ALT_NOMBRE[g_pend_post], SERVO_EST[0].actual_us, SERVO_EST[1].actual_us, PEND_MS / 1000, g_pend_k);
+}
+
+/* Cuenta los pasos por cero de gy y saca T. Una media oscilacion es el tramo
+ * entre dos pasos por cero confirmados (histeresis de PEND_HIST_RAD_S) y vale
+ * si su pico pasa de PEND_PICO_MIN_RAD_S; se usa la tanda mas larga de medias
+ * oscilaciones validas seguidas. El paso por cero se interpola entre las dos
+ * muestras en que gy cambia de signo. */
+static void pend_analizar(void)
+{
+    const uint32_t n = g_pend_n;
+    static float tc[96];                 /* hora de cada paso por cero confirmado (s); static: fuera de la pila */
+    static float pk[96];                 /* pico |gy| de la media oscilacion que ACABA en ese paso */
+    int nc = 0, lado = 0;
+    float t_z = -1.0f, pico = 0.0f;
+    for (uint32_t j = 1; j < n && nc < 96; j++) {
+        const float g0 = g_pend_gy[j - 1], g1 = g_pend_gy[j];
+        if (((g0 < 0.0f) != (g1 < 0.0f)) && g1 != g0) {
+            t_z = g_pend_t[j - 1] + (0.0f - g0) * (g_pend_t[j] - g_pend_t[j - 1]) / (g1 - g0);
+        }
+        if (fabsf(g1) > pico) pico = fabsf(g1);
+        int nuevo = lado;
+        if (g1 > PEND_HIST_RAD_S)       nuevo = +1;
+        else if (g1 < -PEND_HIST_RAD_S) nuevo = -1;
+        if (nuevo != lado) {
+            if (lado != 0 && t_z >= 0.0f) {
+                tc[nc] = t_z;
+                pk[nc] = pico;
+                nc++;
+                pico = 0.0f;
+            } else if (lado == 0) {
+                pico = fabsf(g1);        /* el primer lado: el pico empieza a contar aqui */
+            }
+            lado = nuevo;
+        }
+    }
+    /* media oscilacion i (de tc[i-1] a tc[i]) valida si pk[i] >= minimo; la
+     * tanda mas larga de validas seguidas */
+    int mejor_i0 = -1, mejor_len = 0, i0 = -1, len = 0;
+    for (int i = 1; i < nc; i++) {
+        if (pk[i] >= PEND_PICO_MIN_RAD_S) {
+            if (len == 0) i0 = i;
+            len++;
+            if (len > mejor_len) { mejor_len = len; mejor_i0 = i0; }
+        } else {
+            len = 0;
+        }
+    }
+    const int p = g_pend_post;
+    const float hz = (n > 1) ? (float)(n - 1) / (g_pend_t[n - 1] - g_pend_t[0] + 1e-6f) : 0.0f;
+    const float pitch_m = n ? g_pend_pitch_s / (float)n : 0.0f;
+    /* la primera media oscilacion de la tanda puede llevar todavia el empujon
+     * de la mano: se descarta si sobran */
+    if (mejor_len > PEND_MIN_MEDIAS) { mejor_i0++; mejor_len--; }
+    if (mejor_len < PEND_MIN_MEDIAS) {
+        ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s | NO VALE: %d medias oscilaciones con pico >= %.2f rad/s seguidas "
+                      "(hacen falta %d; pasos por cero %d) | muestras %" PRIu32 " (%.0f Hz) | empujalo algo mas (~10 gr), "
+                      "sueltalo y repite 7",
+                 g_pend_k, ALT_NOMBRE[p >= 0 ? p : 1], mejor_len, (double)PEND_PICO_MIN_RAD_S, PEND_MIN_MEDIAS, nc, n,
+                 (double)hz);
+        return;
+    }
+    const int a = mejor_i0 - 1, b = mejor_i0 + mejor_len - 1;   /* pasos por cero de los extremos */
+    const float T = 2.0f * (tc[b] - tc[a]) / (float)mejor_len;
+    float hmin = 1e9f, hmax = 0.0f;
+    for (int i = mejor_i0; i <= b; i++) {
+        const float h = tc[i] - tc[i - 1];
+        if (h < hmin) hmin = h;
+        if (h > hmax) hmax = h;
+    }
+    const float w0 = 2.0f * (float)M_PI / T;
+    const float l = EQ_G_MS2 / (w0 * w0);
+    if (p >= 0) g_alt_T[p] = T;
+    /* Kd de cada postura = 3,0 x T / T_nominal (cabecera A3), si las dos estan
+     * medidas en este arranque y no lo ha puesto d/D a mano */
+    char kdtxt[120];
+    if (g_alt_T[ALT_NOMINAL] > 0.0f) {
+        for (int q = 0; q < ALT_N; q++) {
+            if (q == ALT_NOMINAL || g_alt_T[q] <= 0.0f || g_alt_kd_mano[q]) continue;
+            float kd = ALT_KD_REF * g_alt_T[q] / g_alt_T[ALT_NOMINAL];
+            if (kd < ALT_KD_MIN) kd = ALT_KD_MIN;
+            if (kd > ALT_KD_MAX) kd = ALT_KD_MAX;
+            g_alt_kd[q] = kd;
+            g_alt_kd_ok[q] = 1;
+        }
+        if (p == ALT_NOMINAL) snprintf(kdtxt, sizeof(kdtxt), "NOMINAL: Kd %.2f de referencia", (double)ALT_KD_REF);
+        else if (g_alt_kd_mano[p]) snprintf(kdtxt, sizeof(kdtxt), "Kd %s %.2f puesto a mano con d/D: no se cambia", ALT_NOMBRE[p], (double)g_alt_kd[p]);
+        else snprintf(kdtxt, sizeof(kdtxt), "Kd %s = %.2f x T / T_nominal = %.2f x %.3f / %.3f = %.2f", ALT_NOMBRE[p],
+                      (double)ALT_KD_REF, (double)ALT_KD_REF, (double)T, (double)g_alt_T[ALT_NOMINAL], (double)g_alt_kd[p]);
+    } else {
+        snprintf(kdtxt, sizeof(kdtxt), "falta T de la NOMINAL en este arranque para el Kd de %s", ALT_NOMBRE[p]);
+    }
+    /* la formula del diseno, para el registro (26 par. 4: Kp_min 7,7-12,9 V/rad, CALCULO) */
+    ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s | medias oscilaciones %d (pasos por cero %d) | T %.3f s (media oscilacion "
+                  "%.3f..%.3f s) | omega0 %.2f rad/s | l = g/omega0^2 %.3f m | pico gy %.2f -> %.2f rad/s | pitch medio %+.1f gr "
+                  "| muestras %" PRIu32 " (%.0f Hz) | %s | diseno 1,4 Kp_min/omega0 = %.2f..%.2f (calculo)",
+             g_pend_k, ALT_NOMBRE[p >= 0 ? p : 1], mejor_len, nc, (double)T, (double)hmin, (double)hmax, (double)w0,
+             (double)l, (double)pk[mejor_i0], (double)pk[b], (double)pitch_m, n, (double)hz, kdtxt,
+             (double)(1.4f * 7.7f / w0), (double)(1.4f * 12.9f / w0));
+}
+
 static void imu_tick(void)
 {
     imu_robot_t r;
     if (!imu_robot(&r)) return;
     if (r.pitch < g_pitch_min) g_pitch_min = r.pitch;
     if (r.pitch > g_pitch_max) g_pitch_max = r.pitch;
+    /* (fase 19) pendulo: una muestra por informe NUEVO del giroscopo */
+    if (g_pend_activa) {
+        if (r.t_gyro_m_us != g_pend_ult_us && g_pend_n < PEND_N) {
+            g_pend_ult_us = r.t_gyro_m_us;
+            g_pend_t[g_pend_n]  = (float)(r.t_gyro_m_us - g_pend_t0_us) / 1e6f;
+            g_pend_gy[g_pend_n] = r.gy;
+            g_pend_pitch_s += r.pitch;
+            g_pend_n++;
+        }
+        if (esp_timer_get_time() >= g_pend_fin_us) {
+            g_pend_activa = false;
+            pend_analizar();
+        }
+    }
     if (!g_cap_activa) return;
 
     const float g[3] = { r.gx, r.gy, r.gz };
@@ -5431,9 +6326,10 @@ static void eq_linea(void)
                   "dt max %" PRIu32 " us calc max %" PRIu32 " us | bat %.2f V | imu %d Hz muestra max %.1f ms | "
                   "x %+.1f xref %+.1f cm dx max %.1f | pos %s %.2f int %+5.2f th0 tope %" PRIu32 " | seg %" PRIu32 " | v %+5.1f cm/s | "
                   "comp %s Uf %.2f V uc %+.3f act %.0f %% | vel %s | rumbo %s psi %+.1f ref %+.1f e %+.1f max %.1f gr | "
-                  "ug rms %.2f [%+.2f %+.2f] V tope %" PRIu32 " presu %" PRIu32 " | Kpsi %.1f Kr %.2f | GIRO %" PRIu32 " | T %" PRIu32,
+                  "ug rms %.2f [%+.2f %+.2f] V tope %" PRIu32 " presu %" PRIu32 " | Kpsi %.1f Kr %.2f | "
+                  "ALT %s lam %.2f th0b %+.2f seg %" PRIu32 " | GIRO %" PRIu32 " | T %" PRIu32,
              n_linea, (double)((esp_timer_get_time() - t0) / 1e6), (double)EQ_KP[g_eq_kp_idx],
-             (double)EQ_KD[g_eq_kd_idx], (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
+             (double)g_eq_kd_v, (double)EQ_KV[g_eq_kv_idx], (double)g_eq_th0_gr,
              (double)(v.err_sum / nn), (double)v.err_min, (double)v.err_max, (double)(v.gy_sum / nn),
              (double)(v.u_sum / nn), (double)v.u_min, (double)v.u_max, (double)v.techo, v.n_sat,
              (double)(v.ws_sum / nn), (double)v.av[0], (double)v.av[1], v.cruces, v.edad_max_us / 1000u,
@@ -5449,6 +6345,9 @@ static void eq_linea(void)
              (double)v.psi, (double)v.ref, (double)v.e_psi, (double)v.e_psi_max,
              (double)sqrtf(v.ug_sum2 / nn), (double)v.ug_min, (double)v.ug_max, v.n_gtope, v.n_gpresu,
              (double)EQ_GIRO_KPSI[g_giro_kpsi_idx], (double)EQ_GIRO_KR[g_giro_kr_idx],
+             g_alt_rampa_activa ? "RAMPA" : (g_alt_post >= 0 ? ALT_NOMBRE[g_alt_post] : "INTERMEDIA"),   /* (fase 19) */
+             (double)g_alt_lambda, (double)(g_pos_on ? g_pos_th0_base : g_eq_th0_ref),
+             (ALS.estado != 0) ? ALS.k : (uint32_t)0,
              (GIR.estado != 0) ? GIR.k : (uint32_t)0,
              (PUL.estado == 1) ? PUL.k : (uint32_t)0);
 }
@@ -5580,6 +6479,11 @@ static void ayuda(void)
                   "e THETA0 (1 s quieto en el punto en que no pesa) | q ENTRAR / SALIR del equilibrio | f/F Kp sube/baja | "
                   "d/D Kd sube/baja | y/Y Kv sube/baja | A theta0 automatico 0/0,2/0,4/0,8 | G sujecion de rumbo si/no | orden: i, s, g, e, q (los signos de las ruedas ya van fijos: r solo los comprueba) | en equilibrio solo valen ESPACIO, q, "
                   "f F d D y Y, m, j, u, z, h | ESPACIO baja los EN de los drivers desde el teclado");
+    ESP_LOGI(TAG, "TECLAS FASE 19 (la altura) | < baja una postura, > sube una (BAJA / NOMINAL / ALTA; con las patas "
+                  "enganchadas: en REPOSO/ARMADO o EN EQUILIBRIO) | * tiempo de la rampa 1/2/3/4 s de baja a alta (arranca en "
+                  "2) | / tabla de theta0 y Kd APAGADA / SALTO / INTERPOLA (arranca en SALTO) y la imprime | e EN EQUILIBRIO: "
+                  "mide el theta0 de la postura (1 s, no cambia nada) | = quieto de 30 s en la postura (en equilibrio) | 7 "
+                  "pendulo colgado 12 s (motores sin par, robot boca abajo) | ESPACIO congela la rampa");
     ESP_LOGI(TAG, "TECLAS FASE 18 (rumbo mandado) | en equilibrio: 0 rumbo de entrada | 3 +15 gr (a SU izquierda) | "
                   "4 -15 gr (derecha) | 5 +45 gr (izquierda) | 6 -45 gr (derecha): un escalon es la diferencia entre dos "
                   "(30 gr = 4 y luego 3; 90 gr = 6 y luego 5) | C/V Kpsi sube/baja | . / , Kr sube/baja | G sujecion "
@@ -5884,6 +6788,36 @@ static void tecla(char c)
                      g_giro_fuente == GIRO_FUENTE_RV ? "yaw del vector de rotacion, con magnetometro"
                      : g_giro_fuente == GIRO_FUENTE_GIRO ? "gz integrado, solo giroscopo"
                                                           : "a_d de las ruedas x 0,323 (inferencia)");
+        }
+        break;
+    /* (fase 19, cabecera A2-A5) LA ALTURA. < > = van por la cola de ordenes
+     * (los aplica el lazo, dueno de la rampa); * / solo cambian un indice
+     * (int: escritura atomica), y no con las patas moviendose; 7 es de esta
+     * tarea, como u. */
+    case '<': enviar(ORD_ALT_BAJA); break;
+    case '>': enviar(ORD_ALT_SUBE); break;
+    case '=': enviar(ORD_ALT_QUIETO); break;
+    case '7': tecla_pendulo(); break;
+    case '*':
+        if (g_alt_rampa_activa) {
+            ESP_LOGW(TAG, "ALT * RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
+        } else {
+            g_alt_rampa_idx = (g_alt_rampa_idx + 1) % ALT_N_RAMPA;
+            ESP_LOGW(TAG, "ALT rampa | %.0f s para todo el recorrido baja <-> alta (%.1f s de una postura a la de al lado)",
+                     (double)ALT_RAMPA_S[g_alt_rampa_idx], (double)(0.5f * ALT_RAMPA_S[g_alt_rampa_idx]));
+        }
+        break;
+    case '/':
+        if (g_alt_rampa_activa) {
+            ESP_LOGW(TAG, "ALT / RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
+        } else {
+            g_alt_tabla_modo = (g_alt_tabla_modo + 1) % 3;
+            ESP_LOGW(TAG, "ALT tabla | modo %s | th0: BAJA %+.2f (%d tomas) NOMINAL %+.2f (%d) ALTA %+.2f (%d) gr | "
+                          "T: BAJA %.3f NOMINAL %.3f ALTA %.3f s | Kd: BAJA %s%.2f NOMINAL %s%.2f ALTA %s%.2f",
+                     ALT_TABLA_TXT[g_alt_tabla_modo], (double)g_alt_th0[0], g_alt_th0_n[0], (double)g_alt_th0[1],
+                     g_alt_th0_n[1], (double)g_alt_th0[2], g_alt_th0_n[2], (double)g_alt_T[0], (double)g_alt_T[1],
+                     (double)g_alt_T[2], g_alt_kd_ok[0] ? "" : "(sin) ", (double)g_alt_kd[0],
+                     g_alt_kd_ok[1] ? "" : "(sin) ", (double)g_alt_kd[1], g_alt_kd_ok[2] ? "" : "(sin) ", (double)g_alt_kd[2]);
         }
         break;
     case 'm': marca(); break;
@@ -6222,6 +7156,16 @@ extern "C" void app_main(void)
         ESP_LOGE(TAG, "no se han podido crear las tareas");
         return;
     }
+    /* (fase 19) las tres posturas, con su theta calculado; y la comprobacion de que la
+     * NOMINAL de la tabla es la de la fase 13 */
+    ESP_LOGW(TAG, "FASE 19 ALTURA | posturas (DECIDIDO 29/10/2026, opcion b): BAJA L %d R %d us (theta calc %+.1f / %+.1f) | "
+                  "NOMINAL L %d R %d us (%+.1f / %+.1f)%s | ALTA L %d R %d us (%+.1f / %+.1f) | rampa %.0f s de baja a alta | "
+                  "tabla %s | Kd NOMINAL %.2f (BAJA y ALTA: con la tecla 7)",
+             ALT_US[0][0], ALT_US[0][1], (double)servo_theta_de_us(0, ALT_US[0][0]), (double)servo_theta_de_us(1, ALT_US[0][1]),
+             ALT_US[1][0], ALT_US[1][1], (double)servo_theta_de_us(0, ALT_US[1][0]), (double)servo_theta_de_us(1, ALT_US[1][1]),
+             (ALT_US[1][0] == SERVO_NOMINAL_US[0] && ALT_US[1][1] == SERVO_NOMINAL_US[1]) ? "" : " OJO: NO ES LA NOMINAL DE LA FASE 13",
+             ALT_US[2][0], ALT_US[2][1], (double)servo_theta_de_us(0, ALT_US[2][0]), (double)servo_theta_de_us(1, ALT_US[2][1]),
+             (double)ALT_RAMPA_S[ALT_RAMPA_INICIAL], ALT_TABLA_TXT[ALT_TABLA_INICIAL], (double)ALT_KD_REF);
     /* (fase 18) aqui y no con el bloque de los servos: ese sale antes de que el monitor se
      * enganche al USB (log 261029-111158: el volcado empieza a los 686 ms) y se perdia */
     ESP_LOGW(TAG, "FASE 18 RUMBO MANDADO | arranque: compensacion %s U_f %.2f V, termino de posicion %s Kx %.2f gr/cm "
