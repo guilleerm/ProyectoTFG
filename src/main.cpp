@@ -933,7 +933,7 @@ static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x e
                                          * +0,323, r2 0,99): FOC1 es la rueda derecha. Se comprueba en el banco. */
 static const float EQ_GIRO_KPSI[] = { 1.0f, 2.0f, 3.0f, 4.5f, 6.0f, 8.0f, 10.0f };   /* V/rad de rumbo */
 #define EQ_N_KPSI          ((int)(sizeof(EQ_GIRO_KPSI) / sizeof(EQ_GIRO_KPSI[0])))
-#define EQ_KPSI_INICIAL    2            /* 3,0 V/rad ~ la sujecion de hoy: 1,0 V/rad de a_d / 0,323 (inferencia) */
+#define EQ_KPSI_INICIAL    3            /* 4,5 V/rad: elegida por la escalera del Bloque 5 (log 261029-120352: 90 gr en 1,03-1,07 s, 1 %; con 3,0 el de +90 tardaba 3,43 s y se quedaba 2,3 gr pasado, log 261029-115619). Era 2 (3,0) */
 static const float EQ_GIRO_KR[] = { 0.0f, 0.2f, 0.4f, 0.6f, 0.9f, 1.2f, 1.6f };      /* V/(rad/s) de gz */
 #define EQ_N_KR            ((int)(sizeof(EQ_GIRO_KR) / sizeof(EQ_GIRO_KR[0])))
 #define EQ_KR_INICIAL      3            /* 0,6 V/(rad/s) ~ 0,2 / 0,323 (inferencia) */
