@@ -50,8 +50,14 @@
  *      comia parte de u). Se cuenta en cada pasada si el giro va en su tope
  *      de 0,8 V ('tope') o recortado por el presupuesto ('presu').
  *  R5) FUENTE DEL RUMBO (tecla I, solo fuera del equilibrio): vector de
- *      rotacion (de arranque) -> giroscopo integrado -> ruedas (+0,323 a_d,
- *      la inferencia de R2). La amortiguacion es siempre Kr x gz.
+ *      rotacion -> giroscopo integrado -> ruedas (+0,323 a_d, la inferencia
+ *      de R2). La amortiguacion es siempre Kr x gz. CORREGIDO 29/10/2026: la
+ *      de arranque pasa a ser el GIROSCOPO (log 261029-111158): quieto 10
+ *      min, yaw_g deriva +0,018 gr/min (0,15 gr) y el yaw con magnetometro
+ *      da un salto de 2,1 gr con calidad 0 (precision 64-109 gr); tras girar
+ *      el robot 90 gr a mano, yaw_g marca +89,2 y el del magnetometro +108 y
+ *      sigue moviendose solo otros ~39 gr en un minuto con el robot quieto
+ *      (calidad 0 -> 3). No sirve para cerrar un lazo de rumbo.
  *  R6) CORTES: CORTE_GIRO (diferencia de ruedas) pasa de 360 a 720 gr
  *      (~116 gr de rumbo con R2): con 360 un giro mandado de +-45 + 10 % de
  *      sobrepaso se quedaba a ~20 gr del corte. NUEVO CORTE_RUMBO: con la
@@ -932,8 +938,8 @@ static const float EQ_GIRO_KR[] = { 0.0f, 0.2f, 0.4f, 0.6f, 0.9f, 1.2f, 1.6f }; 
 #define EQ_N_KR            ((int)(sizeof(EQ_GIRO_KR) / sizeof(EQ_GIRO_KR[0])))
 #define EQ_KR_INICIAL      3            /* 0,6 V/(rad/s) ~ 0,2 / 0,323 (inferencia) */
 #define EQ_GIRO_K_ODO      0.323f       /* rumbo = SIGNO x 0,323 x a_d (fuente RUEDAS): INFERENCIA, cabecera R2 */
-#define GIRO_FUENTE_RV     0            /* yaw del vector de rotacion (con magnetometro): el de arranque */
-#define GIRO_FUENTE_GIRO   1            /* gz integrado (solo giroscopo) */
+#define GIRO_FUENTE_RV     0            /* yaw del vector de rotacion (con magnetometro) */
+#define GIRO_FUENTE_GIRO   1            /* gz integrado (solo giroscopo): el de ARRANQUE desde el 29/10/2026 */
 #define GIRO_FUENTE_RUEDAS 2            /* a_d de los encoders x 0,323 */
 #define GIRO_N_FUENTES     3
 static const char *const GIRO_FUENTE_TXT[GIRO_N_FUENTES] = { "IMU", "GIROSCOPO", "RUEDAS" };
@@ -1501,12 +1507,14 @@ static volatile bool  g_eq_giro_on = true;          /* sujecion de rumbo (tecla 
  *  - lazo: todo lo demas (rumbo de entrada, desfase en vigor, seguimiento). */
 static volatile int   g_giro_kpsi_idx = EQ_KPSI_INICIAL;
 static volatile int   g_giro_kr_idx = EQ_KR_INICIAL;
-static volatile int   g_giro_fuente = GIRO_FUENTE_RV;
+static volatile int   g_giro_fuente = GIRO_FUENTE_GIRO;   /* (29/10/2026) arranca en el GIROSCOPO: Bloques 1-2 del
+                                                     * log 261029-111158, el yaw con magnetometro se movio 39 gr
+                                                     * solo tras un giro de 90 (calidad 0 -> 3) */
 static volatile int   g_giro_off_pedido = 0;        /* gr respecto al rumbo de entrada: 0, +-15, +-45 */
 static volatile uint32_t g_giro_off_pide = 0;       /* pulsaciones de 0 3 4 5 6 */
 static uint32_t       s_giro_off_visto = 0;         /* SOLO el lazo: las ya atendidas */
 static int            s_giro_off = 0;               /* SOLO el lazo: desfase en vigor */
-static int            s_giro_fuente = GIRO_FUENTE_RV;   /* SOLO el lazo: la de esta sesion (se fija al entrar) */
+static int            s_giro_fuente = GIRO_FUENTE_GIRO; /* SOLO el lazo: la de esta sesion (se fija al entrar) */
 static bool           s_giro_ini = false;           /* SOLO el lazo: rumbo de entrada ya tomado */
 static float          s_giro_psi0 = 0.0f;           /* SOLO el lazo: rumbo de entrada (gr) */
 static float          s_giro_e_min = 0.0f;          /* SOLO el lazo: |e| minimo desde el ultimo cambio (CORTE_RUMBO) */
@@ -6115,14 +6123,6 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "servos: LEDC_TIMER_2 a %d Hz, SIN PULSOS hasta pulsar s | montaje IMU %d gr alrededor de Z "
                   "(-90: delante = -Y del sensor, izquierda = +X; medido en el banco el 26/10/2026)",
              SERVO_FREQ_HZ, (int)IMU_GIRO_MONTAJE_GRADOS);
-    ESP_LOGW(TAG, "FASE 18 RUMBO MANDADO | arranque: compensacion %s U_f %.2f V, termino de posicion %s Kx %.2f gr/cm "
-                  "(DECIDIDO 28/10/2026) | rumbo: fuente %s, Kpsi %.1f V/rad, Kr %.2f V/(rad/s), signo %+d (inferencia, se "
-                  "comprueba), tope %.1f V dentro del presupuesto |u|+|u_giro| <= techo | CORTE_GIRO %.0f gr de ruedas, "
-                  "CORTE_RUMBO +%.0f gr durante %d ms",
-             g_f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)g_f17_uf_v, g_pos_pedido ? "ENCENDIDO" : "APAGADO",
-             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
-             (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
-             (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
     ESP_LOGI(TAG, "divisor de bateria: GPIO1 / ADC1_CH0, atenuacion 12 dB, ratio %.4f, techo de lectura %.2f V",
              (double)BAT_RATIO, (double)((ADC_TECHO_MV / 1000.0f) * BAT_RATIO));
     ESP_LOGI(TAG, "IMU: SPI%d a %d kHz, SCK %d MISO %d MOSI %d CS %d INT %d RST %d | vector de rotacion a %d Hz | "
@@ -6222,6 +6222,16 @@ extern "C" void app_main(void)
         ESP_LOGE(TAG, "no se han podido crear las tareas");
         return;
     }
+    /* (fase 18) aqui y no con el bloque de los servos: ese sale antes de que el monitor se
+     * enganche al USB (log 261029-111158: el volcado empieza a los 686 ms) y se perdia */
+    ESP_LOGW(TAG, "FASE 18 RUMBO MANDADO | arranque: compensacion %s U_f %.2f V, termino de posicion %s Kx %.2f gr/cm "
+                  "(DECIDIDO 28/10/2026) | rumbo: fuente %s, Kpsi %.1f V/rad, Kr %.2f V/(rad/s), signo %+d (inferencia, se "
+                  "comprueba), tope %.1f V dentro del presupuesto |u|+|u_giro| <= techo | CORTE_GIRO %.0f gr de ruedas, "
+                  "CORTE_RUMBO +%.0f gr durante %d ms",
+             g_f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)g_f17_uf_v, g_pos_pedido ? "ENCENDIDO" : "APAGADO",
+             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
+             (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
+             (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
     ESP_LOGI(TAG, "app_main termina | IMU %s | dos lineas de informe por segundo (A: lazo y desglose, "
                   "B: sensores, servos y bateria); la leyenda de cada campo esta en la cabecera del programa",
              g_imu_lista ? "lista" : "NO lista");
