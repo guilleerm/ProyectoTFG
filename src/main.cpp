@@ -5286,7 +5286,7 @@ static void imprimir_avisos(void)
             portENTER_CRITICAL(&mux_lazo);
             memcpy(&c, (const void *)&ARR, sizeof(c));
             portEXIT_CRITICAL(&mux_lazo);
-            const int ob = (a.motor >= 0 && a.motor < 3) ? a.motor : 0;
+            const int ob = (a.motor >= 0 && a.motor < ARR_N_OBJ) ? a.motor : 0;
             char ua[96], up[96];
             int la = 0, lp = 0;
             float sa[2] = { 0, 0 }, sp[2] = { 0, 0 }, ruido = 0.0f;
