@@ -88,6 +88,11 @@
  *  A6) La linea EQ n lleva la postura, lambda y la base de theta0; EQ ENTRA y
  *      EQ FIN el Kd en vigor (que ya no tiene por que ser un escalon de la
  *      escalera) y la postura. Nada se guarda en la NVS.
+ *  A7) (tras el banco del 29/10/2026) La tabla arranca con lo MEDIDO: theta0
+ *      BAJA +8,62 / NOMINAL +6,77 / ALTA +6,60 gr, Kd 2,76 / 3,00 / 3,00, y en
+ *      INTERPOLA (SALTO dio golpe en los cambios con la BAJA). La toma e en
+ *      equilibrio admite hasta 1,5 gr de desviacion (la ALTA vibra). Esto
+ *      ultimo, sin probar en el banco.
  *  No se toca: Kp, Kv, la compensacion, Kx, el giro, Kxd, el periodo, la tasa
  *  de la IMU, la geometria, la calibracion ni los signos.
  *
@@ -1051,7 +1056,9 @@ static const float ALT_RAMPA_S[] = { 1.0f, 2.0f, 3.0f, 4.0f };   /* s para TODO 
 #define ALT_TABLA_OFF      0            /* tecla /: la tabla no se aplica (control) */
 #define ALT_TABLA_SALTO    1            /* al llegar, theta0 y Kd de la tabla de golpe */
 #define ALT_TABLA_INTERP   2            /* durante la rampa, con el mismo lambda que las patas */
-#define ALT_TABLA_INICIAL  ALT_TABLA_SALTO   /* encargo, punto 6: lo simple primero */
+#define ALT_TABLA_INICIAL  ALT_TABLA_INTERP  /* MEDIDO 29/10/2026: SALTO da golpe en los cambios con la BAJA
+                                                (dx 3,7-4,3 cm, err 2,19 gr tras la rampa); INTERPOLA no
+                                                (dx 0,9-1,4 cm, err <= 1,34 gr). Volcados 261029-200545 / -200916 */
 static const char *const ALT_TABLA_TXT[3] = { "APAGADA", "SALTO", "INTERPOLA" };
 #define ALT_KD_REF         3.0f         /* Kd de la nominal (escalera de la fase 14, 4273b87) */
 #define ALT_KD_MIN         1.0f         /* recorte del Kd calculado por postura (seguridad, no medido) */
@@ -1064,7 +1071,9 @@ static const char *const ALT_TABLA_TXT[3] = { "APAGADA", "SALTO", "INTERPOLA" };
 #define ALT_QUIETO_S       30.0f        /* y la de QUIETO, 30 s despues de esa (o de la tecla =) */
 #define ALT_QUIETO_RMS_GR  1.0f         /* criterio: pitch rms <= 1 gr ... */
 #define ALT_QUIETO_DX_CM   1.60f        /* ... y vaiven <= el de la nominal (fase 17, 1,60 cm) */
-#define ALT_E_DESV_MAX_GR  1.0f         /* toma de theta0 en equilibrio: mas desviacion en 1 s = se movia */
+#define ALT_E_DESV_MAX_GR  1.5f         /* toma de theta0 en equilibrio: mas desviacion en 1 s = se movia.
+                                           Era 1,0: en la ALTA el robot vibra (desv 0,95-1,19 gr) y 5 de 7
+                                           tomas se rechazaban con la media dentro de 6,37-6,74 gr. SIN PROBAR */
 #define PEND_MS            12000        /* tecla 7: 12 s de captura del giroscopo */
 #define PEND_N             1400         /* muestras (12 s a 100 Hz, con margen) */
 #define PEND_HIST_RAD_S    0.05f        /* histeresis del paso por cero */
@@ -1710,12 +1719,16 @@ static volatile float g_alt_lambda = 0.0f;           /* copia de ALR.lambda (lin
 static volatile int   g_alt_post = -1;               /* postura en la que estan las patas (-1 = intermedia o sueltas) */
 static volatile int   g_alt_rampa_idx = ALT_RAMPA_INICIAL;   /* tecla * */
 static volatile int   g_alt_tabla_modo = ALT_TABLA_INICIAL;  /* tecla / */
-static volatile float g_alt_th0[ALT_N] = { 0.0f, 0.0f, 0.0f };   /* theta0 medido en equilibrio (gr): media de las tomas */
-static volatile int   g_alt_th0_n[ALT_N] = { 0, 0, 0 };          /* tomas e de este arranque (0 = sin medir) */
+/* Tabla de arranque = la MEDIDA del banco del 29/10/2026 (volcados 261029-195227 / -200020):
+ * theta0 = media de las tomas e en equilibrio aceptadas (3 / 3 / 2) y Kd = el que paso los
+ * 30 s y los cambios (BAJA 2,76 = 3,0 x 0,675/0,735 de la ultima captura; ALTA 3,00 tras D,
+ * la vibracion no bajo con el). Las tomas e nuevas se promedian con estas. */
+static volatile float g_alt_th0[ALT_N] = { 8.62f, 6.77f, 6.60f };  /* theta0 medido en equilibrio (gr): media de las tomas */
+static volatile int   g_alt_th0_n[ALT_N] = { 3, 3, 2 };          /* tomas e (las del banco + las de este arranque) */
 static volatile float g_alt_T[ALT_N] = { 0.0f, 0.0f, 0.0f };     /* periodo del pendulo (s), 0 = sin medir */
-static volatile float g_alt_kd[ALT_N] = { 0.0f, ALT_KD_REF, 0.0f };   /* Kd de cada postura (V/(rad/s)) */
-static volatile int   g_alt_kd_ok[ALT_N] = { 0, 1, 0 };          /* la nominal vale 3,0 desde el arranque */
-static volatile int   g_alt_kd_mano[ALT_N] = { 0, 0, 0 };        /* 1 = el Kd lo puso d/D en esa postura */
+static volatile float g_alt_kd[ALT_N] = { 2.76f, ALT_KD_REF, 3.00f };   /* Kd de cada postura (V/(rad/s)) */
+static volatile int   g_alt_kd_ok[ALT_N] = { 1, 1, 1 };          /* las tres medidas en el banco */
+static volatile int   g_alt_kd_mano[ALT_N] = { 1, 0, 1 };        /* 1 = fijo (banco o d/D): la tecla 7 no lo pisa */
 static volatile float g_eq_kd_v = ALT_KD_REF;        /* (fase 19) Kd EN VIGOR (V/(rad/s)): la ley usa este, no EQ_KD[idx] */
 static volatile int   g_alt_e_post = -1;             /* postura de la toma e en equilibrio en curso */
 static volatile bool  g_pend_activa = false;         /* captura del pendulo (tecla 7) en marcha: la escribe la tarea de informe */
