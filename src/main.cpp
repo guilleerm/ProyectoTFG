@@ -692,6 +692,7 @@ static const char *TAG = "robot";
 #include "vega_config.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
+#include "vega_mando.h"
 #include "vega_lazo.h"
 #include "vega_hw.h"
 static vega_estado_t s_estado;
@@ -727,25 +728,9 @@ static void ayuda(void);
 static void __attribute__((noinline)) panico_de_prueba(void);
 static void tecla_panico(void);
 static void tecla(char c);
-static float md_t_s(int64_t t);
-static void md_cambiar(md_est_t e, int64_t ahora);
-static bool md_motores_sin_par(void);
-static void md_abortar(const char *motivo, int64_t ahora);
-static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, float *rl, float *gyg);
-static float md_zona_muerta(float n);
-static void md_mac_txt(const uint8_t *m, char *b);
-static void md_nvs_leer_mac(void);
-static void md_nvs_tick(void);
-static void md_tramo_cerrar(void);
-static void md_tramo_tick(int64_t ahora, float dt);
-static void md_volcar(void);
-static bool mando_filtrar_tecla(char c, int64_t ahora);
-static void mando_tick(int64_t ahora);
-static void md_linea_c(uint32_t n, esp_reset_reason_t motivo);
 static void leer_teclado(void);
 static void tarea_informe(void *arg);
 static bool teclado_init(void);
-#include "../components/vega_mando/vega_mando.cpp"
 #include "../components/vega_ui/vega_ui.cpp"
 static RTC_NOINIT_ATTR uint32_t s_rtc_magia;
 static RTC_NOINIT_ATTR uint32_t s_rtc_anomalos;
@@ -755,6 +740,7 @@ extern "C" void app_main(void)
     /* (fase 21) cada modulo recibe el estado compartido antes de que corra nada */
     vega_hw_iniciar(&s_estado);
     vega_lazo_iniciar(&s_estado);
+    vega_mando_iniciar(&s_estado);
 
     esp_chip_info_t chip;
     esp_chip_info(&chip);

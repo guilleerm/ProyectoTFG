@@ -1,3 +1,69 @@
+/* ---- (fase 21) pegamento del modulo vega_mando: includes, etiqueta, estado compartido, prototipos ---- */
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/ledc.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"           /* (fase 20) RTC_NOINIT_ATTR: guardian de reinicios */
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"      /* (fase 20) heap interno minimo en la linea C */
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_rom_crc.h"        /* esp_rom_crc32_le: CRC de los datos de la NVS */
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "i2c_bus.h"            /* i2c_bus_create: handle del bus para el vigilante */
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "esp_simplefoc.h"      /* BLDCMotor, BLDCDriver3PWM, AS5600, Print */
+extern "C" {
+#include "bno08x_hal_spi.h"     /* hal SPI del BNO085 (fase 7) */
+#include "sh2.h"
+#include "sh2_err.h"
+#include "sh2_SensorValue.h"
+#include "mando_bp32.h"         /* (fase 20) mando de Xbox por BLE (Bluepad32) */
+#include "shtp.h"               /* SHTP_BAD_SN (6): evento de transporte */
+}
+
+#include "vega_config.h"
+#include "vega_tipos.h"
+#include "vega_estado.h"
+#include "vega_hw.h"
+#include "vega_lazo.h"
+#include "vega_mando.h"
+
+static const char *TAG = "robot";   /* la misma etiqueta en todo el programa: es la de las lineas de evidencia */
+static vega_estado_t *E = NULL;        /* estado compartido: lo fija vega_mando_iniciar() al principio de app_main */
+static AS5600Seguro &enc1 = *vega_hw_encoder(0);
+static AS5600Seguro &enc2 = *vega_hw_encoder(1);
+
+/* funciones privadas del modulo (definidas mas abajo) */
+static float md_t_s(int64_t t);
+static void md_cambiar(md_est_t e, int64_t ahora);
+static bool md_motores_sin_par(void);
+static void md_abortar(const char *motivo, int64_t ahora);
+static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, float *rl, float *gyg);
+static float md_zona_muerta(float n);
+static void md_mac_txt(const uint8_t *m, char *b);
+static void md_nvs_tick(void);
+static void md_tramo_cerrar(void);
+static void md_tramo_tick(int64_t ahora, float dt);
+static void md_volcar(void);
+/* ---- fin del pegamento ---- */
+
 static volatile uint32_t g_md_matar = 0;     /* pulsaciones de LB+RB (las cuenta el hilo BLE) */
 static const char *const MD_NOMBRE[MD_N] = { "VENTANA", "COMPROBAR", "PREPARAR", "ESPERA_ERGUIDO", "MOTORES",
                                              "ENTRAR", "QUIETO", "CONDUCE", "ALTURA", "CORTADO", "ABORTADO",
@@ -68,7 +134,7 @@ static void md_mac_txt(const uint8_t *m, char *b) { sprintf(b, "%02X:%02X:%02X:%
 
 /* Direccion del mando en la NVS: se lee en app_main y se escribe SOLO con los
  * motores sin par (una escritura en flash para la cache de los dos nucleos). */
-static void md_nvs_leer_mac(void)
+void md_nvs_leer_mac(void)
 {
     uint8_t mac[6] = { 0 };
     size_t tam = sizeof(mac);
@@ -189,7 +255,7 @@ static void md_volcar(void)
 }
 
 /* Teclas en modo mando. Devuelve true si la tecla sigue a tecla() (lo de siempre). */
-static bool mando_filtrar_tecla(char c, int64_t ahora)
+bool mando_filtrar_tecla(char c, int64_t ahora)
 {
     /* Las teclas propias del mando valen en cualquier estado */
     if (c == '#' || c == '$') {
@@ -230,7 +296,7 @@ static bool mando_filtrar_tecla(char c, int64_t ahora)
     return false;
 }
 
-static void mando_tick(int64_t ahora)
+void mando_tick(int64_t ahora)
 {
     static int64_t t_prev = 0;
     const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / 1e6f;
@@ -568,7 +634,7 @@ static void mando_tick(int64_t ahora)
 }
 
 /* Linea C, una por segundo, despues de las A y B */
-static void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
+void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
 {
     mando_foto_t mf;
     mando_bp32_foto(&mf);
@@ -586,4 +652,10 @@ static void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
              (double)E->md_dx_cm, (double)E->md_epsi_gr, (double)nx, (double)ny, (unsigned)st.free_entries,
              (unsigned)st.total_entries, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              E->md_ble_on ? "on" : "OFF", (int)motivo);
+}
+
+/* (fase 21) el modulo recibe el estado compartido una vez, al principio de app_main */
+void vega_mando_iniciar(vega_estado_t *e)
+{
+    E = e;
 }
