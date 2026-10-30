@@ -11,7 +11,7 @@
  *   - Al encender: ventana de 8 s (una tecla o BOOT = modo MANUAL, el programa
  *     de siempre); si no, i y s solos, theta0 de la tabla (sin e) y signos de
  *     EQ_SIGNO_INICIAL (sin r); espera SIN PAR a que lo sujeten erguido 2 s; g; q.
- *   - Stick izquierdo: avance (0,05 m/s, 0,10 con la cruceta) y giro (30 gr/s),
+ *   - Stick izquierdo: avance (0,10 m/s, tope unico) y giro (30 gr/s),
  *     con rampas; la ley pasa a Kv (w_s - w_ref) y Kr (gz - w_ref) y x_ref y el
  *     rumbo de referencia avanzan con las referencias. X/Y/B altura, LB+RB
  *     matar (EN a 0 desde la tarea BLE), A 1 s re-armar tras un corte.
@@ -1659,8 +1659,9 @@ static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0, 0.0f, 0.0f,
  * el mando de Xbox solo informa cuando algo cambia (huecos de hasta 80 s con el
  * stick quieto, log 261030-122105). La perdida sin aviso la detecta el
  * supervision timeout pedido al mando (500 ms, ver mando_bp32.c). */
-#define MANDO_V_N             2
-static const float MANDO_V_MAX_M_S[MANDO_V_N] = { 0.05f, 0.10f };   /* tope: 0 al arrancar; cruceta arriba/abajo */
+/* Velocidad maxima unica (DECIDIDO 30/10/2026, alumno: sin cruceta, controles mas simples).
+ * Medida en el banco: 0,111 m/s reales a tope (+11 %). */
+#define MANDO_V_MAX_M_S       0.10f
 #define MANDO_W_MAX_GRS       30.0f    /* los escalones de 30 gr llegan en 0,95-1,28 s */
 #define MANDO_ACEL_M_S2       0.10f    /* inclinacion atan(a/g) = 0,6 gr */
 #define MANDO_FRENA_M_S2      0.20f    /* 1,2 gr; de 0,10 a 0 en 0,5 s y 2,5 cm */
@@ -7047,7 +7048,6 @@ static md_est_t s_md = MD_VENTANA;
 static int64_t  s_md_t_est = 0;               /* hora de entrada en el estado */
 static const char *s_md_motivo = "";
 static char     s_md_motivo_buf[96];
-static int      s_md_tope = 0;                /* indice de MANDO_V_MAX_M_S */
 static int      s_md_rechazos = 0;
 static uint32_t s_md_err_enc0[2] = { 0, 0 };  /* fallos I2C al empezar la ventana */
 /* tiempos del auto-arranque (s desde el encendido; -1 = aun no) */
@@ -7195,7 +7195,7 @@ static void md_tramo_tick(int64_t ahora, float dt)
         if (!(pide && en_eq)) return;
         memset(&s_tramo, 0, sizeof(s_tramo));
         s_tramo.t0_s = md_t_s(ahora);
-        s_tramo.tope = MANDO_V_MAX_M_S[s_md_tope];
+        s_tramo.tope = MANDO_V_MAX_M_S;
         s_tramo.x0 = g_pos_x_cm;
         s_tramo_abierto = true;
         s_tramo_cero_desde = 0;
@@ -7203,7 +7203,7 @@ static void md_tramo_tick(int64_t ahora, float dt)
     md_tramo_t *t = &s_tramo;
     const float v = g_md_v_ref, u = g_md_u_abs, dx = fabsf(g_md_dx_cm);
     t->dur_s = md_t_s(ahora) - t->t0_s;
-    t->tope = MANDO_V_MAX_M_S[s_md_tope];
+    t->tope = MANDO_V_MAX_M_S;
     if (fabsf(v) >= 0.95f * t->tope) { t->v_suma += v; t->n_v++; }
     t->u_suma += u;
     t->n++;
@@ -7346,7 +7346,7 @@ static void mando_tick(int64_t ahora)
     /* Objetivos para el lazo (solo en QUIETO / CONDUCE) */
     float v_obj = 0.0f, w_obj = 0.0f;
     if (enlace && enganchado && (s_md == MD_QUIETO || s_md == MD_CONDUCE)) {
-        v_obj = (float)MANDO_SIGNO_V * (-md_zona_muerta(ny)) * MANDO_V_MAX_M_S[s_md_tope];
+        v_obj = (float)MANDO_SIGNO_V * (-md_zona_muerta(ny)) * MANDO_V_MAX_M_S;
         w_obj = (float)MANDO_SIGNO_W * (-md_zona_muerta(nx)) * MANDO_W_MAX_GRS;
     }
     g_md_v_obj = v_obj;
@@ -7366,14 +7366,6 @@ static void mando_tick(int64_t ahora)
         (ahora - t_stick) >= (int64_t)MANDO_STICK_LINEA_MS * 1000) {
         t_stick = ahora;
         ESP_LOGI(TAG, "MANDO stick x %+.2f y %+.2f", (double)nx, (double)ny);
-    }
-    if (pulsa & (MB_ARRIBA | MB_ABAJO)) {
-        const int nuevo = (pulsa & MB_ARRIBA) ? 1 : 0;
-        if (nuevo != s_md_tope) {
-            s_md_tope = nuevo;
-            mando_bp32_vibrar(nuevo ? MV_CORTA2 : MV_CORTA1);
-            ESP_LOGW(TAG, "MANDO tope %.2f m/s", (double)MANDO_V_MAX_M_S[s_md_tope]);
-        }
     }
     /* Altura: X / Y / B, solo en QUIETO con las referencias a 0 desde hace >= 1 s */
     static int64_t ref0_desde = 0;
@@ -7638,7 +7630,7 @@ static void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
              n, g_md_modo ? "MANDO" : (s_md == MD_VENTANA ? "VENTANA" : "MANUAL"), MD_NOMBRE[s_md],
              enl ? "SI" : (mando_bp32_emparejando() ? "EMPAREJANDO" : "NO"),
              mando_bp32_gap_ventana_ms(), mando_bp32_gap_total_ms(), (unsigned)mf.bateria,
-             (double)MANDO_V_MAX_M_S[s_md_tope], (double)g_md_v_obj, (double)g_md_v_ref, (double)g_md_w_ref,
+             (double)MANDO_V_MAX_M_S, (double)g_md_v_obj, (double)g_md_v_ref, (double)g_md_w_ref,
              (double)g_md_dx_cm, (double)g_md_epsi_gr, (double)nx, (double)ny, (unsigned)st.free_entries,
              (unsigned)st.total_entries, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              g_md_ble_on ? "on" : "OFF", (int)motivo);
@@ -8024,11 +8016,11 @@ extern "C" void app_main(void)
              (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
              (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
     ESP_LOGW(TAG, "FASE 20 MANDO | Xbox 1914 por BLE (Bluepad32 5.0.0-beta0), BLE %s, reinicios anomalos seguidos %" PRIu32
-                  " | BOOT %s | ventana %d s (tecla o BOOT = MANUAL), luego i s g q solos | tope %.2f/%.2f m/s, %.0f gr/s, "
-                  "acel %.2f frena %.2f m/s2, zona muerta %.0f %% | LB+RB matar, A 1 s re-armar, X/Y/B altura, cruceta tope | "
+                  " | BOOT %s | ventana %d s (tecla o BOOT = MANUAL), luego i s g q solos | tope %.2f m/s, %.0f gr/s, "
+                  "acel %.2f frena %.2f m/s2, zona muerta %.0f %% | LB+RB matar, A 1 s re-armar, X/Y/B altura | "
                   "teclas # emparejar, $ olvidar, ! tramos, Q Q manual | enlace = conexion BLE (supervision 500 ms pedida)",
              g_md_ble_on ? "on" : "OFF", g_md_anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
-             (double)MANDO_V_MAX_M_S[0], (double)MANDO_V_MAX_M_S[1], (double)MANDO_W_MAX_GRS, (double)MANDO_ACEL_M_S2,
+             (double)MANDO_V_MAX_M_S, (double)MANDO_W_MAX_GRS, (double)MANDO_ACEL_M_S2,
              (double)MANDO_FRENA_M_S2, (double)(MANDO_ZONA_MUERTA * 100.0f));
     ESP_LOGI(TAG, "app_main termina | IMU %s | dos lineas de informe por segundo (A: lazo y desglose, "
                   "B: sensores, servos y bateria); la leyenda de cada campo esta en la cabecera del programa",
