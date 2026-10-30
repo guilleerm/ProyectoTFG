@@ -692,15 +692,11 @@ static const char *TAG = "robot";
 #include "vega_config.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
+#include "vega_lazo.h"
 #include "vega_hw.h"
 static vega_estado_t s_estado;
 static vega_estado_t *const E = &s_estado;
 /* (fase 21) objetos del hardware que usa esta unidad (enlazados a los de vega_hw) */
-static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
-static BLDCDriver3PWM *const DRV[2] = { vega_hw_driver(0), vega_hw_driver(1) };
-static AS5600Seguro *const ENC[2] = { vega_hw_encoder(0), vega_hw_encoder(1) };
-static BLDCMotor &motor1 = *vega_hw_motor(0);
-static BLDCMotor &motor2 = *vega_hw_motor(1);
 static AS5600Seguro &enc1 = *vega_hw_encoder(0);
 static AS5600Seguro &enc2 = *vega_hw_encoder(1);
 /* (fin de los objetos del hardware) */
@@ -711,52 +707,6 @@ static const char *nombre_corte(uint8_t m);
 static const char *texto_eq_motivo(uint8_t m);
 static const char *texto_eq_rechazo(uint8_t m);
 static const char *texto_rechazo(uint8_t m);
-static void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor);
-static float pos_kxd_critico(float kx_gr_cm);
-static float pos_kxd_actual(void);
-static float pos_kxd_como_kv(void);
-static void seg_empezar(int tipo, uint32_t pulso_k, int64_t ahora, float x_cm, float xref_cm);
-static void seg_cerrar(bool interrumpido, uint8_t motivo);
-static void seg_pasada(int64_t ahora, float x_cm);
-static float envolver180(float a);
-static void gir_empezar(int64_t ahora, int off_de, int off_a, float psi);
-static void gir_publicar(int que, bool interrumpido, uint8_t motivo);
-static void gir_cerrar(bool interrumpido, uint8_t motivo);
-static void gir_pasada(int64_t ahora, float e, float psi, float err, float u, float ug, bool sat, bool tope, bool presu, float dx);
-static float alt_theta_L(int us);
-static int alt_destino(int sube);
-static float alt_base_actual(void);
-static void alt_fijar_base(float b);
-static void alt_rampa_empezar(int a, int64_t ahora);
-static void alt_rampa_pasada(int64_t ahora);
-static void alt_rampa_parar(uint8_t motivo);
-static void alt_seg_publicar(int que, bool interrumpido, uint8_t motivo);
-static void alt_seg_cerrar(bool interrumpido, uint8_t motivo);
-static void alt_seg_empezar(int tipo, int64_t ahora, int de, int a, float dur);
-static void alt_aplicar_tabla(void);
-static void alt_seg_pasada(int64_t ahora, float err, float pitch, float roll, float u, bool sat, float dx);
-static void eq_cerrar(uint8_t motivo);
-static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc);
-static inline bool arr_usa(int i);
-static float arr_angulo(void);
-static float arr_vel(void);
-static void arr_mandar(float u);
-static void arr_acabar(uint8_t motivo);
-static void arr_cerrar_rampa(float phi);
-static void arr_pasada(int64_t ahora);
-static void parar_todo(void);
-static void cortar(int m, corte_t motivo, float valor);
-static void eq_ley(int64_t ahora, eq_pasada_t *p);
-static uint8_t eq_entrar(int est, float *valor);
-static void eq_r_revisar(int64_t ahora);
-static void eq_e_muestrear(int64_t ahora);
-static void arrancar_produccion(void);
-static void calibrar(int m);
-static void linealidad(int m);
-static void medir_tabla(int m);
-static void aplicar_orden(orden_t o, int64_t *t_pico_us);
-static void tarea_lazo(void *arg);
-static void tarea_perro(void *arg);
 static void recoger_ventana(vent_t *v, uint32_t *pasadas);
 static void recoger_imu(imu_est_t *d);
 static void resumen(const char *quien, uint32_t segundos);
@@ -773,7 +723,6 @@ static void pend_analizar(void);
 static void imu_tick(void);
 static void eq_linea(void);
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l);
-static void enviar(orden_t o);
 static void ayuda(void);
 static void __attribute__((noinline)) panico_de_prueba(void);
 static void tecla_panico(void);
@@ -796,7 +745,6 @@ static void md_linea_c(uint32_t n, esp_reset_reason_t motivo);
 static void leer_teclado(void);
 static void tarea_informe(void *arg);
 static bool teclado_init(void);
-#include "../components/vega_lazo/vega_lazo.cpp"
 #include "../components/vega_mando/vega_mando.cpp"
 #include "../components/vega_ui/vega_ui.cpp"
 static RTC_NOINIT_ATTR uint32_t s_rtc_magia;
@@ -806,6 +754,7 @@ extern "C" void app_main(void)
 {
     /* (fase 21) cada modulo recibe el estado compartido antes de que corra nada */
     vega_hw_iniciar(&s_estado);
+    vega_lazo_iniciar(&s_estado);
 
     esp_chip_info_t chip;
     esp_chip_info(&chip);

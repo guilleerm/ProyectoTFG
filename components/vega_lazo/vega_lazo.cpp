@@ -1,3 +1,103 @@
+/* ---- (fase 21) pegamento del modulo vega_lazo: includes, etiqueta, estado compartido, prototipos ---- */
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/ledc.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"           /* (fase 20) RTC_NOINIT_ATTR: guardian de reinicios */
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"      /* (fase 20) heap interno minimo en la linea C */
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_rom_crc.h"        /* esp_rom_crc32_le: CRC de los datos de la NVS */
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "i2c_bus.h"            /* i2c_bus_create: handle del bus para el vigilante */
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "esp_simplefoc.h"      /* BLDCMotor, BLDCDriver3PWM, AS5600, Print */
+extern "C" {
+#include "bno08x_hal_spi.h"     /* hal SPI del BNO085 (fase 7) */
+#include "sh2.h"
+#include "sh2_err.h"
+#include "sh2_SensorValue.h"
+#include "mando_bp32.h"         /* (fase 20) mando de Xbox por BLE (Bluepad32) */
+#include "shtp.h"               /* SHTP_BAD_SN (6): evento de transporte */
+}
+
+#include "vega_config.h"
+#include "vega_tipos.h"
+#include "vega_estado.h"
+#include "vega_hw.h"
+#include "vega_lazo.h"
+
+static const char *TAG = "robot";   /* la misma etiqueta en todo el programa: es la de las lineas de evidencia */
+static vega_estado_t *E = NULL;        /* estado compartido: lo fija vega_lazo_iniciar() al principio de app_main */
+static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
+static BLDCDriver3PWM *const DRV[2] = { vega_hw_driver(0), vega_hw_driver(1) };
+static AS5600Seguro *const ENC[2] = { vega_hw_encoder(0), vega_hw_encoder(1) };
+static BLDCMotor &motor1 = *vega_hw_motor(0);
+static BLDCMotor &motor2 = *vega_hw_motor(1);
+static AS5600Seguro &enc1 = *vega_hw_encoder(0);
+static AS5600Seguro &enc2 = *vega_hw_encoder(1);
+
+/* funciones privadas del modulo (definidas mas abajo) */
+static void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor);
+static float pos_kxd_critico(float kx_gr_cm);
+static void seg_empezar(int tipo, uint32_t pulso_k, int64_t ahora, float x_cm, float xref_cm);
+static void seg_cerrar(bool interrumpido, uint8_t motivo);
+static void seg_pasada(int64_t ahora, float x_cm);
+static float envolver180(float a);
+static void gir_empezar(int64_t ahora, int off_de, int off_a, float psi);
+static void gir_publicar(int que, bool interrumpido, uint8_t motivo);
+static void gir_cerrar(bool interrumpido, uint8_t motivo);
+static void gir_pasada(int64_t ahora, float e, float psi, float err, float u, float ug, bool sat, bool tope, bool presu, float dx);
+static int alt_destino(int sube);
+static float alt_base_actual(void);
+static void alt_fijar_base(float b);
+static void alt_rampa_empezar(int a, int64_t ahora);
+static void alt_rampa_pasada(int64_t ahora);
+static void alt_rampa_parar(uint8_t motivo);
+static void alt_seg_publicar(int que, bool interrumpido, uint8_t motivo);
+static void alt_seg_cerrar(bool interrumpido, uint8_t motivo);
+static void alt_seg_empezar(int tipo, int64_t ahora, int de, int a, float dur);
+static void alt_aplicar_tabla(void);
+static void alt_seg_pasada(int64_t ahora, float err, float pitch, float roll, float u, bool sat, float dx);
+static void eq_cerrar(uint8_t motivo);
+static void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc);
+static inline bool arr_usa(int i);
+static float arr_angulo(void);
+static float arr_vel(void);
+static void arr_mandar(float u);
+static void arr_acabar(uint8_t motivo);
+static void arr_cerrar_rampa(float phi);
+static void arr_pasada(int64_t ahora);
+static void parar_todo(void);
+static void cortar(int m, corte_t motivo, float valor);
+static void eq_ley(int64_t ahora, eq_pasada_t *p);
+static uint8_t eq_entrar(int est, float *valor);
+static void eq_r_revisar(int64_t ahora);
+static void eq_e_muestrear(int64_t ahora);
+static void arrancar_produccion(void);
+static void calibrar(int m);
+static void linealidad(int m);
+static void medir_tabla(int m);
+static void aplicar_orden(orden_t o, int64_t *t_pico_us);
+/* ---- fin del pegamento ---- */
+
 
 /* --------------------- Consola para los mensajes de la libreria ---------- */
 /* SimpleFOCDebug escribe en un objeto Print; el Serial del puerto es la UART0,
@@ -95,14 +195,14 @@ static float pos_kxd_critico(float kx_gr_cm)
     return kxd_si * RAD_A_GRADOS / 100.0f;                          /* gr/(cm/s) */
 }
 
-static float pos_kxd_actual(void)
+float pos_kxd_actual(void)
 {
     return EQ_KXD_FACTOR[E->pos_kxd_idx] * pos_kxd_critico(EQ_KX[E->pos_kx_idx]);
 }
 
 /* Lo que Kxd anade a la u, visto como un Kv sobre la rueda: u += Kp x Kxd
  * x r x wrel (theta0 baja Kxd x v, el error sube lo mismo). En V/(rad/s). */
-static float pos_kxd_como_kv(void)
+float pos_kxd_como_kv(void)
 {
     const float kxd_si = pos_kxd_actual() / RAD_A_GRADOS * 100.0f;  /* rad/(m/s) */
     return EQ_KP[E->eq_kp_idx] * kxd_si * EQ_RUEDA_R_M;
@@ -277,7 +377,7 @@ static void gir_pasada(int64_t ahora, float e, float psi, float err, float u, fl
  * Cabecera A2-A5. Todo esto lo llama SOLO la tarea del lazo. */
 
 /* theta calculado de la pata L para unos us: sirve para ordenar posturas */
-static float alt_theta_L(int us)
+float alt_theta_L(int us)
 {
     return SERVO_ANCLA_THETA + ((float)us - SERVO_ANCLA_US) / ((float)SERVO_SIGNO[0] * SERVO_US_POR_GRADO[0]);
 }
@@ -2297,7 +2397,7 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
     }
 }
 
-static void tarea_lazo(void *arg)
+void tarea_lazo(void *arg)
 {
     (void)arg;
     int64_t t_prev = esp_timer_get_time();
@@ -2530,7 +2630,7 @@ static void tarea_lazo(void *arg)
  * Los EN solo los vuelve a subir motor.enable() (arranque 'g'): con
  * SinePWM, loopFOC() no toca los EN (BLDCDriver3PWM::setPhaseState solo se
  * llama en los modos trapezoidales y solo con tres pines EN; aqui hay uno). */
-static void tarea_perro(void *arg)
+void tarea_perro(void *arg)
 {
     (void)arg;
     uint32_t ult = 0;
@@ -2553,9 +2653,15 @@ static void tarea_perro(void *arg)
     }
 }
 
-static void enviar(orden_t o)
+void enviar(orden_t o)
 {
     if (xQueueSend(E->q_orden, &o, 0) != pdTRUE) {
         ESP_LOGW(TAG, "cola de ordenes llena: tecla perdida, repitela");
     }
+}
+
+/* (fase 21) el modulo recibe el estado compartido una vez, al principio de app_main */
+void vega_lazo_iniciar(vega_estado_t *e)
+{
+    E = e;
 }
