@@ -1,4 +1,4 @@
-/* ---- (fase 21) pegamento del modulo vega_mando: includes, etiqueta, estado compartido, prototipos ---- */
+/* VEGA mando: maquina de estados del mando y arranque autonomo. */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -14,28 +14,28 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
-#include "esp_attr.h"           /* (fase 20) RTC_NOINIT_ATTR: guardian de reinicios */
+#include "esp_attr.h"
 #include "esp_chip_info.h"
-#include "esp_heap_caps.h"      /* (fase 20) heap interno minimo en la linea C */
+#include "esp_heap_caps.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_rom_crc.h"        /* esp_rom_crc32_le: CRC de los datos de la NVS */
+#include "esp_rom_crc.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "i2c_bus.h"            /* i2c_bus_create: handle del bus para el vigilante */
+#include "i2c_bus.h"
 #include "nvs.h"
 #include "nvs_flash.h"
-#include "esp_simplefoc.h"      /* BLDCMotor, BLDCDriver3PWM, AS5600, Print */
+#include "esp_simplefoc.h"
 extern "C" {
-#include "bno08x_hal_spi.h"     /* hal SPI del BNO085 (fase 7) */
+#include "bno08x_hal_spi.h"
 #include "sh2.h"
 #include "sh2_err.h"
 #include "sh2_SensorValue.h"
-#include "mando_bp32.h"         /* (fase 20) mando de Xbox por BLE (Bluepad32) */
-#include "shtp.h"               /* SHTP_BAD_SN (6): evento de transporte */
+#include "mando_bp32.h"
+#include "shtp.h"
 }
 
 #include "vega_config.h"
@@ -45,12 +45,11 @@ extern "C" {
 #include "vega_lazo.h"
 #include "vega_mando.h"
 
-static const char *TAG = "robot";   /* la misma etiqueta en todo el programa: es la de las lineas de evidencia */
-static vega_estado_t *E = NULL;        /* estado compartido: lo fija vega_mando_iniciar() al principio de app_main */
+static const char *TAG = "robot";
+static vega_estado_t *E = NULL;
 static AS5600Seguro &enc1 = *vega_hw_encoder(0);
 static AS5600Seguro &enc2 = *vega_hw_encoder(1);
 
-/* funciones privadas del modulo (definidas mas abajo) */
 static float md_t_s(int64_t t);
 static void md_cambiar(md_est_t e, int64_t ahora);
 static bool md_motores_sin_par(void);
@@ -62,28 +61,29 @@ static void md_nvs_tick(void);
 static void md_tramo_cerrar(void);
 static void md_tramo_tick(int64_t ahora, float dt);
 static void md_volcar(void);
-/* ---- fin del pegamento ---- */
 
-static volatile uint32_t g_md_matar = 0;     /* pulsaciones de LB+RB (las cuenta el hilo BLE) */
+static volatile uint32_t g_md_matar = 0;
 static const char *const MD_NOMBRE[MD_N] = { "VENTANA", "COMPROBAR", "PREPARAR", "ESPERA_ERGUIDO", "MOTORES",
                                              "ENTRAR", "QUIETO", "CONDUCE", "ALTURA", "CORTADO", "ABORTADO",
                                              "MANUAL" };
 static md_est_t s_md = MD_VENTANA;
-static int64_t  s_md_t_est = 0;               /* hora de entrada en el estado */
+static int64_t  s_md_t_est = 0;
 static const char *s_md_motivo = "";
 static char     s_md_motivo_buf[96];
 static int      s_md_rechazos = 0;
-static uint32_t s_md_err_enc0[2] = { 0, 0 };  /* fallos I2C al empezar la ventana */
-/* tiempos del auto-arranque (s desde el encendido; -1 = aun no) */
+static uint32_t s_md_err_enc0[2] = { 0, 0 };
+/* fallos I2C al empezar la ventana */
 static float    s_md_tt[5] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };   /* fin ventana, patas, erguido, g fin, EQUILIBRIO */
 static md_tramo_t s_tramos[MANDO_N_TRAMOS];
-static int s_tramo_n = 0;          /* tramos cerrados (el anillo guarda los ultimos 16) */
-static md_tramo_t s_tramo;         /* el abierto */
+static int s_tramo_n = 0;
+static md_tramo_t s_tramo;
 static bool s_tramo_abierto = false;
 static int64_t s_tramo_cero_desde = 0;
 
+/* Segundos desde t */
 static float md_t_s(int64_t t) { return (float)t / 1e6f; }
 
+/* Cambia el estado del mando y lo dice */
 static void md_cambiar(md_est_t e, int64_t ahora)
 {
     if (e != s_md) ESP_LOGI(TAG, "MANDO estado %s -> %s", MD_NOMBRE[s_md], MD_NOMBRE[e]);
@@ -92,22 +92,21 @@ static void md_cambiar(md_est_t e, int64_t ahora)
     E->md_modo = (e != MD_VENTANA && e != MD_MANUAL);
 }
 
+/* Si los motores estan sin par */
 static bool md_motores_sin_par(void) { return E->estado == EST_REPOSO || E->estado == EST_ARMADO; }
 
+/* Aborta el arranque autonomo con su motivo */
 static void md_abortar(const char *motivo, int64_t ahora)
 {
     s_md_motivo = motivo;
     ESP_LOGE(TAG, "AUTO ABORTADO: %s (apaga y enciende, o PC)", motivo);
     if (E->estado != EST_REPOSO) enviar(ORD_PARAR);
-    /* Patas SIN PULSOS: es la senal visible del aborto (no hay LED: GPIO48 es el servo S2).
-     * ORD_SERVO_ENGANCHAR alterna; solo se manda si estan enganchadas. */
     if (E->SERVO_EST[0].activo || E->SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
     if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA3);
     md_cambiar(MD_ABORTADO, ahora);
 }
 
-/* "Erguido": cerca del theta0 de la postura, quieto, IMU fresca y, si hay mando
- * enlazado, el stick en el centro. */
+/* "Erguido": cerca del theta0 de la postura, quieto, IMU fresca y, si hay mando enlazado */
 static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, float *rl, float *gyg)
 {
     eq_imu_t f;
@@ -122,6 +121,7 @@ static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, flo
     return true;
 }
 
+/* Stick con la zona muerta aplicada */
 static float md_zona_muerta(float n)
 {
     const float a = fabsf(n);
@@ -130,10 +130,10 @@ static float md_zona_muerta(float n)
     return (n < 0.0f) ? -r : r;
 }
 
+/* Direccion del mando como texto */
 static void md_mac_txt(const uint8_t *m, char *b) { sprintf(b, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]); }
 
-/* Direccion del mando en la NVS: se lee en app_main y se escribe SOLO con los
- * motores sin par (una escritura en flash para la cache de los dos nucleos). */
+/* Direccion del mando en la NVS: se lee en app_main y se escribe SOLO con los motores sin par */
 void md_nvs_leer_mac(void)
 {
     uint8_t mac[6] = { 0 };
@@ -150,6 +150,7 @@ void md_nvs_leer_mac(void)
     ESP_LOGW(TAG, "MANDO: emparejado guardado en la NVS: %s", ok ? t : "NINGUNO (pulsa # o BOOT 5 s con los motores sin par)");
 }
 
+/* Graba o borra la direccion del mando en la NVS, solo con los motores sin par */
 static void md_nvs_tick(void)
 {
     if (!md_motores_sin_par()) return;
@@ -181,7 +182,7 @@ static void md_nvs_tick(void)
     }
 }
 
-/* MATAR desde el hilo BLE (LB + RB): lo mismo que ESPACIO, sin pasar por el lazo. */
+/* MATAR desde el hilo BLE (LB + RB): lo mismo que ESPACIO, sin pasar por el lazo */
 extern "C" void mando_matar(void)
 {
     if (E->estado != EST_REPOSO) {
@@ -193,6 +194,7 @@ extern "C" void mando_matar(void)
     g_md_matar = g_md_matar + 1;
 }
 
+/* Cierra un tramo de conduccion */
 static void md_tramo_cerrar(void)
 {
     md_tramo_t *t = &s_tramo;
@@ -204,7 +206,7 @@ static void md_tramo_cerrar(void)
     s_tramo_abierto = false;
 }
 
-/* Tramos: empiezan cuando el stick pide algo y acaban 2 s despues de volver a 0. */
+/* Tramos: empiezan cuando el stick pide algo y acaban 2 s despues de volver a 0 */
 static void md_tramo_tick(int64_t ahora, float dt)
 {
     const bool pide = (E->md_v_obj != 0.0f || E->md_w_obj != 0.0f);
@@ -235,6 +237,7 @@ static void md_tramo_tick(int64_t ahora, float dt)
     else if (ahora - s_tramo_cero_desde >= (int64_t)MANDO_TRAMO_FIN_MS * 1000) md_tramo_cerrar();
 }
 
+/* Tecla !: vuelca los tramos de conduccion */
 static void md_volcar(void)
 {
     ESP_LOGW(TAG, "AUTO tiempos: fin ventana %.1f s, patas %.1f, erguido %.1f, g fin %.1f, EQUILIBRIO %.1f "
@@ -254,10 +257,9 @@ static void md_volcar(void)
     }
 }
 
-/* Teclas en modo mando. Devuelve true si la tecla sigue a tecla() (lo de siempre). */
+/* Teclas en modo mando */
 bool mando_filtrar_tecla(char c, int64_t ahora)
 {
-    /* Las teclas propias del mando valen en cualquier estado */
     if (c == '#' || c == '$') {
         if (!E->md_ble_on) { ESP_LOGW(TAG, "MANDO %c RECHAZADO: el BLE esta desactivado en este arranque", c); return false; }
         if (!md_motores_sin_par() || s_md == MD_MOTORES || s_md == MD_ENTRAR) {
@@ -296,13 +298,13 @@ bool mando_filtrar_tecla(char c, int64_t ahora)
     return false;
 }
 
+/* Maquina de estados del mando y del arranque autonomo (tarea de informe) */
 void mando_tick(int64_t ahora)
 {
     static int64_t t_prev = 0;
     const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / 1e6f;
     t_prev = ahora;
 
-    /* ---- Eventos del hilo BLE -> consola ---- */
     {
         uint8_t mac[6];
         char t[20];
@@ -324,7 +326,6 @@ void mando_tick(int64_t ahora)
     }
     md_nvs_tick();
 
-    /* ---- MATAR (LB+RB) ---- */
     static uint32_t matar_visto = 0;
     if (g_md_matar != matar_visto) {
         matar_visto = g_md_matar;
@@ -333,10 +334,9 @@ void mando_tick(int64_t ahora)
         if (s_md != MD_ABORTADO && s_md != MD_MANUAL && s_md != MD_VENTANA) md_cambiar(MD_CORTADO, ahora);
     }
 
-    /* ---- Foto del mando y stick ---- */
     mando_foto_t mf;
     mando_bp32_foto(&mf);
-    const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;      /* (B4) la conexion, no la edad */
+    const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;
     float nx = (float)mf.ax / 512.0f, ny = (float)mf.ay / 512.0f;
     if (nx > 1.0f) nx = 1.0f;
     if (nx < -1.0f) nx = -1.0f;
@@ -361,7 +361,6 @@ void mando_tick(int64_t ahora)
             }
         }
     }
-    /* Objetivos para el lazo (solo en QUIETO / CONDUCE) */
     float v_obj = 0.0f, w_obj = 0.0f;
     if (enlace && enganchado && (s_md == MD_QUIETO || s_md == MD_CONDUCE)) {
         v_obj = (float)MANDO_SIGNO_V * (-md_zona_muerta(ny)) * MANDO_V_MAX_M_S;
@@ -370,7 +369,6 @@ void mando_tick(int64_t ahora)
     E->md_v_obj = v_obj;
     E->md_w_obj = w_obj;
 
-    /* ---- Botones (flancos) ---- */
     static uint16_t b_prev = 0;
     const uint16_t b = enlace ? mf.botones : 0;
     const uint16_t pulsa = (uint16_t)(b & ~b_prev);
@@ -385,7 +383,6 @@ void mando_tick(int64_t ahora)
         t_stick = ahora;
         ESP_LOGI(TAG, "MANDO stick x %+.2f y %+.2f", (double)nx, (double)ny);
     }
-    /* Altura: X / Y / B, solo en QUIETO con las referencias a 0 desde hace >= 1 s */
     static int64_t ref0_desde = 0;
     if (fabsf(E->md_v_ref) < 1e-4f && fabsf(E->md_w_ref) < 1e-3f && v_obj == 0.0f && w_obj == 0.0f) {
         if (ref0_desde == 0) ref0_desde = ahora;
@@ -406,7 +403,6 @@ void mando_tick(int64_t ahora)
         }
     }
 
-    /* ---- BOOT de la placa ---- */
     static int64_t boot_desde = 0;
     static bool boot_hecho = false;
     if (gpio_get_level(BOOT_GPIO) == 0) {
@@ -428,7 +424,6 @@ void mando_tick(int64_t ahora)
         boot_desde = 0;
     }
 
-    /* ---- Maquina de estados ---- */
     const int64_t en_est = ahora - s_md_t_est;
     static int64_t erg_desde = 0, no_erg_desde = 0, q_t = 0, t_cada_s = 0, a_desde = 0;
     static int prep_paso = 0;
@@ -442,7 +437,7 @@ void mando_tick(int64_t ahora)
     switch (s_md) {
     case MD_VENTANA: {
         if (E->md_t_app_fin == 0) break;
-        if (s_md_t_est < E->md_t_app_fin) {               /* la ventana empieza en 'app_main termina' */
+        if (s_md_t_est < E->md_t_app_fin) {
             s_md_t_est = E->md_t_app_fin;
             s_md_err_enc0[0] = enc1.errores;
             s_md_err_enc0[1] = enc2.errores;
@@ -479,7 +474,6 @@ void mando_tick(int64_t ahora)
         break;
     }
     case MD_PREPARAR: {
-        /* paso 0: armar; 1: enganchar las patas o llevarlas a NOMINAL; 2: esperar a que lleguen */
         static int64_t t_paso = 0;
         if (en_est >= (int64_t)AUTO_PREPARAR_MAX_MS * 1000 + (int64_t)AUTO_ESPERA_PATAS_MS * 1000) {
             md_abortar("no se ha podido armar o llevar las patas a NOMINAL", ahora);
@@ -506,7 +500,6 @@ void mando_tick(int64_t ahora)
             ESP_LOGW(TAG, "AUTO paso s OK (NOMINAL)");
             ESP_LOGW(TAG, "AUTO paso r SALTADO (signos de EQ_SIGNO_INICIAL %+d %+d; sentido de la NVS coincide)",
                      EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1]);
-            /* theta0 sin e: lo mismo que hace la aceptacion de la e, con el de la tabla */
             E->eq_th0_gr = E->alt_th0[ALT_NOMINAL];
             E->eq_th0_ref = E->alt_th0[ALT_NOMINAL];
             E->eq_th0_ok = true;
@@ -517,7 +510,6 @@ void mando_tick(int64_t ahora)
         break;
     }
     case MD_ESPERA: {
-        /* (B9) A 1 s tambien aqui: vuelve a llevar las patas a NOMINAL y espera */
         if (b & MB_A) {
             if (a_desde == 0) a_desde = ahora;
             else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
@@ -530,7 +522,7 @@ void mando_tick(int64_t ahora)
         } else {
             a_desde = 0;
         }
-        if (E->estado != EST_ARMADO) break;               /* sin par mientras espera */
+        if (E->estado != EST_ARMADO) break;
         const bool emparejando = mando_bp32_emparejando();
         const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / 1e6f : 0.0f;
         if (cada_s)
@@ -560,8 +552,6 @@ void mando_tick(int64_t ahora)
         if (q_t == 0) {
             if (E->estado != EST_LAZO) { md_cambiar(MD_ESPERA, ahora); break; }
             if (!erg && no_erg_desde != 0 && (ahora - no_erg_desde) >= (int64_t)AUTO_PIERDE_ERGUIDO_MS * 1000) {
-                /* (B9) se ha caido mientras entraba: es un corte como otro cualquiera,
-                 * y se re-arma con A (antes volvia a esperar solo y A no hacia nada) */
                 ESP_LOGW(TAG, "AUTO: se ha caido antes de equilibrar: motores fuera -> CORTADO (A 1 s para re-armar)");
                 enviar(ORD_PARAR);
                 if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
@@ -600,7 +590,7 @@ void mando_tick(int64_t ahora)
             if (en_est > (int64_t)AUTO_Q_ESPERA_MS * 1000 && !E->ALR.activo) md_cambiar(MD_QUIETO, ahora);
         } else {
             const md_est_t e = (v_obj != 0.0f || w_obj != 0.0f) ? MD_CONDUCE : MD_QUIETO;
-            if (e != s_md) { s_md = e; s_md_t_est = ahora; }   /* sin linea: cambia cada vez que se toca el stick */
+            if (e != s_md) { s_md = e; s_md_t_est = ahora; }
         }
         break;
     case MD_CORTADO:
@@ -654,7 +644,7 @@ void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
              E->md_ble_on ? "on" : "OFF", (int)motivo);
 }
 
-/* (fase 21) el modulo recibe el estado compartido una vez, al principio de app_main */
+/* Recibe el estado compartido (desde app_main) */
 void vega_mando_iniciar(vega_estado_t *e)
 {
     E = e;

@@ -1,5 +1,5 @@
 #pragma once
-/* (fase 21) interfaz del modulo vega_lazo: lo que llaman los demas modulos y app_main. */
+/* VEGA lazo: interfaz de la tarea de control. */
 #include <stdint.h>
 #include <stdbool.h>
 #include "vega_config.h"

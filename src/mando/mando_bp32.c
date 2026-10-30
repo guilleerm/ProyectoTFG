@@ -1,21 +1,4 @@
-/* =============================================================================
- *  mando_bp32.c  —  (FASE 20) Plataforma propia de Bluepad32 para el robot VEGA
- * -----------------------------------------------------------------------------
- *  Bluepad32 5.0.0-beta0 (herramientas/traer_bluepad32.sh) sobre BTstack, con el
- *  controlador BLE de ESP-IDF en el nucleo 1 (CONFIG_BT_CTRL_PINNED_TO_CORE_1).
- *  Todo lo de este fichero que empieza por "bp_" corre en el HILO DE BTSTACK
- *  (tarea "bt", nucleo 1, prioridad 3: por debajo de la IMU (10) y del perro
- *  (11), por encima del informe (2)).
- *
- *  FILTRO DEL MANDO (comprobado en el codigo de Bluepad32): la "allowlist" de
- *  Bluepad32 solo se consulta en el camino BR/EDR (uni_bt_bredr.c:369), NO en el
- *  BLE, asi que con BLE no sirve para quedarse con un solo mando. Por eso el
- *  filtro es propio: on_device_discovered solo acepta la direccion guardada en la
- *  NVS del robot, salvo durante la ventana de emparejamiento (60 s), en la que
- *  acepta el primer mando de juego que anuncie.
- *
- *  NADA de ESP_LOG en bp_on_controller_data (llega a cada informe del mando).
- * ============================================================================= */
+/* VEGA mando: enlace BLE con el mando de Xbox (Bluepad32 + BTstack). */
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -29,15 +12,14 @@
 
 #include "mando_bp32.h"
 
-#define EMPAREJAR_MS   60000      /* ventana de emparejamiento */
+#define EMPAREJAR_MS   60000
 #define VIB_CORTA_MS   150
 #define VIB_LARGA_MS   600
 #define VIB_HUECO_MS   150
-#define VIB_FUERZA     128        /* intensidad media (0..255) */
+#define VIB_FUERZA     128
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
-/* ---- Estado compartido (bajo s_mux) ---- */
 static mando_foto_t s_foto;
 static volatile bool s_enlazado = false;
 static volatile bool s_emparejando = false;
@@ -48,11 +30,12 @@ static uint8_t  s_mac_nueva[6];
 static volatile bool s_mac_pendiente = false;
 static volatile bool s_borrado_pendiente = false;
 
-/* Cola de eventos para la consola (8 huecos; si se llena se pierde el mas nuevo) */
+/* Cola de eventos para la consola */
 typedef struct { int ev; uint8_t mac[6]; } evento_t;
 static evento_t s_ev[8];
 static int s_ev_lee = 0, s_ev_escribe = 0;
 
+/* Mete un evento del mando en la cola para la consola */
 static void poner_evento(int ev, const uint8_t *mac)
 {
     portENTER_CRITICAL(&s_mux);
@@ -65,7 +48,6 @@ static void poner_evento(int ev, const uint8_t *mac)
     portEXIT_CRITICAL(&s_mux);
 }
 
-/* ---- Peticiones de otras tareas al hilo BLE (bits + un solo registro) ---- */
 #define PET_EMPAREJAR (1u << 0)
 #define PET_OLVIDAR   (1u << 1)
 #define PET_VIBRAR    (1u << 2)
@@ -74,12 +56,12 @@ static volatile int s_vib_pedida = 0;
 static volatile bool s_reg_pendiente = false;
 static btstack_context_callback_registration_t s_reg;
 
-/* ---- Solo hilo BLE ---- */
 static uni_hid_device_t *s_dev = NULL;
 static btstack_timer_source_t s_t_emparejar;
 static btstack_timer_source_t s_t_vib;
 static int s_vib_quedan = 0, s_vib_dur = 0;
 
+/* Un paso del patron de vibracion */
 static void bp_vib_paso(btstack_timer_source_t *ts)
 {
     (void)ts;
@@ -95,6 +77,7 @@ static void bp_vib_paso(btstack_timer_source_t *ts)
     }
 }
 
+/* Empieza un patron de vibracion */
 static void bp_vibrar(int patron)
 {
     switch (patron) {
@@ -109,6 +92,7 @@ static void bp_vibrar(int patron)
     bp_vib_paso(NULL);
 }
 
+/* Cierra la ventana de emparejamiento */
 static void bp_fin_emparejar(btstack_timer_source_t *ts)
 {
     (void)ts;
@@ -118,6 +102,7 @@ static void bp_fin_emparejar(btstack_timer_source_t *ts)
     }
 }
 
+/* Atiende en el hilo BLE las peticiones de otras tareas */
 static void bp_peticiones(void *ctx)
 {
     (void)ctx;
@@ -129,8 +114,6 @@ static void bp_peticiones(void *ctx)
     portEXIT_CRITICAL(&s_mux);
 
     if (p & PET_OLVIDAR) {
-        /* Se olvida: la direccion propia (main.cpp borra la NVS) y las claves de BTstack.
-         * Solo se pide con los motores sin par (lo comprueba main.cpp). */
         if (s_dev != NULL) uni_hid_device_disconnect(s_dev);
         uni_bt_del_keys_unsafe();
         portENTER_CRITICAL(&s_mux);
@@ -150,6 +133,7 @@ static void bp_peticiones(void *ctx)
     if (p & PET_VIBRAR) bp_vibrar(vib);
 }
 
+/* Pide algo al hilo BLE */
 static void pedir(uint32_t bit)
 {
     bool registrar = false;
@@ -164,17 +148,16 @@ static void pedir(uint32_t bit)
     }
 }
 
-/* ---- Callbacks de la plataforma ---- */
+/* Callbacks de la plataforma Bluepad32 */
 static void bp_init(int argc, const char **argv) { (void)argc; (void)argv; }
 
+/* Bluepad32 listo: empieza a buscar el mando */
 static void bp_on_init_complete(void)
 {
-    /* NO se borran las claves aqui (el ejemplo de Bluepad32 lo hace: borraria el
-     * emparejamiento en cada arranque y escribiria la flash). Se escanea siempre:
-     * el filtro de on_device_discovered decide a quien se conecta. */
     uni_bt_start_scanning_and_autoconnect_unsafe();
 }
 
+/* Si la direccion es la del mando emparejado */
 static bool es_el_nuestro(const uint8_t *addr)
 {
     bool ok;
@@ -184,6 +167,7 @@ static bool es_el_nuestro(const uint8_t *addr)
     return ok;
 }
 
+/* Dispositivo visto: solo se acepta el emparejado (o cualquiera al emparejar) */
 static uni_error_t bp_on_device_discovered(bd_addr_t addr, const char *name, uint16_t cod, uint8_t rssi)
 {
     (void)name; (void)rssi;
@@ -195,8 +179,10 @@ static uni_error_t bp_on_device_discovered(bd_addr_t addr, const char *name, uin
     return UNI_ERROR_IGNORE_DEVICE;
 }
 
+/* Mando conectado */
 static void bp_on_device_connected(uni_hid_device_t *d) { (void)d; }
 
+/* Mando desconectado: el enlace cae al momento */
 static void bp_on_device_disconnected(uni_hid_device_t *d)
 {
     if (d == s_dev) {
@@ -208,26 +194,18 @@ static void bp_on_device_disconnected(uni_hid_device_t *d)
     }
 }
 
-/* (B4, 30/10/2026) El mando de Xbox por BLE solo manda informe cuando algo
- * cambia: con el stick quieto pasan segundos sin informes (hasta 80 s medidos),
- * asi que la "edad de la foto" no sirve para saber si el enlace vive. Lo que
- * dice que el enlace se ha perdido es la DESCONEXION: al apagar el mando llega
- * en el acto; si la senal se corta sin aviso, llega al vencer el "supervision
- * timeout" de la conexion BLE. Se le pide al mando 500 ms (50 x 10 ms), con
- * intervalo de 7,5-15 ms y latencia 0. El mando puede no aceptarlo: el tiempo
- * real se mide quitando las pilas al mando conduciendo. */
+/* Pide un supervision timeout de 500 ms al mando */
 static void bp_pedir_parametros(uni_hid_device_t *d)
 {
     (void)gap_update_connection_parameters(d->conn.handle, 6, 12, 0, 50);
 }
 
+/* Mando listo: pide los parametros de conexion */
 static uni_error_t bp_on_device_ready(uni_hid_device_t *d)
 {
-    if (s_dev != NULL) return UNI_ERROR_IGNORE_DEVICE;          /* ya hay uno */
+    if (s_dev != NULL) return UNI_ERROR_IGNORE_DEVICE;
     if (!es_el_nuestro(d->conn.btaddr)) {
         if (!s_emparejando) { poner_evento(ME_RECHAZADO, d->conn.btaddr); return UNI_ERROR_IGNORE_DEVICE; }
-        /* Emparejado: la direccion nueva queda en RAM; main.cpp la graba en la NVS
-         * cuando los motores esten sin par. */
         portENTER_CRITICAL(&s_mux);
         memcpy(s_mac, d->conn.btaddr, 6);
         memcpy(s_mac_nueva, d->conn.btaddr, 6);
@@ -251,6 +229,7 @@ static uni_error_t bp_on_device_ready(uni_hid_device_t *d)
     return UNI_ERROR_SUCCESS;
 }
 
+/* Informe del mando: guarda stick y botones; LB+RB mata */
 static void bp_on_controller_data(uni_hid_device_t *d, uni_controller_t *ctl)
 {
     if (d != s_dev || ctl->klass != UNI_CONTROLLER_CLASS_GAMEPAD) return;
@@ -281,15 +260,15 @@ static void bp_on_controller_data(uni_hid_device_t *d, uni_controller_t *ctl)
     s_foto.n++;
     portEXIT_CRITICAL(&s_mux);
 
-    /* MATAR: LB y RB a la vez en el mismo informe. Lo hace el hilo BLE por su
-     * cuenta, sin pasar por el lazo (mando_matar baja los EN como ESPACIO). */
     static bool matar_prev = false;
     const bool matar = (b & (MB_LB | MB_RB)) == (MB_LB | MB_RB);
-    if (matar && !matar_prev) mando_matar();          /* una vez por pulsacion (no en cada informe) */
+    if (matar && !matar_prev) mando_matar();
     matar_prev = matar;
 }
 
+/* Sin propiedades */
 static const uni_property_t *bp_get_property(uni_property_idx_t idx) { (void)idx; return NULL; }
+/* Sin eventos fuera de banda */
 static void bp_on_oob_event(uni_platform_oob_event_t event, void *data) { (void)event; (void)data; }
 
 static struct uni_platform s_plataforma = {
@@ -308,8 +287,7 @@ static struct uni_platform s_plataforma = {
     .register_console_cmds = NULL,
 };
 
-/* Tarea BLE: el orden es el de main.c del ejemplo de Bluepad32, sin btstack_stdio_init()
- * (el USB es el teclado del robot). btstack_run_loop_execute() no vuelve. */
+/* Tarea BLE: arranca BTstack y Bluepad32 y corre su bucle */
 static void tarea_bt(void *arg)
 {
     (void)arg;
@@ -320,12 +298,13 @@ static void tarea_bt(void *arg)
     vTaskDelete(NULL);
 }
 
-/* ---- API para main.cpp ---- */
+/* Crea la tarea BLE */
 void mando_bp32_arrancar(void)
 {
     xTaskCreatePinnedToCore(tarea_bt, "bt", 8192, NULL, 3, NULL, 1);
 }
 
+/* Ultima foto del mando */
 void mando_bp32_foto(mando_foto_t *f)
 {
     portENTER_CRITICAL(&s_mux);
@@ -333,10 +312,15 @@ void mando_bp32_foto(mando_foto_t *f)
     portEXIT_CRITICAL(&s_mux);
 }
 
+/* Si hay un mando conectado */
 bool mando_bp32_enlazado(void)   { return s_enlazado; }
+/* Si la ventana de emparejamiento esta abierta */
 bool mando_bp32_emparejando(void) { return s_emparejando; }
+/* Abre la ventana de emparejamiento (tecla #) */
 void mando_bp32_emparejar(void)  { pedir(PET_EMPAREJAR); }
+/* Olvida el mando emparejado (tecla $) */
 void mando_bp32_olvidar(void)    { pedir(PET_OLVIDAR); }
+/* Pide un patron de vibracion */
 void mando_bp32_vibrar(int patron)
 {
     portENTER_CRITICAL(&s_mux);
@@ -345,6 +329,7 @@ void mando_bp32_vibrar(int patron)
     pedir(PET_VIBRAR);
 }
 
+/* Mayor hueco entre informes en la ultima ventana (ms) */
 uint32_t mando_bp32_gap_ventana_ms(void)
 {
     portENTER_CRITICAL(&s_mux);
@@ -354,6 +339,7 @@ uint32_t mando_bp32_gap_ventana_ms(void)
     return g / 1000u;
 }
 
+/* Mayor hueco entre informes desde el arranque (ms) */
 uint32_t mando_bp32_gap_total_ms(void)
 {
     portENTER_CRITICAL(&s_mux);
@@ -362,6 +348,7 @@ uint32_t mando_bp32_gap_total_ms(void)
     return g / 1000u;
 }
 
+/* Fija la direccion del mando emparejado */
 void mando_bp32_poner_mac(const uint8_t mac[6], bool valida)
 {
     portENTER_CRITICAL(&s_mux);
@@ -370,6 +357,7 @@ void mando_bp32_poner_mac(const uint8_t mac[6], bool valida)
     portEXIT_CRITICAL(&s_mux);
 }
 
+/* Si hay una direccion nueva para grabar en la NVS */
 bool mando_bp32_mac_pendiente(uint8_t mac[6])
 {
     bool p;
@@ -379,10 +367,14 @@ bool mando_bp32_mac_pendiente(uint8_t mac[6])
     portEXIT_CRITICAL(&s_mux);
     return p;
 }
+/* Confirma que la direccion ya esta en la NVS */
 void mando_bp32_mac_grabada(void) { s_mac_pendiente = false; }
+/* Si hay que borrar la direccion de la NVS */
 bool mando_bp32_borrado_pendiente(void) { return s_borrado_pendiente; }
+/* Confirma el borrado de la NVS */
 void mando_bp32_borrado_hecho(void) { s_borrado_pendiente = false; }
 
+/* Saca el siguiente evento del mando para la consola */
 int mando_bp32_evento(uint8_t mac[6])
 {
     int ev = ME_NADA;

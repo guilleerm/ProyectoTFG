@@ -1,5 +1,5 @@
 #pragma once
-/* (fase 21) interfaz del modulo vega_hw: lo que llaman los demas modulos y app_main. */
+/* VEGA hw: interfaz del hardware. */
 #include <stdint.h>
 #include <stdbool.h>
 #include "vega_config.h"
@@ -16,13 +16,13 @@ class AS5600Seguro : public AS5600 {
 public:
     AS5600Seguro(i2c_port_t p, gpio_num_t scl, gpio_num_t sda, int indice) : AS5600(p, scl, sda), idx(indice) {}
 
-    float getSensorAngle() override;      /* (fase 21) definida en vega_hw.cpp, mismo cuerpo */
+    float getSensorAngle() override;
 
-    volatile uint32_t errores = 0;         /* fallos de I2C desde el arranque */
-    volatile uint32_t seguidos = 0;        /* fallos seguidos (para el corte) */
-    volatile uint32_t lecturas = 0;        /* lecturas buenas+fallidas desde el arranque */
+    volatile uint32_t errores = 0;
+    volatile uint32_t seguidos = 0;
+    volatile uint32_t lecturas = 0;
     volatile uint32_t us_lectura = 0;      /* lo que duro LA ULTIMA lectura (us) */
-    volatile float    ultimo_crudo = 0.0f; /* (robot) ultimo angulo SIN corregir, [0, 2pi) */
+    volatile float    ultimo_crudo = 0.0f;
 
 private:
     const int idx;

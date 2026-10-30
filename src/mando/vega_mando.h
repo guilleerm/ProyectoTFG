@@ -1,5 +1,5 @@
 #pragma once
-/* (fase 21) interfaz del modulo vega_mando: lo que llaman los demas modulos y app_main. */
+/* VEGA mando: interfaz de la maquina del mando. */
 #include <stdint.h>
 #include <stdbool.h>
 #include "vega_config.h"

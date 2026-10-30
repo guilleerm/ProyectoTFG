@@ -1,5 +1,5 @@
 #pragma once
-/* (fase 21) interfaz del modulo vega_ui: lo que llaman los demas modulos y app_main. */
+/* VEGA ui: interfaz de la consola. */
 #include <stdint.h>
 #include <stdbool.h>
 #include "vega_config.h"
