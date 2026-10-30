@@ -10,7 +10,10 @@
 # OJO: el tamano fisico del chip no se ha sondeado todavia (la placa no estaba
 # conectada). Para confirmarlo: `pio run -t upload` imprime "Flash size: X MB" al
 # flashear, o con `esptool.py -p /dev/ttyACM0 flash_id`.
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+# (fase 21, 30/10/2026) La flash REAL es de 16 MB: `esptool flash_id` -> "Detected flash size: 16MB"
+# (y el respaldo completo de la fase 20 leyo 16 MB enteros). Se corrige el 8 MB de arriba;
+# la tabla de particiones (particiones_mando.csv) no cambia.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 
 # ---------------------------------------------------------------------------------------
 # Tick de FreeRTOS a 1000 Hz (1 tick = 1 ms). Antes: 100 Hz (1 tick = 10 ms).
