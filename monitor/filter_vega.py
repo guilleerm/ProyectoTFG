@@ -853,6 +853,20 @@ class VegaBanco(DeviceMonitorFilterBase):
                    "g y luego q" if corte else "q", self._fin15(l, rms) + self._fin16(l) + self._fin17(l) + self._fin18(l)
                    + self._fin19(l)))
 
+    def _fase20(self, l):
+        """Lineas nuevas de la fase 20: mando Bluetooth y arranque autonomo."""
+        # Banner de arranque autonomo
+        m = re.search(r"FASE 20 MANDO \| (.*)$", l)
+        if m:
+            return "[..] FASE 20: " + m.group(1)
+        # Comandos Bluetooth MOT
+        if re.match(r"MOT: ", l):
+            return "[..] MOT: " + re.search(r"MOT: (.+)", l).group(1)
+        # Autonomous boot message
+        if re.match(r"W \(.*\) robot: ARRANQUE DE PRODUCCION con lo LEIDO DE LA NVS", l):
+            return "[..] ARRANQUE DE PRODUCCION (con lo LEIDO DE LA NVS): " + re.search(r"init\(\).*", l).group(0)
+        return None
+
     def _fin15(self, l, rms):
         """(fase 15) tasa y retardo de la tirada, y si cumple el rms de 1 gr."""
         m = re.search(r"\| imu (\d+) Hz \| muestra max ([\d.]+) ms \| lat max (\d+) us \| auto-th0 ([\d.]+)", l)
