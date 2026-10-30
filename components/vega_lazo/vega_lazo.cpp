@@ -275,7 +275,6 @@ static void gir_pasada(int64_t ahora, float e, float psi, float err, float u, fl
 
 /* ===================== (FASE 19) La altura: rampa, tabla y seguimiento =====
  * Cabecera A2-A5. Todo esto lo llama SOLO la tarea del lazo. */
-static int servo_us_limitado(int i, int us);   /* (mas abajo, con el LEDC) */
 
 /* theta calculado de la pata L para unos us: sirve para ordenar posturas */
 static float alt_theta_L(int us)

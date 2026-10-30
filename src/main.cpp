@@ -689,14 +689,22 @@ static_assert(configTICK_RATE_HZ >= 1000,
               "fase 12: CONFIG_FREERTOS_HZ tiene que ser 1000 (sdkconfig, commit f2fc35f)");
 
 static const char *TAG = "robot";
-#include "../components/vega_config/include/vega_config.h"
-#include "../components/vega_config/include/vega_tipos.h"
-#include "../components/vega_config/include/vega_estado.h"
+#include "vega_config.h"
+#include "vega_tipos.h"
+#include "vega_estado.h"
+#include "vega_hw.h"
 static vega_estado_t s_estado;
 static vega_estado_t *const E = &s_estado;
+/* (fase 21) objetos del hardware que usa esta unidad (enlazados a los de vega_hw) */
+static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
+static BLDCDriver3PWM *const DRV[2] = { vega_hw_driver(0), vega_hw_driver(1) };
+static AS5600Seguro *const ENC[2] = { vega_hw_encoder(0), vega_hw_encoder(1) };
+static BLDCMotor &motor1 = *vega_hw_motor(0);
+static BLDCMotor &motor2 = *vega_hw_motor(1);
+static AS5600Seguro &enc1 = *vega_hw_encoder(0);
+static AS5600Seguro &enc2 = *vega_hw_encoder(1);
+/* (fin de los objetos del hardware) */
 /* (fase 21) prototipos de las funciones que siguen en esta unidad (cada una se va con su modulo) */
-static float lut_error(int i, float a);
-static const char *nombre_reset(esp_reset_reason_t r);
 static const char *nombre_sentido(int s);
 static const char *texto_corte(uint8_t m);
 static const char *nombre_corte(uint8_t m);
@@ -704,16 +712,6 @@ static const char *texto_eq_motivo(uint8_t m);
 static const char *texto_eq_rechazo(uint8_t m);
 static const char *texto_rechazo(uint8_t m);
 static void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor);
-static void fijar_uq_max(BLDCMotor *m, float uq);
-static uint32_t crc_prod(const nvs_prod_t *d);
-static bool prod_valido(const nvs_prod_t *d, const char **motivo);
-static void nvs_arranque(void);
-static void nvs_marcha(uint8_t v);
-static esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2]);
-static esp_err_t grabar_nvs_produccion(void);
-static esp_err_t borrar_nvs_produccion(void);
-static void eq_foto(eq_imu_t *f);
-static uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora);
 static float pos_kxd_critico(float kx_gr_cm);
 static float pos_kxd_actual(void);
 static float pos_kxd_como_kv(void);
@@ -756,29 +754,9 @@ static void arrancar_produccion(void);
 static void calibrar(int m);
 static void linealidad(int m);
 static void medir_tabla(int m);
-static esp_err_t grabar_tablas(void);
 static void aplicar_orden(orden_t o, int64_t *t_pico_us);
 static void tarea_lazo(void *arg);
-static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent);
-static int64_t imu_hora_muestra(const sh2_SensorEvent_t *pEvent, int64_t t_llegada);
-static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent);
-static bool imu_robot(imu_robot_t *r);
-static void drain_pending_reports(bool medir);
-static void eq_foto_publicar(void);
-static void imu_aplicar_tasa(int idx);
-static void tarea_imu(void *arg);
 static void tarea_perro(void *arg);
-static void vigilante_tanda(void);
-static void tarea_vigilante(void *arg);
-static uint32_t us_a_duty(int us);
-static float duty_a_us(uint32_t d);
-static int servo_us_limitado(int i, int us);
-static float servo_theta_de_us(int i, int us);
-static bool servo_ledc_init(void);
-static void servo_aplicar(int i);
-static void servo_control_tick(void);
-static bool adc_init(void);
-static float bat_volts(bat_lectura_t *l);
 static void recoger_ventana(vent_t *v, uint32_t *pasadas);
 static void recoger_imu(imu_est_t *d);
 static void resumen(const char *quien, uint32_t segundos);
@@ -818,8 +796,6 @@ static void md_linea_c(uint32_t n, esp_reset_reason_t motivo);
 static void leer_teclado(void);
 static void tarea_informe(void *arg);
 static bool teclado_init(void);
-static void preparar_vigilante(void);
-#include "../components/vega_hw/vega_hw.cpp"
 #include "../components/vega_lazo/vega_lazo.cpp"
 #include "../components/vega_mando/vega_mando.cpp"
 #include "../components/vega_ui/vega_ui.cpp"
@@ -828,6 +804,9 @@ static RTC_NOINIT_ATTR uint32_t s_rtc_anomalos;
 
 extern "C" void app_main(void)
 {
+    /* (fase 21) cada modulo recibe el estado compartido antes de que corra nada */
+    vega_hw_iniciar(&s_estado);
+
     esp_chip_info_t chip;
     esp_chip_info(&chip);
     const esp_reset_reason_t motivo = esp_reset_reason();

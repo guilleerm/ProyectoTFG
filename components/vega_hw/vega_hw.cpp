@@ -1,3 +1,62 @@
+/* ---- (fase 21) pegamento del modulo vega_hw: includes, etiqueta, estado compartido, prototipos ---- */
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/ledc.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"           /* (fase 20) RTC_NOINIT_ATTR: guardian de reinicios */
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"      /* (fase 20) heap interno minimo en la linea C */
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_rom_crc.h"        /* esp_rom_crc32_le: CRC de los datos de la NVS */
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "i2c_bus.h"            /* i2c_bus_create: handle del bus para el vigilante */
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "esp_simplefoc.h"      /* BLDCMotor, BLDCDriver3PWM, AS5600, Print */
+extern "C" {
+#include "bno08x_hal_spi.h"     /* hal SPI del BNO085 (fase 7) */
+#include "sh2.h"
+#include "sh2_err.h"
+#include "sh2_SensorValue.h"
+#include "shtp.h"               /* SHTP_BAD_SN (6): evento de transporte */
+}
+
+#include "vega_config.h"
+#include "vega_tipos.h"
+#include "vega_estado.h"
+#include "vega_hw.h"
+
+static const char *TAG = "robot";   /* la misma etiqueta en todo el programa: es la de las lineas de evidencia */
+static vega_estado_t *E = NULL;        /* estado compartido: lo fija vega_hw_iniciar() al principio de app_main */
+
+/* funciones privadas del modulo (definidas mas abajo) */
+static float lut_error(int i, float a);
+static uint32_t crc_prod(const nvs_prod_t *d);
+static bool prod_valido(const nvs_prod_t *d, const char **motivo);
+static int64_t imu_hora_muestra(const sh2_SensorEvent_t *pEvent, int64_t t_llegada);
+static void drain_pending_reports(bool medir);
+static void eq_foto_publicar(void);
+static void imu_aplicar_tasa(int idx);
+static void vigilante_tanda(void);
+static uint32_t us_a_duty(int us);
+/* ---- fin del pegamento ---- */
+
 
 static float lut_error(int i, float a)       /* a en [0, 2pi) */
 {
@@ -10,46 +69,32 @@ static float lut_error(int i, float a)       /* a en [0, 2pi) */
     return E->lut[i][k0] * (1.0f - w) + E->lut[i][k1] * w;
 }
 
-class AS5600Seguro : public AS5600 {
-public:
-    AS5600Seguro(i2c_port_t p, gpio_num_t scl, gpio_num_t sda, int indice) : AS5600(p, scl, sda), idx(indice) {}
+/* (fase 21) la clase AS5600Seguro se declara en vega_hw.h; aqui su metodo con cuerpo */
+float AS5600Seguro::getSensorAngle()
+{
+    const int64_t t0 = esp_timer_get_time();
+    float a = AS5600::getSensorAngle();
+    const int64_t t1 = esp_timer_get_time();
 
-    float getSensorAngle() override
-    {
-        const int64_t t0 = esp_timer_get_time();
-        float a = AS5600::getSensorAngle();
-        const int64_t t1 = esp_timer_get_time();
+    us_lectura = (uint32_t)(t1 - t0);
+    lecturas   = lecturas + 1;
 
-        us_lectura = (uint32_t)(t1 - t0);
-        lecturas   = lecturas + 1;
-
-        if (a < 0.0f) {                    /* la clase devuelve -1 si falla el I2C */
-            errores  = errores + 1;        /* sin ++: C++20 lo desaconseja en volatile */
-            seguidos = seguidos + 1;
-            return ultimo_angulo;          /* el ultimo bueno: no es un salto de vuelta */
-        }
-        seguidos = 0;
-        ultimo_crudo = a;
-        if (E->lut_on[idx] && !E->lut_crudo) {          /* (robot) correccion de la tabla */
-            a -= lut_error(idx, a);
-            const float dos_pi = 2.0f * (float)M_PI;
-            if (a < 0.0f)    a += dos_pi;
-            if (a >= dos_pi) a -= dos_pi;
-        }
-        ultimo_angulo = a;
-        return a;
+    if (a < 0.0f) {                    /* la clase devuelve -1 si falla el I2C */
+        errores  = errores + 1;        /* sin ++: C++20 lo desaconseja en volatile */
+        seguidos = seguidos + 1;
+        return ultimo_angulo;          /* el ultimo bueno: no es un salto de vuelta */
     }
-
-    volatile uint32_t errores = 0;         /* fallos de I2C desde el arranque */
-    volatile uint32_t seguidos = 0;        /* fallos seguidos (para el corte) */
-    volatile uint32_t lecturas = 0;        /* lecturas buenas+fallidas desde el arranque */
-    volatile uint32_t us_lectura = 0;      /* lo que duro LA ULTIMA lectura (us) */
-    volatile float    ultimo_crudo = 0.0f; /* (robot) ultimo angulo SIN corregir, [0, 2pi) */
-
-private:
-    const int idx;
-    float ultimo_angulo = 0.0f;
-};
+    seguidos = 0;
+    ultimo_crudo = a;
+    if (E->lut_on[idx] && !E->lut_crudo) {          /* (robot) correccion de la tabla */
+        a -= lut_error(idx, a);
+        const float dos_pi = 2.0f * (float)M_PI;
+        if (a < 0.0f)    a += dos_pi;
+        if (a >= dos_pi) a -= dos_pi;
+    }
+    ultimo_angulo = a;
+    return a;
+}
 
 static BLDCDriver3PWM driver1(7, 6, 5, 4);       /* (IN1, IN2, IN3, EN) */
 static BLDCDriver3PWM driver2(18, 17, 16, 15);
@@ -80,7 +125,7 @@ static int   g_imu_rv_cal = 0;
 
 /* ========================= Utilidades ==================================== */
 
-static const char *nombre_reset(esp_reset_reason_t r)
+const char *nombre_reset(esp_reset_reason_t r)
 {
     switch (r) {
     case ESP_RST_UNKNOWN:    return "UNKNOWN";
@@ -104,7 +149,7 @@ static const char *nombre_reset(esp_reset_reason_t r)
 }
 
 /* Limite de Uq en lazo cerrado: hay que tocar LOS DOS (trampa c de la cabecera) */
-static void fijar_uq_max(BLDCMotor *m, float uq)
+void fijar_uq_max(BLDCMotor *m, float uq)
 {
     m->voltage_limit      = uq;
     m->PID_velocity.limit = uq;
@@ -136,7 +181,7 @@ static bool prod_valido(const nvs_prod_t *d, const char **motivo)
  * (y pone a 0) la marca del ultimo apagado. Si la NVS no arranca NO se borra
  * nada (el ejemplo de ESP-IDF borra la particion; aqui eso destruiria el dato
  * que se quiere demostrar): se dice y 'g' queda bloqueado. */
-static void nvs_arranque(void)
+void nvs_arranque(void)
 {
     esp_err_t r = nvs_flash_init();
     if (r != ESP_OK) {
@@ -192,7 +237,7 @@ static void nvs_arranque(void)
 /* Marca "en_marcha". SOLO se llama con los motores DESHABILITADOS: escribir
  * la flash para la cache de los dos nucleos unos ms (con el lazo cerrado eso
  * seria una pasada larga). Si el valor no cambia, no escribe. */
-static void nvs_marcha(uint8_t v)
+void nvs_marcha(uint8_t v)
 {
     if (!g_nvs_ok || v == g_marcha_nvs) return;
     nvs_handle_t h;
@@ -204,7 +249,7 @@ static void nvs_marcha(uint8_t v)
 /* Tecla n: graba los valores medidos en la fase 10; tecla k (robot): graba
  * los que acaba de medir 'c'. Los dos los RELEEN para comprobarlos (lo que
  * queda en g_prod_nvs es lo releido, no lo escrito). */
-static esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2])
+esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2])
 {
     if (!g_nvs_ok) return ESP_ERR_INVALID_STATE;
     nvs_prod_t d;
@@ -231,13 +276,13 @@ static esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2]
     return r;
 }
 
-static esp_err_t grabar_nvs_produccion(void)
+esp_err_t grabar_nvs_produccion(void)
 {
     return grabar_nvs_valores(CERO_MEDIDO_FASE10, SENTIDO_MEDIDO_FASE10);
 }
 
 /* Tecla N: borra SOLO los datos de produccion (el contador de arranques se queda). */
-static esp_err_t borrar_nvs_produccion(void)
+esp_err_t borrar_nvs_produccion(void)
 {
     if (!g_nvs_ok) return ESP_ERR_INVALID_STATE;
     nvs_handle_t h;
@@ -254,7 +299,7 @@ static esp_err_t borrar_nvs_produccion(void)
 /* ===================== (FASE 14) Modo equilibrio: utilidades ============== */
 
 /* Copia de la foto de la IMU (la deja la tarea de la IMU; aqui solo se lee). */
-static void eq_foto(eq_imu_t *f)
+void eq_foto(eq_imu_t *f)
 {
     portENTER_CRITICAL(&E->mux_imu);
     *f = g_eq_imu;
@@ -265,7 +310,7 @@ static void eq_foto(eq_imu_t *f)
  * usa la ley (vector de rotacion para el pitch, giroscopo para gy). Sin
  * giroscopo (t_gyro_us = 0) sale enorme: corte / rechazo, que es lo que
  * toca, porque sin gy la ley no tiene su termino derivativo. */
-static uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
+uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
 {
     const int64_t t_viejo = (f->t_rv_us < f->t_gyro_us) ? f->t_rv_us : f->t_gyro_us;
     int64_t e = ahora - t_viejo;
@@ -274,7 +319,7 @@ static uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
     return (uint32_t)e;
 }
 
-static esp_err_t grabar_tablas(void)
+esp_err_t grabar_tablas(void)
 {
     nvs_handle_t h;
     esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
@@ -288,7 +333,7 @@ static esp_err_t grabar_tablas(void)
 
 /* ====================== TAREA DE LA IMU (nucleo 1) ====================== */
 
-static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
+void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
 {
     (void)cookie;
     switch (pEvent->eventId) {
@@ -339,7 +384,7 @@ static int64_t imu_hora_muestra(const sh2_SensorEvent_t *pEvent, int64_t t_llega
     return t_llegada - (int64_t)edad;
 }
 
-static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
+void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
 {
     (void)cookie;
     sh2_SensorValue_t v;
@@ -395,7 +440,7 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     portEXIT_CRITICAL(&E->mux_imu);
 }
 
-static bool imu_robot(imu_robot_t *r)
+bool imu_robot(imu_robot_t *r)
 {
     float w0, i0, j0, k0, gxs, gys, gz;
     bool ok;
@@ -523,7 +568,7 @@ static void imu_aplicar_tasa(int idx)
     }
 }
 
-static void tarea_imu(void *arg)
+void tarea_imu(void *arg)
 {
     (void)arg;
     bno08x_hal_spi_set_int_task(xTaskGetCurrentTaskHandle());
@@ -563,7 +608,7 @@ static void vigilante_tanda(void)
     E->vig_tandas = E->vig_tandas + 1;
 }
 
-static void tarea_vigilante(void *arg)
+void tarea_vigilante(void *arg)
 {
     (void)arg;
     for (;;) {
@@ -576,11 +621,11 @@ static void tarea_vigilante(void *arg)
 
 /* ---- Servos ---- */
 static uint32_t us_a_duty(int us)      { return (uint32_t)lroundf((float)us * SERVO_CUENTAS / SERVO_PERIODO_US); }
-static float    duty_a_us(uint32_t d)  { return (float)d * SERVO_PERIODO_US / SERVO_CUENTAS; }
+float    duty_a_us(uint32_t d)  { return (float)d * SERVO_PERIODO_US / SERVO_CUENTAS; }
 
 /* (robot) Todo pulso que sale hacia una pata pasa por aqui: nunca fuera de
  * [min, max] de SU pata (R1 de la cabecera). */
-static int servo_us_limitado(int i, int us)
+int servo_us_limitado(int i, int us)
 {
     if (us < SERVO_MIN_US[i]) us = SERVO_MIN_US[i];
     if (us > SERVO_MAX_US[i]) us = SERVO_MAX_US[i];
@@ -590,12 +635,12 @@ static int servo_us_limitado(int i, int us)
 /* theta (convenio del CAD, grados) que corresponde a un pulso, con el ancla
  * 1500 us = -55 grados y la pendiente de la fase 8. Es CALCULADO: ningun
  * theta del robot montado se ha medido con transportador. */
-static float servo_theta_de_us(int i, int us)
+float servo_theta_de_us(int i, int us)
 {
     return SERVO_ANCLA_THETA + ((float)us - SERVO_ANCLA_US) / ((float)SERVO_SIGNO[i] * SERVO_US_POR_GRADO[i]);
 }
 
-static bool servo_ledc_init(void)
+bool servo_ledc_init(void)
 {
     ledc_timer_config_t t = {};
     t.speed_mode      = SERVO_MODO;
@@ -626,7 +671,7 @@ static bool servo_ledc_init(void)
     return true;
 }
 
-static void servo_aplicar(int i)
+void servo_aplicar(int i)
 {
     servo_est_t *e = &E->SERVO_EST[i];
     if (e->activo) e->actual_us = servo_us_limitado(i, e->actual_us);   /* (robot) cinturon y tirantes */
@@ -644,7 +689,7 @@ static void servo_aplicar(int i)
 
 /* Un tick de control de 10 ms: rampa del barrido lento, o salto directo en el
  * rapido. El LEDC sigue emitiendo a 300 Hz por su cuenta. */
-static void servo_control_tick(void)
+void servo_control_tick(void)
 {
     for (int i = 0; i < 2; i++) {
         servo_est_t *e = &E->SERVO_EST[i];
@@ -674,7 +719,7 @@ static void servo_control_tick(void)
 }
 
 /* ---- Divisor de bateria ---- */
-static bool adc_init(void)
+bool adc_init(void)
 {
     adc_oneshot_unit_init_cfg_t unit = {};
     unit.unit_id = ADC_UNIT_1;
@@ -695,7 +740,7 @@ static bool adc_init(void)
     return true;
 }
 
-static float bat_volts(bat_lectura_t *l)
+float bat_volts(bat_lectura_t *l)
 {
     long acc = 0;
     l->n_ok = 0; l->raw_min = ADC_RAW_MAX; l->raw_max = 0;
@@ -731,7 +776,7 @@ static float bat_volts(bat_lectura_t *l)
  * abierto pone a 0 la cuenta de dispositivos y crea otro mutex; es inocuo
  * mientras nadie llame a deinit()/i2c_bus_delete(). En la fase 12 ya NO se
  * barre el bus con este handle (punto 5 de la cabecera). */
-static void preparar_vigilante(void)
+void preparar_vigilante(void)
 {
     for (int b = 0; b < 2; b++) {
         const i2c_port_t puerto = (b == 0) ? I2C_NUM_0 : I2C_NUM_1;
@@ -752,4 +797,15 @@ static void preparar_vigilante(void)
         ESP_LOGI(TAG, "bus %d (ENC%d) listo para el vigilante: %s", b, b + 1,
                  g_bus_master[b] ? "handle del driver nuevo OK" : "SIN handle");
     }
+}
+
+/* (fase 21) los demas modulos usan los MISMOS objetos (MOT[i], ENC[i], DRV[i]) a traves de estas tres */
+BLDCMotor      *vega_hw_motor(int i)   { return MOT[i]; }
+BLDCDriver3PWM *vega_hw_driver(int i)  { return DRV[i]; }
+AS5600Seguro   *vega_hw_encoder(int i) { return ENC[i]; }
+
+/* (fase 21) el modulo recibe el estado compartido una vez, al principio de app_main */
+void vega_hw_iniciar(vega_estado_t *e)
+{
+    E = e;
 }
