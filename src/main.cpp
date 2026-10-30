@@ -1655,7 +1655,10 @@ static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0, 0.0f, 0.0f,
  * la foto del mando, hace las rampas, mueve x_ref y el rumbo de referencia, y
  * deja sus valores para la linea C. En MANUAL nada de esto actua: la ley es la
  * de la fase 19 al pie de la letra. */
-#define MANDO_TIMEOUT_MS      500      /* PROVISIONAL: se valida con el gap medido (B2) */
+/* (B4, 30/10/2026) El enlace lo decide la CONEXION BLE, no la edad del informe:
+ * el mando de Xbox solo informa cuando algo cambia (huecos de hasta 80 s con el
+ * stick quieto, log 261030-122105). La perdida sin aviso la detecta el
+ * supervision timeout pedido al mando (500 ms, ver mando_bp32.c). */
 #define MANDO_V_N             2
 static const float MANDO_V_MAX_M_S[MANDO_V_N] = { 0.05f, 0.10f };   /* tope: 0 al arrancar; cruceta arriba/abajo */
 #define MANDO_W_MAX_GRS       30.0f    /* los escalones de 30 gr llegan en 0,95-1,28 s */
@@ -1664,7 +1667,7 @@ static const float MANDO_V_MAX_M_S[MANDO_V_N] = { 0.05f, 0.10f };   /* tope: 0 a
 #define MANDO_ACEL_W_GRS2     60.0f
 #define MANDO_FRENA_W_GRS2    120.0f
 #define MANDO_ZONA_MUERTA     0.15f    /* por eje, reescalada */
-#define MANDO_CENTRADO        0.10f    /* "centrado" = los dos ejes por debajo */
+#define MANDO_CENTRADO        0.15f    /* "centrado" = los dos ejes por debajo (B4: el mando reposa en 0,07-0,09; era 0,10) */
 #define MANDO_SIGNO_V         (+1)     /* stick adelante (axis_y < 0) = avance +; se comprueba en B4 */
 #define MANDO_SIGNO_W         (+1)     /* stick a la izquierda (axis_x < 0) = giro a la izquierda (psi +) */
 #define MANDO_SEG_CONGELA_CM  5.0f     /* |x - x_ref| mayor: x_ref deja de avanzar */
@@ -3341,8 +3344,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         if (dt_md > 0.01f) dt_md = 0.01f;                        /* como el theta0 automatico */
         mando_foto_t mf;
         mando_bp32_foto(&mf);
-        const bool enlace = mando_bp32_enlazado() && mf.t_us != 0 &&
-                            (ahora - mf.t_us) <= (int64_t)MANDO_TIMEOUT_MS * 1000;
+        const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;   /* (B4) la conexion, no la edad */
         g_md_enlace_lazo = enlace;
         float v_obj = enlace ? g_md_v_obj : 0.0f;
         float w_obj = enlace ? g_md_w_obj : 0.0f;
@@ -7313,7 +7315,7 @@ static void mando_tick(int64_t ahora)
     /* ---- Foto del mando y stick ---- */
     mando_foto_t mf;
     mando_bp32_foto(&mf);
-    const bool enlace = mando_bp32_enlazado() && mf.t_us != 0 && (ahora - mf.t_us) <= (int64_t)MANDO_TIMEOUT_MS * 1000;
+    const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;      /* (B4) la conexion, no la edad */
     float nx = (float)mf.ax / 512.0f, ny = (float)mf.ay / 512.0f;
     if (nx > 1.0f) nx = 1.0f;
     if (nx < -1.0f) nx = -1.0f;
@@ -7615,7 +7617,7 @@ static void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
                   "v_obj %+.3f v_ref %+.3f m/s w_ref %+.1f gr/s | dx %+.1f cm epsi %+.1f gr | stick %+.2f %+.2f | "
                   "NVS libres %u/%u | heap min %u | BLE %s | reset %d",
              n, g_md_modo ? "MANDO" : (s_md == MD_VENTANA ? "VENTANA" : "MANUAL"), MD_NOMBRE[s_md],
-             enl ? (g_md_enlace_lazo || !g_eq ? "SI" : "SI(viejo)") : (mando_bp32_emparejando() ? "EMPAREJANDO" : "NO"),
+             enl ? "SI" : (mando_bp32_emparejando() ? "EMPAREJANDO" : "NO"),
              mando_bp32_gap_ventana_ms(), mando_bp32_gap_total_ms(), (unsigned)mf.bateria,
              (double)MANDO_V_MAX_M_S[s_md_tope], (double)g_md_v_obj, (double)g_md_v_ref, (double)g_md_w_ref,
              (double)g_md_dx_cm, (double)g_md_epsi_gr, (double)nx, (double)ny, (unsigned)st.free_entries,
@@ -8005,10 +8007,10 @@ extern "C" void app_main(void)
     ESP_LOGW(TAG, "FASE 20 MANDO | Xbox 1914 por BLE (Bluepad32 5.0.0-beta0), BLE %s, reinicios anomalos seguidos %" PRIu32
                   " | BOOT %s | ventana %d s (tecla o BOOT = MANUAL), luego i s g q solos | tope %.2f/%.2f m/s, %.0f gr/s, "
                   "acel %.2f frena %.2f m/s2, zona muerta %.0f %% | LB+RB matar, A 1 s re-armar, X/Y/B altura, cruceta tope | "
-                  "teclas # emparejar, $ olvidar, ! tramos, Q Q manual | timeout enlace %d ms",
+                  "teclas # emparejar, $ olvidar, ! tramos, Q Q manual | enlace = conexion BLE (supervision 500 ms pedida)",
              g_md_ble_on ? "on" : "OFF", g_md_anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
              (double)MANDO_V_MAX_M_S[0], (double)MANDO_V_MAX_M_S[1], (double)MANDO_W_MAX_GRS, (double)MANDO_ACEL_M_S2,
-             (double)MANDO_FRENA_M_S2, (double)(MANDO_ZONA_MUERTA * 100.0f), MANDO_TIMEOUT_MS);
+             (double)MANDO_FRENA_M_S2, (double)(MANDO_ZONA_MUERTA * 100.0f));
     ESP_LOGI(TAG, "app_main termina | IMU %s | dos lineas de informe por segundo (A: lazo y desglose, "
                   "B: sensores, servos y bateria); la leyenda de cada campo esta en la cabecera del programa",
              g_imu_lista ? "lista" : "NO lista");

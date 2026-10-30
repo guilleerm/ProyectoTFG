@@ -25,6 +25,7 @@
 #include <btstack_port_esp32.h>
 #include <btstack_run_loop.h>
 #include <uni.h>
+#include <gap.h>
 
 #include "mando_bp32.h"
 
@@ -207,6 +208,19 @@ static void bp_on_device_disconnected(uni_hid_device_t *d)
     }
 }
 
+/* (B4, 30/10/2026) El mando de Xbox por BLE solo manda informe cuando algo
+ * cambia: con el stick quieto pasan segundos sin informes (hasta 80 s medidos),
+ * asi que la "edad de la foto" no sirve para saber si el enlace vive. Lo que
+ * dice que el enlace se ha perdido es la DESCONEXION: al apagar el mando llega
+ * en el acto; si la senal se corta sin aviso, llega al vencer el "supervision
+ * timeout" de la conexion BLE. Se le pide al mando 500 ms (50 x 10 ms), con
+ * intervalo de 7,5-15 ms y latencia 0. El mando puede no aceptarlo: el tiempo
+ * real se mide quitando las pilas al mando conduciendo. */
+static void bp_pedir_parametros(uni_hid_device_t *d)
+{
+    (void)gap_update_connection_parameters(d->conn.handle, 6, 12, 0, 50);
+}
+
 static uni_error_t bp_on_device_ready(uni_hid_device_t *d)
 {
     if (s_dev != NULL) return UNI_ERROR_IGNORE_DEVICE;          /* ya hay uno */
@@ -225,11 +239,13 @@ static uni_error_t bp_on_device_ready(uni_hid_device_t *d)
         poner_evento(ME_EMPAREJADO, d->conn.btaddr);
         s_dev = d;
         s_enlazado = true;
+        bp_pedir_parametros(d);
         bp_vibrar(MV_CORTA2);
         return UNI_ERROR_SUCCESS;
     }
     s_dev = d;
     s_enlazado = true;
+    bp_pedir_parametros(d);
     poner_evento(ME_CONECTADO, d->conn.btaddr);
     bp_vibrar(MV_CORTA1);
     return UNI_ERROR_SUCCESS;
