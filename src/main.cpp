@@ -4498,6 +4498,9 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         }
         if (!patas_ok)                                     { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_PATAS, 0); break; }
         if (en_eq) {
+            /* (fase 20, B8) con el mando no se esperan los 5 s de la medida de la fase 19
+             * tras la rampa: la medida se cierra como interrumpida y se cambia ya */
+            if (ir >= 0 && (ALS.estado == 1 || ALS.estado == 2) && !ALR.activo) alt_seg_cerrar(true, 253);
             if (ALS.estado == 1 || ALS.estado == 2)        { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_SEG, 0); break; }
             if (PUL.estado != 0 || GIR.estado == 1 || EQE.activo ||
                 (ahora - g_eq_t0_us) < (int64_t)EQ_RAMPA_MS * 1000) {
@@ -7504,6 +7507,19 @@ static void mando_tick(int64_t ahora)
         break;
     }
     case MD_ESPERA: {
+        /* (B9) A 1 s tambien aqui: vuelve a llevar las patas a NOMINAL y espera */
+        if (b & MB_A) {
+            if (a_desde == 0) a_desde = ahora;
+            else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
+                ESP_LOGW(TAG, "MANDO A: re-armar (patas a NOMINAL, luego sujetalo erguido)");
+                a_desde = 0;
+                prep_paso = 0;
+                md_cambiar(MD_PREPARAR, ahora);
+                break;
+            }
+        } else {
+            a_desde = 0;
+        }
         if (g_estado != EST_ARMADO) break;               /* sin par mientras espera */
         const bool emparejando = mando_bp32_emparejando();
         const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / 1e6f : 0.0f;
@@ -7534,9 +7550,12 @@ static void mando_tick(int64_t ahora)
         if (q_t == 0) {
             if (g_estado != EST_LAZO) { md_cambiar(MD_ESPERA, ahora); break; }
             if (!erg && no_erg_desde != 0 && (ahora - no_erg_desde) >= (int64_t)AUTO_PIERDE_ERGUIDO_MS * 1000) {
-                ESP_LOGW(TAG, "AUTO: ya no esta erguido: motores fuera, vuelve a esperar");
+                /* (B9) se ha caido mientras entraba: es un corte como otro cualquiera,
+                 * y se re-arma con A (antes volvia a esperar solo y A no hacia nada) */
+                ESP_LOGW(TAG, "AUTO: se ha caido antes de equilibrar: motores fuera -> CORTADO (A 1 s para re-armar)");
                 enviar(ORD_PARAR);
-                md_cambiar(MD_ESPERA, ahora);
+                if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
+                md_cambiar(MD_CORTADO, ahora);
                 break;
             }
             if (erg && (ahora - erg_desde) >= (int64_t)AUTO_RECHEQUEO_MS * 1000 && !g_eq) {
