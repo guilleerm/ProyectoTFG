@@ -691,181 +691,9 @@ static_assert(configTICK_RATE_HZ >= 1000,
 static const char *TAG = "robot";
 #include "../components/vega_config/include/vega_config.h"
 #include "../components/vega_config/include/vega_tipos.h"
-static float         g_lut[2][LUT_N];        /* error (rad) en el centro de cada trozo */
-static volatile bool g_lut_on[2] = { false, false };
-static volatile bool g_lut_crudo = false;    /* true = leer SIN corregir (mientras se mide) */
-
-static servo_est_t SERVO_EST[2];       /* lo ESCRIBE el lazo (ordenes) y lo
-                                        * lee/escribe el tick de control de los
-                                        * servos (tarea de informe): son
-                                        * palabras de 32 bits, atomicas en el
-                                        * Xtensa, y un valor viejo dura un tick
-                                        * de 10 ms. */
-static bool        g_ledc_ok = false;
-
-static volatile int  g_estado = EST_REPOSO;
-static volatile int  g_escalon = ESCALON_ARRANQUE;
-static volatile int  g_p_idx = P_VEL_INICIAL;
-static volatile int  g_periodo = PERIODO_INICIAL;   /* indice en PERIODO_MS */
-static volatile int  g_obj_20 = 0;                  /* 0: posicion inicial, 1: +20 grados */
-static volatile int  g_pico_queda_s = 0;
-static volatile uint32_t g_cortes = 0;
-static volatile int  g_ensayo = 0;                  /* 1 = ensayo de 10 min en marcha */
-static volatile int64_t g_ensayo_fin_us = 0;
-static prod_t PROD[2] = { { 0, 0, 0, 0, 0.0f }, { 0, 0, 0, 0, 0.0f } };
-static cal_t CAL[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
-static float LIN[2][LIN_TRAMOS];        /* grados de eje medidos en cada tramo (con signo) */
-
-static nvs_prod_t        g_prod_nvs;               /* lo leido (o recien grabado y releido) */
-static volatile bool     g_prod_ok = false;        /* hay datos de produccion validos */
-static const char       *g_prod_motivo = "sin leer";
-static uint32_t          g_arranques = 0;          /* contador de arranques (este incluido) */
-static int               g_apagado_en_marcha = -1; /* como acabo el arranque anterior: -1 ?, 0 parado, 1 en marcha */
-static bloqueo_t        BLQ;
-static volatile int     g_bloqueo = 0;             /* copia rapida de BLQ.activo */
-static uint32_t         g_bloqueos = 0;            /* ensayos de bloqueo hechos */
-
-static QueueHandle_t q_orden = NULL;
-static QueueHandle_t q_aviso = NULL;
-
-static portMUX_TYPE mux_lazo = portMUX_INITIALIZER_UNLOCKED;
-static vent_t VENT;                    /* ventana en curso */
-static acum_t AC[N_PERIODOS] = {
-    { 1, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
-    { 2, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
-    { 3, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
-    { 5, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
-};
-static portMUX_TYPE mux_imu = portMUX_INITIALIZER_UNLOCKED;
-static imu_est_t IMU;
-static volatile bool g_imu_lista = false;
-/* (fase 15) tasa de la IMU: la tecla H escribe la PEDIDA (indice en
- * IMU_HZ_ESC) y despierta a la tarea de la IMU, que es la unica que habla con
- * el SH-2; cuando la ha aplicado, escribe la APLICADA. Las lineas imprimen la
- * aplicada. */
-static volatile int g_imu_hz_pedida = IMU_HZ_INICIAL;
-static volatile int g_imu_hz_aplicada = IMU_HZ_INICIAL;
-
-/* ------------------------------- Vigilante ------------------------------- */
-static volatile int      g_vigilante = 1;
-static volatile uint32_t g_vig_tandas = 0;      /* rondas hechas */
-static volatile uint32_t g_vig_0x36[2] = { 0, 0 };
-
-/* ------------------------------- Teclado --------------------------------- */
-static bool     g_teclado_ok = false;
-
-/* ---------------------------- Contadores del banco ----------------------- */
-static uint32_t g_pasadas_total = 0;
-
-static volatile bool  g_md_modo = false;     /* true = modo mando (fuera de MANUAL y de la ventana) */
-static volatile float g_md_v_obj = 0.0f;     /* m/s que pide el stick (zona muerta y tope ya puestos) */
-static volatile float g_md_w_obj = 0.0f;     /* gr/s que pide el stick */
-static volatile float g_md_v_ref = 0.0f;     /* m/s con rampa (SOLO la escribe el lazo) */
-static volatile float g_md_w_ref = 0.0f;     /* gr/s con rampa (SOLO la escribe el lazo) */
-static volatile float g_md_dx_cm = 0.0f;     /* x - x_ref de la ultima pasada */
-static volatile float g_md_epsi_gr = 0.0f;   /* error de rumbo de la ultima pasada */
-static volatile float g_md_u_abs = 0.0f;     /* |u| de avance de la ultima pasada (V) */
-
-static volatile int   g_eq = 0;                     /* 1 = la ley de equilibrio manda los motores */
-static volatile int   g_eq_kp_idx = EQ_KP_INICIAL;  /* indices en las escaleras (26 par. 4) */
-static volatile int   g_eq_kv_idx = EQ_KV_INICIAL;
-static volatile float g_eq_th0_gr = 0.0f;           /* theta0 = punto de equilibrio (tecla e), grados;
-                                                     * en equilibrio lo corrige el theta0 automatico */
-static volatile float g_eq_th0_ref = 0.0f;          /* el theta0 de la ultima e aceptada (el automatico no se aleja mas de 5 gr) */
-static volatile int   g_eq_trim_idx = EQ_TRIM_INICIAL;  /* theta0 automatico (tecla A) */
-static volatile bool  g_eq_giro_on = true;          /* sujecion de rumbo (tecla G) */
-/* (fase 18, cabecera R3-R7) Rumbo mandado. Quien escribe que:
- *  - teclado: los indices de Kpsi / Kr, la fuente (fuera del equilibrio), el
- *    desfase pedido y el CONTADOR de peticiones (no pierde pulsaciones);
- *  - lazo: todo lo demas (rumbo de entrada, desfase en vigor, seguimiento). */
-static volatile int   g_giro_kpsi_idx = EQ_KPSI_INICIAL;
-static volatile int   g_giro_kr_idx = EQ_KR_INICIAL;
-static volatile int   g_giro_fuente = GIRO_FUENTE_GIRO;   /* (29/10/2026) arranca en el GIROSCOPO: Bloques 1-2 del
-                                                     * log 261029-111158, el yaw con magnetometro se movio 39 gr
-                                                     * solo tras un giro de 90 (calidad 0 -> 3) */
-static volatile int   g_giro_off_pedido = 0;        /* gr respecto al rumbo de entrada: 0, +-15, +-45 */
-static volatile uint32_t g_giro_off_pide = 0;       /* pulsaciones de 0 3 4 5 6 */
-static int            s_giro_fuente = GIRO_FUENTE_GIRO; /* SOLO el lazo: la de esta sesion (se fija al entrar) */
-static volatile float g_giro_psi0_gr = 0.0f;        /* copias para las lineas */
-static volatile float g_giro_ref_gr = 0.0f;
-static volatile int   g_giro_off_de = 0;            /* desfase anterior (linea del cambio) */
-static volatile char  g_giro_tecla = '0';          /* la ultima tecla de rumbo (para el texto de un rechazo) */
-static gir_t GIR;
-static gir_t GIR_ESC;
-static gir_t GIR_SOS;
-static alt_rampa_t ALR;                              /* SOLO el lazo */
-static volatile int   g_alt_rampa_activa = 0;        /* copia de ALR.activo para las otras tareas */
-static volatile float g_alt_lambda = 0.0f;           /* copia de ALR.lambda (lineas) */
-static volatile int   g_alt_post = -1;               /* postura en la que estan las patas (-1 = intermedia o sueltas) */
-static volatile int   g_alt_rampa_idx = ALT_RAMPA_INICIAL;   /* tecla * */
-static volatile int   g_alt_tabla_modo = ALT_TABLA_INICIAL;  /* tecla / */
-/* Tabla de arranque = la MEDIDA del banco del 29/10/2026 (volcados 261029-195227 / -200020):
- * theta0 = media de las tomas e en equilibrio aceptadas (3 / 3 / 2) y Kd = el que paso los
- * 30 s y los cambios (BAJA 2,76 = 3,0 x 0,675/0,735 de la ultima captura; ALTA 3,00 tras D,
- * la vibracion no bajo con el). Las tomas e nuevas se promedian con estas. */
-static volatile float g_alt_th0[ALT_N] = { 8.62f, 6.77f, 6.60f };  /* theta0 medido en equilibrio (gr): media de las tomas */
-static volatile int   g_alt_th0_n[ALT_N] = { 3, 3, 2 };          /* tomas e (las del banco + las de este arranque) */
-static volatile float g_alt_kd[ALT_N] = { 2.76f, ALT_KD_REF, 3.00f };   /* Kd de cada postura (V/(rad/s)) */
-static volatile int   g_alt_kd_ok[ALT_N] = { 1, 1, 1 };          /* las tres medidas en el banco */
-static volatile int   g_alt_kd_mano[ALT_N] = { 1, 0, 1 };        /* 1 = fijo (banco o d/D): la tecla 7 no lo pisa */
-static volatile float g_eq_kd_v = ALT_KD_REF;        /* (fase 19) Kd EN VIGOR (V/(rad/s)): la ley usa este, no EQ_KD[idx] */
-static volatile int   g_alt_e_post = -1;             /* postura de la toma e en equilibrio en curso */
-static volatile bool  g_pend_activa = false;         /* captura del pendulo (tecla 7) en marcha: la escribe la tarea de informe */
-static alt_seg_t ALS;
-static alt_seg_t ALS_CAMBIO;
-static alt_seg_t ALS_QUIETO;
-/* La ultima tabla aplicada (aviso AV_ALT_TABLA): lo escribe el lazo */
-static volatile float g_alt_av_th0_de = 0.0f, g_alt_av_th0_a = 0.0f, g_alt_av_kd_de = 0.0f, g_alt_av_kd_a = 0.0f;
-static volatile int   g_alt_av_post = -1, g_alt_av_th0_ok = 0, g_alt_av_kd_ok = 0;
-/* (fase 16) Termino de posicion. Quien escribe que:
- *  - teclado: g_pos_pedido (el estado que se quiere, tecla X), los indices de
- *    Kx / Kxd y el signo (S, solo fuera del equilibrio), y los CONTADORES de
- *    peticiones de R y E (un contador no pierde pulsaciones);
- *  - lazo: todo lo demas (g_pos_on, theta0_base, x_ref, la x de cada pasada).
- *    El lazo aplica las peticiones al principio de su pasada en equilibrio,
- *    que es donde sabe la x. */
-static volatile int   g_pos_pedido = 1;             /* 1 = el alumno quiere el termino explicito (tecla X). (fase 18) arranca
-                                                     * ENCENDIDO con Kx 0,40: DECIDIDO 28/10/2026 (alumno) */
-static volatile int   g_pos_on = 0;                 /* 1 = el termino manda en esta sesion (lo pone el lazo) */
-static volatile int   g_pos_kx_idx = EQ_KX_INICIAL;
-static volatile int   g_pos_kxd_idx = EQ_KXD_INICIAL;
-static volatile int   g_pos_signo = EQ_POS_SIGNO_INICIAL;
-static volatile uint32_t g_pos_ref_pide = 0;        /* pulsaciones de R */
-static volatile uint32_t g_pos_esc_pide = 0;        /* pulsaciones de E */
-static volatile float g_pos_th0_base = 0.0f;        /* theta0_base (gr) */
-static volatile float g_pos_xref_cm = 0.0f;         /* x_ref (cm) */
-static volatile float g_pos_x_cm = 0.0f;            /* x de la ultima pasada (cm) */
-static float          s_pos_v_filt_cms;             /* SOLO el lazo: v filtrada (EQ_POS_TAU_V_S) */
-static float          s_pos_int_gr;                 /* SOLO el lazo: integrador lento sobre theta0_base */
-static volatile float g_pos_aviso_x_cm = 0.0f;      /* x en el momento del ultimo aviso AV_EQ_POS_* */
-static volatile bool  g_eq_th0_ok = false;          /* theta0 aceptado EN ESTE ARRANQUE (no se guarda) */
-static volatile int   g_eq_signo[2] = { EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1] };  /* signo "adelante" de cada rueda: los medidos (commit 2); una r aceptada los sustituye */
-static volatile int64_t g_eq_t0_us = 0;             /* hora de la entrada (la rampa y el campo t) */
-
-/* ---- (fase 17) compensacion de la friccion (G2), estimador (G3) y x con
- * el giro del cuerpo (G4). El teclado solo cambia estos tres valores (int y
- * float alineado: escritura atomica); el resto es SOLO del lazo. ---- */
-static volatile int   g_f17_comp_on = 1;            /* tecla O: compensacion. (fase 18) arranca ENCENDIDA: DECIDIDO 28/10/2026 (alumno) */
-static volatile float g_f17_uf_v = F17_UF_INICIAL_V;   /* U_f (V): 8 / 9, o la fija una serie ARR de LAS DOS */
-static volatile int   g_f17_vel10 = 0;              /* tecla W: 1 = wrel del termino Kv por dx/dt de 10 pasadas */
-static volatile int   g_f17_uf_auto = 0;            /* 1 = U_f la ha puesto una serie ARR (para la linea) */
-static arr_t ARR;
-static volatile int g_arr_obj = ARR_OBJ_FOC1;       /* tecla Z: lo que ensayara la siguiente M */
-static volatile uint32_t g_perro_disparos = 0;      /* cortes del perro desde el arranque (lo imprime el informe) */
-static eqv_t EQV;                                  /* ventana de la linea EQ (mux_lazo) */
-static eqfin_t EQF;
-static eq_r_t EQR;
-static eq_e_t EQE;
-static eq_pulso_t PUL;
-static volatile int g_pulso_idx = EQ_PULSO_INICIAL;  /* tecla U */
-static eq_seg_t SEG;
-static float LUTM_MAX[2] = { 0, 0 };    /* error maximo medido (rad) */
-static int   LUTM_VACIOS[2] = { 0, 0 }; /* trozos sin muestras (tendria que ser 0) */
-static float LUTM_VUELTA[2] = { 0, 0 }; /* recorrido del encoder en la ida (rad) */
-
-static volatile int64_t g_md_t_app_fin = 0;   /* hora de 'app_main termina' (empieza la ventana) */
-static volatile bool    g_md_ble_on = false;  /* se ha creado la tarea BLE */
-static uint32_t g_md_anomalos = 0;            /* reinicios anomalos seguidos (guardian de la RTC) */
+#include "../components/vega_config/include/vega_estado.h"
+static vega_estado_t s_estado;
+static vega_estado_t *const E = &s_estado;
 /* (fase 21) prototipos de las funciones que siguen en esta unidad (cada una se va con su modulo) */
 static float lut_error(int i, float a);
 static const char *nombre_reset(esp_reset_reason_t r);
@@ -1008,7 +836,7 @@ extern "C" void app_main(void)
         const bool anomalo = (motivo == ESP_RST_PANIC || motivo == ESP_RST_INT_WDT || motivo == ESP_RST_TASK_WDT ||
                               motivo == ESP_RST_WDT || motivo == ESP_RST_BROWNOUT);
         s_rtc_anomalos = anomalo ? s_rtc_anomalos + 1u : 0u;
-        g_md_anomalos = s_rtc_anomalos;
+        E->md_anomalos = s_rtc_anomalos;
     }
 
     ESP_LOGI(TAG, "=== (FASE 20: mando Bluetooth y arranque autonomo) ROBOT MONTADO (FASE 14): primer lazo de EQUILIBRIO (Uq directo, teclas r e q) sobre la fase 13 ===");
@@ -1027,14 +855,14 @@ extern "C" void app_main(void)
      * apagado. Antes de crear las tareas: aqui todavia no hay nada en marcha. */
     nvs_arranque();
     ESP_LOGW(TAG, "NVS: arranque n. %" PRIu32 " | datos de produccion: %s%s | ultimo apagado: %s",
-             g_arranques, g_prod_ok ? "" : "NO VALIDOS -> ", g_prod_motivo,
-             g_apagado_en_marcha == 1 ? "CON EL LAZO CERRADO (corte de alimentacion en marcha)" :
-             (g_apagado_en_marcha == 0 ? "con los motores parados" : "desconocido (primera vez)"));
-    if (g_prod_ok) {
+             E->arranques, E->prod_ok ? "" : "NO VALIDOS -> ", E->prod_motivo,
+             E->apagado_en_marcha == 1 ? "CON EL LAZO CERRADO (corte de alimentacion en marcha)" :
+             (E->apagado_en_marcha == 0 ? "con los motores parados" : "desconocido (primera vez)"));
+    if (E->prod_ok) {
         ESP_LOGW(TAG, "NVS: RECUPERADO al arrancar -> FOC1 cero %.4f rad %s | FOC2 cero %.4f rad %s "
                       "(es lo que usara g; NO calibra, NO mueve el motor)",
-                 (double)g_prod_nvs.cero[0], nombre_sentido(g_prod_nvs.sentido[0]),
-                 (double)g_prod_nvs.cero[1], nombre_sentido(g_prod_nvs.sentido[1]));
+                 (double)E->prod_nvs.cero[0], nombre_sentido(E->prod_nvs.sentido[0]),
+                 (double)E->prod_nvs.cero[1], nombre_sentido(E->prod_nvs.sentido[1]));
     }
     ESP_LOGI(TAG, "motor: %d pares de polos | Uq max %.1f/%.1f/%.1f V (arranca en %.1f, pico %d s) | "
                   "V_alim declarada %.1f V | limite del driver %.1f V | ganancias: P vel %.2f I %.1f Tf %.2f, "
@@ -1056,13 +884,13 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "QUEDARSE QUIETO (fase 16): x = r 1/2 (s1 av1 + s2 av2), r %.3f m (posicion MUERTA, 0 al entrar) | "
                   "termino de posicion %s al arrancar (X), Kx %.2f gr/cm, Kxd %.1f x critico, signo %+d, tope th0 %.0f gr, "
                   "escalon E %+.1f cm",
-             (double)EQ_RUEDA_R_M, g_pos_pedido ? "ENCENDIDO" : "APAGADO", (double)EQ_KX[EQ_KX_INICIAL],
+             (double)EQ_RUEDA_R_M, E->pos_pedido ? "ENCENDIDO" : "APAGADO", (double)EQ_KX[EQ_KX_INICIAL],
              (double)EQ_KXD_FACTOR[EQ_KXD_INICIAL], EQ_POS_SIGNO_INICIAL, (double)EQ_POS_TH0_MAX_GR,
              (double)EQ_POS_ESCALON_CM);
     ESP_LOGI(TAG, "FRICCION Y ESTIMADOR (fase 17): ensayo de arranque Z / M a %.0f mV cada %d ms hasta %.2f V | "
                   "compensacion O APAGADA, U_f %.2f V, zona muerta %.3f / %.3f rad/s | estimador W libreria | "
                   "x con r x d(pitch)",
-             (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, (double)ARR_UQ_MAX_V, (double)g_f17_uf_v,
+             (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, (double)ARR_UQ_MAX_V, (double)E->f17_uf_v,
              (double)F17_ZM_ENTRA_RAD_S, (double)F17_ZM_SALE_RAD_S);
     for (int i = 0; i < 2; i++) {
         ESP_LOGI(TAG, "pata %s: %s GPIO%d canal %d | limites %d..%d us (theta calc %+.1f..%+.1f) | nominal %d us "
@@ -1083,9 +911,9 @@ extern "C" void app_main(void)
              (int)IMU_MOSI_GPIO, (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO, IMU_HZ_ESC[IMU_HZ_INICIAL]);
     ESP_LOGW(TAG, "REPOSO: EN1 (GPIO4) y EN2 (GPIO15) SIN TOCAR hasta pulsar i; los motores giran libres a mano");
 
-    q_orden = xQueueCreate(8, sizeof(orden_t));
-    q_aviso = xQueueCreate(16, sizeof(aviso_t));
-    if (q_orden == NULL || q_aviso == NULL) {
+    E->q_orden = xQueueCreate(8, sizeof(orden_t));
+    E->q_aviso = xQueueCreate(16, sizeof(aviso_t));
+    if (E->q_orden == NULL || E->q_aviso == NULL) {
         ESP_LOGE(TAG, "no se han podido crear las colas: el programa se queda en REPOSO");
         return;
     }
@@ -1099,13 +927,13 @@ extern "C" void app_main(void)
     if (!adc_init()) ESP_LOGE(TAG, "ADC sin configurar: la columna de bateria de las lineas saldra vacia");
 
     /* 3) LEDC de los servos: se configura, pero SIN PULSOS hasta pulsar s */
-    g_ledc_ok = servo_ledc_init();
+    E->ledc_ok = servo_ledc_init();
     ESP_LOGI(TAG, "LEDC de los servos: %s | f %" PRIu32 " Hz (pedidos %d), %d bits, %.3f us por cuenta",
-             g_ledc_ok ? "OK" : "NO", g_ledc_ok ? ledc_get_freq(SERVO_MODO, SERVO_TIMER) : 0u, SERVO_FREQ_HZ,
+             E->ledc_ok ? "OK" : "NO", E->ledc_ok ? ledc_get_freq(SERVO_MODO, SERVO_TIMER) : 0u, SERVO_FREQ_HZ,
              14, (double)(SERVO_PERIODO_US / SERVO_CUENTAS));
 
     /* 4) Teclado por el USB nativo */
-    g_teclado_ok = teclado_init();
+    E->teclado_ok = teclado_init();
     /* (fase 20) boton BOOT (GPIO0) como entrada: en la ventana = modo manual;
      * 5 s con los motores sin par = emparejar el mando. Al arrancar ya no es
      * pin de arranque (eso solo cuenta en el reset). */
@@ -1117,7 +945,7 @@ extern "C" void app_main(void)
         gpio_config(&bc);
     }
     md_nvs_leer_mac();
-    ESP_LOGI(TAG, "teclado por el USB nativo: %s", g_teclado_ok ? "OK" : "NO");
+    ESP_LOGI(TAG, "teclado por el USB nativo: %s", E->teclado_ok ? "OK" : "NO");
 
     /* 5) IMU: hal SPI, sh2_open, vector de rotacion y espera del primer informe
      *    (aqui, en app_main: la tarea de servicio todavia no existe). */
@@ -1151,11 +979,11 @@ extern "C" void app_main(void)
                 ESP_LOGE(TAG, "IMU: no se ha podido activar el giroscopo calibrado (las velocidades saldran a 0)");
             }
             int64_t t0 = esp_timer_get_time();
-            while (!IMU.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
+            while (!E->IMU.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
                 sh2_service();
                 vTaskDelay(1);
             }
-            if (!IMU.primer_informe) {
+            if (!E->IMU.primer_informe) {
                 ESP_LOGE(TAG, "IMU: ningun informe de rotacion en %d s: el sensor no se ha activado",
                          (int)(IMU_ESPERA_PRIMER_US / 1000000));
             } else {
@@ -1167,7 +995,7 @@ extern "C" void app_main(void)
                              ids.entry[0].swVersionMajor, ids.entry[0].swVersionMinor,
                              ids.entry[0].swVersionPatch, ids.entry[0].swPartNumber, ids.entry[0].resetCause);
                 }
-                g_imu_lista = true;
+                E->imu_lista = true;
             }
         }
     }
@@ -1186,11 +1014,11 @@ extern "C" void app_main(void)
         return;
     }
     /* (fase 20) La tarea BLE (Bluepad32), en el nucleo 1, salvo que el guardian lo impida */
-    if (g_md_anomalos >= 3) {
-        ESP_LOGE(TAG, "MANDO DESACTIVADO: %" PRIu32 " reinicios anomalos seguidos (apaga y enciende para borrar la cuenta)", g_md_anomalos);
+    if (E->md_anomalos >= 3) {
+        ESP_LOGE(TAG, "MANDO DESACTIVADO: %" PRIu32 " reinicios anomalos seguidos (apaga y enciende para borrar la cuenta)", E->md_anomalos);
     } else {
         mando_bp32_arrancar();
-        g_md_ble_on = true;
+        E->md_ble_on = true;
     }
     /* (fase 19) las tres posturas, con su theta calculado; y la comprobacion de que la
      * NOMINAL de la tabla es la de la fase 13 */
@@ -1208,20 +1036,20 @@ extern "C" void app_main(void)
                   "(DECIDIDO 28/10/2026) | rumbo: fuente %s, Kpsi %.1f V/rad, Kr %.2f V/(rad/s), signo %+d (inferencia, se "
                   "comprueba), tope %.1f V dentro del presupuesto |u|+|u_giro| <= techo | CORTE_GIRO %.0f gr de ruedas, "
                   "CORTE_RUMBO +%.0f gr durante %d ms",
-             g_f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)g_f17_uf_v, g_pos_pedido ? "ENCENDIDO" : "APAGADO",
-             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
+             E->f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)E->f17_uf_v, E->pos_pedido ? "ENCENDIDO" : "APAGADO",
+             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[E->giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
              (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
              (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
     ESP_LOGW(TAG, "FASE 20 MANDO | Xbox 1914 por BLE (Bluepad32 5.0.0-beta0), BLE %s, reinicios anomalos seguidos %" PRIu32
                   " | BOOT %s | ventana %d s (tecla o BOOT = MANUAL), luego i s g q solos | tope %.2f m/s, %.0f gr/s, "
                   "acel %.2f frena %.2f m/s2, zona muerta %.0f %% | LB+RB matar, A 1 s re-armar, X/Y/B altura | "
                   "teclas # emparejar, $ olvidar, ! tramos, Q Q manual | enlace = conexion BLE (supervision 500 ms pedida)",
-             g_md_ble_on ? "on" : "OFF", g_md_anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
+             E->md_ble_on ? "on" : "OFF", E->md_anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
              (double)MANDO_V_MAX_M_S, (double)MANDO_W_MAX_GRS, (double)MANDO_ACEL_M_S2,
              (double)MANDO_FRENA_M_S2, (double)(MANDO_ZONA_MUERTA * 100.0f));
     ESP_LOGI(TAG, "app_main termina | IMU %s | dos lineas de informe por segundo (A: lazo y desglose, "
                   "B: sensores, servos y bateria); la leyenda de cada campo esta en la cabecera del programa",
-             g_imu_lista ? "lista" : "NO lista");
-    g_md_t_app_fin = esp_timer_get_time();       /* (fase 20) empieza la ventana de 8 s */
+             E->imu_lista ? "lista" : "NO lista");
+    E->md_t_app_fin = esp_timer_get_time();       /* (fase 20) empieza la ventana de 8 s */
 }
 
