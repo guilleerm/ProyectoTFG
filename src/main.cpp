@@ -692,6 +692,7 @@ static const char *TAG = "robot";
 #include "vega_config.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
+#include "vega_ui.h"
 #include "vega_mando.h"
 #include "vega_lazo.h"
 #include "vega_hw.h"
@@ -702,36 +703,6 @@ static AS5600Seguro &enc1 = *vega_hw_encoder(0);
 static AS5600Seguro &enc2 = *vega_hw_encoder(1);
 /* (fin de los objetos del hardware) */
 /* (fase 21) prototipos de las funciones que siguen en esta unidad (cada una se va con su modulo) */
-static const char *nombre_sentido(int s);
-static const char *texto_corte(uint8_t m);
-static const char *nombre_corte(uint8_t m);
-static const char *texto_eq_motivo(uint8_t m);
-static const char *texto_eq_rechazo(uint8_t m);
-static const char *texto_rechazo(uint8_t m);
-static void recoger_ventana(vent_t *v, uint32_t *pasadas);
-static void recoger_imu(imu_est_t *d);
-static void resumen(const char *quien, uint32_t segundos);
-static void imprimir_bloqueo(bool final);
-static void imprimir_pulso(void);
-static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo, int comp_on, float uf, int vel10);
-static void imprimir_seg(void);
-static void imprimir_avisos(void);
-static char en_mandada(int i);
-static void marca(void);
-static void tecla_captura(void);
-static void tecla_pendulo(void);
-static void pend_analizar(void);
-static void imu_tick(void);
-static void eq_linea(void);
-static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l);
-static void ayuda(void);
-static void __attribute__((noinline)) panico_de_prueba(void);
-static void tecla_panico(void);
-static void tecla(char c);
-static void leer_teclado(void);
-static void tarea_informe(void *arg);
-static bool teclado_init(void);
-#include "../components/vega_ui/vega_ui.cpp"
 static RTC_NOINIT_ATTR uint32_t s_rtc_magia;
 static RTC_NOINIT_ATTR uint32_t s_rtc_anomalos;
 
@@ -741,6 +712,7 @@ extern "C" void app_main(void)
     vega_hw_iniciar(&s_estado);
     vega_lazo_iniciar(&s_estado);
     vega_mando_iniciar(&s_estado);
+    vega_ui_iniciar(&s_estado);
 
     esp_chip_info_t chip;
     esp_chip_info(&chip);

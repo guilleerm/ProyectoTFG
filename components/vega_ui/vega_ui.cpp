@@ -1,3 +1,83 @@
+/* ---- (fase 21) pegamento del modulo vega_ui: includes, etiqueta, estado compartido, prototipos ---- */
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/ledc.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"           /* (fase 20) RTC_NOINIT_ATTR: guardian de reinicios */
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"      /* (fase 20) heap interno minimo en la linea C */
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_rom_crc.h"        /* esp_rom_crc32_le: CRC de los datos de la NVS */
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "i2c_bus.h"            /* i2c_bus_create: handle del bus para el vigilante */
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "esp_simplefoc.h"      /* BLDCMotor, BLDCDriver3PWM, AS5600, Print */
+extern "C" {
+#include "bno08x_hal_spi.h"     /* hal SPI del BNO085 (fase 7) */
+#include "sh2.h"
+#include "sh2_err.h"
+#include "sh2_SensorValue.h"
+#include "shtp.h"               /* SHTP_BAD_SN (6): evento de transporte */
+}
+
+#include "vega_config.h"
+#include "vega_tipos.h"
+#include "vega_estado.h"
+#include "vega_hw.h"
+#include "vega_lazo.h"
+#include "vega_mando.h"
+#include "vega_ui.h"
+
+static const char *TAG = "robot";   /* la misma etiqueta en todo el programa: es la de las lineas de evidencia */
+static vega_estado_t *E = NULL;        /* estado compartido: lo fija vega_ui_iniciar() al principio de app_main */
+static AS5600Seguro &enc1 = *vega_hw_encoder(0);
+static AS5600Seguro &enc2 = *vega_hw_encoder(1);
+
+/* funciones privadas del modulo (definidas mas abajo) */
+static const char *texto_corte(uint8_t m);
+static const char *nombre_corte(uint8_t m);
+static const char *texto_eq_motivo(uint8_t m);
+static const char *texto_eq_rechazo(uint8_t m);
+static const char *texto_rechazo(uint8_t m);
+static void recoger_ventana(vent_t *v, uint32_t *pasadas);
+static void recoger_imu(imu_est_t *d);
+static void resumen(const char *quien, uint32_t segundos);
+static void imprimir_bloqueo(bool final);
+static void imprimir_pulso(void);
+static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo, int comp_on, float uf, int vel10);
+static void imprimir_seg(void);
+static void imprimir_avisos(void);
+static char en_mandada(int i);
+static void marca(void);
+static void tecla_captura(void);
+static void tecla_pendulo(void);
+static void pend_analizar(void);
+static void imu_tick(void);
+static void eq_linea(void);
+static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l);
+static void __attribute__((noinline)) panico_de_prueba(void);
+static void tecla_panico(void);
+static void tecla(char c);
+static void leer_teclado(void);
+/* ---- fin del pegamento ---- */
+
 static volatile float   g_bat_ultima = NAN;        /* ultima lectura del divisor (V) */
 static uint32_t g_teclas = 0, g_descartados = 0, g_marcas = 0;
 static uint32_t g_autorrepeticion = 0;      /* bytes tirados por autorrepeticion */
@@ -7,7 +87,7 @@ static uint32_t g_bat_sat = 0, g_bat_err = 0;
 static uint32_t g_aviso_bat = 0;
 static volatile float g_alt_T[ALT_N] = { 0.0f, 0.0f, 0.0f };     /* periodo del pendulo (s), 0 = sin medir */
 
-static const char *nombre_sentido(int s)
+const char *nombre_sentido(int s)
 {
     if (s == (int)Direction::CW)  return "CW (+1)";
     if (s == (int)Direction::CCW) return "CCW (-1)";
@@ -1390,7 +1470,7 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
              (int)motivo, nombre_reset(motivo));
 }
 
-static void ayuda(void)
+void ayuda(void)
 {
     ESP_LOGI(TAG, "TECLAS: i ARMAR | c CALIBRAR initFOC los dos (RUEDAS EN EL AIRE) | k grabar en la NVS lo medido con c | "
                   "n grabar NVS fase 10 / N borrar NVS (motores parados) | g ARRANQUE DE PRODUCCION (con "
@@ -1794,7 +1874,7 @@ static void leer_teclado(void)
     }
 }
 
-static void tarea_informe(void *arg)
+void tarea_informe(void *arg)
 {
     (void)arg;
     const esp_reset_reason_t motivo = esp_reset_reason();
@@ -1869,7 +1949,7 @@ static void tarea_informe(void *arg)
     }
 }
 
-static bool teclado_init(void)
+bool teclado_init(void)
 {
     if (!usb_serial_jtag_is_driver_installed()) {
         usb_serial_jtag_driver_config_t cfg = {};
@@ -1882,4 +1962,10 @@ static bool teclado_init(void)
     }
     usb_serial_jtag_vfs_use_driver();
     return true;
+}
+
+/* (fase 21) el modulo recibe el estado compartido una vez, al principio de app_main */
+void vega_ui_iniciar(vega_estado_t *e)
+{
+    E = e;
 }
