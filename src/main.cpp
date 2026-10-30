@@ -702,7 +702,6 @@ static vega_estado_t *const E = &s_estado;
 static AS5600Seguro &enc1 = *vega_hw_encoder(0);
 static AS5600Seguro &enc2 = *vega_hw_encoder(1);
 /* (fin de los objetos del hardware) */
-/* (fase 21) prototipos de las funciones que siguen en esta unidad (cada una se va con su modulo) */
 static RTC_NOINIT_ATTR uint32_t s_rtc_magia;
 static RTC_NOINIT_ATTR uint32_t s_rtc_anomalos;
 
@@ -891,11 +890,11 @@ extern "C" void app_main(void)
                   "quema al tacto o suena raro: QUITA LA BATERIA");
 
     /* 6) Tareas: lazo en el nucleo 0 (prioridad alta), lo demas en el 1 */
-    if (xTaskCreatePinnedToCore(tarea_lazo, "lazo", 8192, NULL, 5, NULL, 0) != pdPASS ||
-        xTaskCreatePinnedToCore(tarea_informe, "informe", 6144, NULL, 2, NULL, 1) != pdPASS ||
-        xTaskCreatePinnedToCore(tarea_imu, "imu", 4096, NULL, 10, NULL, 1) != pdPASS ||
-        xTaskCreatePinnedToCore(tarea_perro, "perro", 2048, NULL, 11, NULL, 1) != pdPASS ||   /* (fase 14) */
-        xTaskCreatePinnedToCore(tarea_vigilante, "vigilante", 3072, NULL, 1, NULL, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(tarea_lazo, "lazo", TAREA_LAZO_STACK, NULL, TAREA_LAZO_PRIO, NULL, TAREA_LAZO_NUCLEO) != pdPASS ||
+        xTaskCreatePinnedToCore(tarea_informe, "informe", TAREA_INFORME_STACK, NULL, TAREA_INFORME_PRIO, NULL, TAREA_INFORME_NUCLEO) != pdPASS ||
+        xTaskCreatePinnedToCore(tarea_imu, "imu", TAREA_IMU_STACK, NULL, TAREA_IMU_PRIO, NULL, TAREA_IMU_NUCLEO) != pdPASS ||
+        xTaskCreatePinnedToCore(tarea_perro, "perro", TAREA_PERRO_STACK, NULL, TAREA_PERRO_PRIO, NULL, TAREA_PERRO_NUCLEO) != pdPASS ||   /* (fase 14) */
+        xTaskCreatePinnedToCore(tarea_vigilante, "vigilante", TAREA_VIGILANTE_STACK, NULL, TAREA_VIGILANTE_PRIO, NULL, TAREA_VIGILANTE_NUCLEO) != pdPASS) {
         ESP_LOGE(TAG, "no se han podido crear las tareas");
         return;
     }
