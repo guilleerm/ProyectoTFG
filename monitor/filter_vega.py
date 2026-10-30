@@ -94,6 +94,7 @@ class VegaBanco(DeviceMonitorFilterBase):
         # (fase 19) la altura: postura en vigor y cuenta de cambios por (de, a, tabla, rampa)
         self.alt = "SUELTAS"
         self.cambios = {}          # (de, a, tabla, rampa s) -> [validos, cumplen]
+        self.mando = ""            # (fase 20) sufijo con el modo, el estado y el enlace del mando (linea C)
 
     # ------------------------------------------------------------------ rx
     def rx(self, text):
@@ -119,7 +120,10 @@ class VegaBanco(DeviceMonitorFilterBase):
             self._reiniciar()
             self.estado = "REPOSO"
             return ("\r\n===================== VEGA LISTO =====================\r\n"
-                    "Ya puedes pulsar teclas. Siguiente: i")
+                    "(fase 20) Ventana de 8 s: una tecla = modo MANUAL (siguiente: i); si no, arranque autonomo")
+        r20 = self._fase20(l)
+        if r20 is not None:
+            return r20 or None
         if "DESCARTADOS" in l:
             m = re.search(r"DESCARTADOS (\d+) bytes", l)
             if m and int(m.group(1)) <= 3:
@@ -785,7 +789,7 @@ class VegaBanco(DeviceMonitorFilterBase):
         if txt != self.ult_estado_txt or ahora - self.ult_estado_t > 10:
             self.ult_estado_txt, self.ult_estado_t = txt, ahora
             bat = " | bateria %.2f V" % self.bat if self.bat else ""
-            return "-- " + txt + bat + self._imu_txt()
+            return "-- " + txt + bat + self.mando + self._imu_txt()
         return None
 
     def _imu_txt(self):
@@ -854,17 +858,36 @@ class VegaBanco(DeviceMonitorFilterBase):
                    + self._fin19(l)))
 
     def _fase20(self, l):
-        """Lineas nuevas de la fase 20: mando Bluetooth y arranque autonomo."""
-        # Banner de arranque autonomo
-        m = re.search(r"FASE 20 MANDO \| (.*)$", l)
+        """(fase 20) Lineas del mando Bluetooth y del arranque autonomo. La C solo
+        alimenta el sufijo del estado; las demas se ven con su etiqueta."""
+        if "robot:" not in l:
+            return None
+        cuerpo = l.split("robot:", 1)[1].strip()
+        m = re.match(r"C n \d+ \| modo (\S+) est (\S+) \| enlace (\S+) gap (\d+)/(\d+) ms .*?\| tope ([\d.]+)", cuerpo)
         if m:
-            return "[..] FASE 20: " + m.group(1)
-        # Comandos Bluetooth MOT
-        if re.match(r"MOT: ", l):
-            return "[..] MOT: " + re.search(r"MOT: (.+)", l).group(1)
-        # Autonomous boot message
-        if re.match(r"W \(.*\) robot: ARRANQUE DE PRODUCCION con lo LEIDO DE LA NVS", l):
-            return "[..] ARRANQUE DE PRODUCCION (con lo LEIDO DE LA NVS): " + re.search(r"init\(\).*", l).group(0)
+            self.mando = " | %s %s | mando %s (gap %s ms) | tope %s m/s" % m.group(1, 2, 3, 4, 6)
+            return ""                              # consumida: no se ve
+        if cuerpo.startswith("FASE 20 MANDO"):
+            return "[..] " + cuerpo
+        if cuerpo.startswith("AUTO ABORTADO") or cuerpo.startswith("MANDO MATAR") or cuerpo.startswith("MANDO CORTADO") \
+                or cuerpo.startswith("MANDO DESACTIVADO"):
+            return "[!!] " + cuerpo
+        if cuerpo.startswith("AUTO EQUILIBRIO") or cuerpo.startswith("AUTO paso") or cuerpo.startswith("AUTO comprobado") \
+                or cuerpo.startswith("AUTO -> MANUAL") or cuerpo.startswith("MANDO conectado") \
+                or cuerpo.startswith("MANDO emparejado") or cuerpo.startswith("MANDO A:"):
+            if cuerpo.startswith("AUTO EQUILIBRIO"):
+                self.eq = True
+            return "[OK] " + cuerpo
+        if "RECHAZADO" in cuerpo and (cuerpo.startswith("MANDO") or cuerpo.startswith("AUTO")):
+            return "[NO] " + cuerpo
+        if cuerpo.startswith("AUTO: ") or cuerpo.startswith("MANDO desconectado") or "nadie en 60 s" in cuerpo:
+            return "[NO] " + cuerpo
+        if cuerpo.startswith("AUTO esperando erguido"):
+            return "[..] " + cuerpo + "  -> sujetalo erguido y quieto"
+        if cuerpo.startswith("AUTO ") or cuerpo.startswith("MANDO"):
+            return "[..] " + cuerpo
+        if cuerpo.startswith("CORTE_SEGUIMIENTO"):
+            return "!!!!!!!! " + cuerpo
         return None
 
     def _fin15(self, l, rms):
