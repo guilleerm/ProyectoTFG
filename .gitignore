@@ -17,3 +17,5 @@ sdkconfig.esp32-s3-devkitm-1
 sdkconfig.old
 .vscode/settings.json
 *.code-workspace
+# (fase 21) lo descarga el gestor de componentes de ESP-IDF a partir de dependencies.lock
+managed_components/
