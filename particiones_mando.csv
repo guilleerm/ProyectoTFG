@@ -1,0 +1,8 @@
+# (fase 20) Tabla de particiones para el mando Bluetooth. nvs y phy_init quedan EXACTAMENTE
+# donde los ponia la tabla de una sola app de ESP-IDF (nvs 0x9000 24K: alli viven los ceros
+# de initFOC y el emparejamiento; moverla los perderia). La app pasa de 1 MB a 3 MB para que
+# quepa Bluepad32 + BTstack; 3 MB caben incluso en una flash de 4 MB.
+# Nombre,  Tipo, Subtipo, Offset,  Tamano,   Flags
+nvs,       data, nvs,     0x9000,  0x6000,
+phy_init,  data, phy,     0xf000,  0x1000,
+factory,   app,  factory, 0x10000, 0x300000,

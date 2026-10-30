@@ -44,3 +44,21 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 # vTaskDelay(1) para esperar sin gastar CPU (ahora espera 1 ms en vez de 10); el texto
 # "tick=10 ms" del log de hal_open() queda desfasado (bno08x_hal_spi.c:283).
 CONFIG_FREERTOS_HZ=1000
+
+# (fase 20, 30/10/2026) MANDO BLUETOOTH (Xbox 1914 por BLE, Bluepad32 5.0.0-beta0).
+# Tabla de particiones propia: NVS en 0x9000 sin mover, app de 3 MB.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="particiones_mando.csv"
+# Solo el controlador de ESP-IDF: la pila (BTstack) la pone Bluepad32 por VHCI.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+# El controlador BLE en el nucleo 1: el 0 es del lazo de equilibrio (3 ms).
+CONFIG_BT_CTRL_PINNED_TO_CORE_1=y
+CONFIG_BLUEPAD32_PLATFORM_CUSTOM=y
+CONFIG_BLUEPAD32_MAX_DEVICES=1
+CONFIG_BLUEPAD32_ENABLE_BLE_BY_DEFAULT=y
+# Sin consola propia de Bluepad32: el USB es el teclado del programa.
+# CONFIG_BLUEPAD32_USB_CONSOLE_ENABLE is not set
+# Bluepad32 imprime con printf cada anuncio BLE en INFO: solo errores.
+CONFIG_BLUEPAD32_LOG_LEVEL_ERROR=y
+CONFIG_BTSTACK_AUDIO=n
