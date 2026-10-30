@@ -5,3 +5,15 @@
 .vscode/ipch
 external/
 respaldos/
+# (fase 21) lo que no es fuente: volcados del monitor, entorno de Python, cache del filtro,
+# ficheros del editor y el sdkconfig generado. La fuente de verdad de la configuracion es
+# sdkconfig.defaults (comprobado el 30/10/2026: borrar el generado y compilar lo rehace
+# identico, linea a linea).
+logs/
+logs_antiguos/
+monitor/__pycache__/
+.venv/
+sdkconfig.esp32-s3-devkitm-1
+sdkconfig.old
+.vscode/settings.json
+*.code-workspace
