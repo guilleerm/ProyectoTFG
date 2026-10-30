@@ -1,6 +1,25 @@
 /*
  * ===========================================================================
  *  TFG: robot bipedo con ruedas (ETSISI-UPM) - VEGA
+ *
+ *  (FASE 20, 30/10/2026) MANDO BLUETOOTH Y ARRANQUE AUTONOMO. Diseno:
+ *  _NOTAS_ASISTENTE/36_DISEÑO_MANDO.md. El programa anterior (fase 19) esta en
+ *  el commit dabbe21 (git show dabbe21:src/main.cpp).
+ *   - Mando de Xbox Series (1914) por BLE con Bluepad32 5.0.0-beta0 (src/mando_bp32.c),
+ *     tarea "bt" y controlador BLE en el nucleo 1. Tabla de particiones propia
+ *     (particiones_mando.csv): NVS en 0x9000 sin mover, app de 3 MB.
+ *   - Al encender: ventana de 8 s (una tecla o BOOT = modo MANUAL, el programa
+ *     de siempre); si no, i y s solos, theta0 de la tabla (sin e) y signos de
+ *     EQ_SIGNO_INICIAL (sin r); espera SIN PAR a que lo sujeten erguido 2 s; g; q.
+ *   - Stick izquierdo: avance (0,05 m/s, 0,10 con la cruceta) y giro (30 gr/s),
+ *     con rampas; la ley pasa a Kv (w_s - w_ref) y Kr (gz - w_ref) y x_ref y el
+ *     rumbo de referencia avanzan con las referencias. X/Y/B altura, LB+RB
+ *     matar (EN a 0 desde la tarea BLE), A 1 s re-armar tras un corte.
+ *   - En modo mando CORTE_RECORRIDO y CORTE_GIRO se cambian por
+ *     CORTE_SEGUIMIENTO (|x - x_ref| > 25 cm 500 ms); el resto de cortes igual.
+ *   - Sin enlace (sin foto del mando en 500 ms): referencias a cero con rampa y
+ *     se queda equilibrando. Linea nueva "robot: C" cada segundo.
+ *   - En MANUAL todo es como en la fase 19 (la ley no ve el mando; solo LB+RB).
  *  Programa del ROBOT MONTADO, FASE 14: el PRIMER LAZO DE EQUILIBRIO, encima
  *  del programa de la fase 13 (integracion de la fase 12 con la geometria
  *  real de las patas, la IMU al derecho, la calibracion de initFOC() en el
@@ -638,7 +657,9 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"           /* (fase 20) RTC_NOINIT_ATTR: guardian de reinicios */
 #include "esp_chip_info.h"
+#include "esp_heap_caps.h"      /* (fase 20) heap interno minimo en la linea C */
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"        /* esp_rom_crc32_le: CRC de los datos de la NVS */
@@ -658,6 +679,7 @@ extern "C" {
 #include "sh2.h"
 #include "sh2_err.h"
 #include "sh2_SensorValue.h"
+#include "mando_bp32.h"         /* (fase 20) mando de Xbox por BLE (Bluepad32) */
 #include "shtp.h"               /* SHTP_BAD_SN (6): evento de transporte */
 }
 
@@ -1405,7 +1427,8 @@ typedef enum {
     ORD_EQ_KD_BAJA, ORD_EQ_KV_SUBE, ORD_EQ_KV_BAJA,
     ORD_EQ_PULSO,                                    /* (fase 15) tecla T */
     ORD_ARR,                                         /* (fase 17) tecla M: ensayo de arranque */
-    ORD_ALT_BAJA, ORD_ALT_SUBE, ORD_ALT_QUIETO       /* (fase 19) teclas < > = */
+    ORD_ALT_BAJA, ORD_ALT_SUBE, ORD_ALT_QUIETO,      /* (fase 19) teclas < > = */
+    ORD_ALT_IR_BAJA, ORD_ALT_IR_NOMINAL, ORD_ALT_IR_ALTA   /* (fase 20) botones X Y B del mando */
 } orden_t;
 
 typedef enum {
@@ -1459,7 +1482,8 @@ typedef enum {
     CORTE_ERROR = 1, CORTE_VELOCIDAD, CORTE_I2C, CORTE_PASADA,
     /* (fase 14) cortes del modo equilibrio (26 par. 5) */
     CORTE_CAIDA, CORTE_CAIDA_ROLL, CORTE_IMU, CORTE_SATURACION, CORTE_RECORRIDO, CORTE_GIRO, CORTE_PERRO,
-    CORTE_RUMBO                                      /* (fase 18) el rumbo se aleja de la referencia */
+    CORTE_RUMBO,                                     /* (fase 18) el rumbo se aleja de la referencia */
+    CORTE_SEGUIMIENTO                                /* (fase 20) modo mando: |x - x_ref| > 25 cm 500 ms */
 } corte_t;
 
 /* (fase 14) Motivo de la linea EQ FIN: 0 tecla q, 1 ESPACIO, EQM_CORTE + corte_t */
@@ -1623,6 +1647,45 @@ typedef struct {
     float   gz;                 /* (fase 18) rad/s, + mientras gira a su izquierda (visto desde arriba, antihorario) */
 } eq_imu_t;
 static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0, 0.0f, 0.0f, 0.0f };   /* SIEMPRE bajo mux_imu */
+
+/* ===================== (FASE 20) MANDO: constantes y lo compartido ==========
+ * Diseno: _NOTAS_ASISTENTE/36_DISEÑO_MANDO.md (§2 estados, §4 velocidad).
+ * La tarea de informe (nucleo 1) deja los objetivos del stick (g_md_v_obj,
+ * g_md_w_obj); el LAZO (nucleo 0) decide si el enlace vale mirando la hora de
+ * la foto del mando, hace las rampas, mueve x_ref y el rumbo de referencia, y
+ * deja sus valores para la linea C. En MANUAL nada de esto actua: la ley es la
+ * de la fase 19 al pie de la letra. */
+#define MANDO_TIMEOUT_MS      500      /* PROVISIONAL: se valida con el gap medido (B2) */
+#define MANDO_V_N             2
+static const float MANDO_V_MAX_M_S[MANDO_V_N] = { 0.05f, 0.10f };   /* tope: 0 al arrancar; cruceta arriba/abajo */
+#define MANDO_W_MAX_GRS       30.0f    /* los escalones de 30 gr llegan en 0,95-1,28 s */
+#define MANDO_ACEL_M_S2       0.10f    /* inclinacion atan(a/g) = 0,6 gr */
+#define MANDO_FRENA_M_S2      0.20f    /* 1,2 gr; de 0,10 a 0 en 0,5 s y 2,5 cm */
+#define MANDO_ACEL_W_GRS2     60.0f
+#define MANDO_FRENA_W_GRS2    120.0f
+#define MANDO_ZONA_MUERTA     0.15f    /* por eje, reescalada */
+#define MANDO_CENTRADO        0.10f    /* "centrado" = los dos ejes por debajo */
+#define MANDO_SIGNO_V         (+1)     /* stick adelante (axis_y < 0) = avance +; se comprueba en B4 */
+#define MANDO_SIGNO_W         (+1)     /* stick a la izquierda (axis_x < 0) = giro a la izquierda (psi +) */
+#define MANDO_SEG_CONGELA_CM  5.0f     /* |x - x_ref| mayor: x_ref deja de avanzar */
+#define MANDO_SEG_CORTE_CM    25.0f    /* CORTE_SEGUIMIENTO ... */
+#define MANDO_SEG_CORTE_MS    500      /* ... durante 500 ms */
+#define MANDO_PSI_CONGELA_GR  10.0f    /* |e_psi| mayor: el rumbo de referencia deja de avanzar */
+
+static volatile bool  g_md_modo = false;     /* true = modo mando (fuera de MANUAL y de la ventana) */
+static volatile float g_md_v_obj = 0.0f;     /* m/s que pide el stick (zona muerta y tope ya puestos) */
+static volatile float g_md_w_obj = 0.0f;     /* gr/s que pide el stick */
+static volatile float g_md_v_ref = 0.0f;     /* m/s con rampa (SOLO la escribe el lazo) */
+static volatile float g_md_w_ref = 0.0f;     /* gr/s con rampa (SOLO la escribe el lazo) */
+static volatile float g_md_dx_cm = 0.0f;     /* x - x_ref de la ultima pasada */
+static volatile float g_md_epsi_gr = 0.0f;   /* error de rumbo de la ultima pasada */
+static volatile float g_md_u_abs = 0.0f;     /* |u| de avance de la ultima pasada (V) */
+static volatile bool  g_md_enlace_lazo = false;  /* el enlace segun el lazo (foto reciente) */
+static float   s_md_psi_gr = 0.0f;           /* SOLO el lazo: rumbo de referencia acumulado por el stick */
+static float   s_md_epsi_prev = 0.0f;        /* SOLO el lazo: e_psi de la pasada anterior */
+static int64_t s_md_ult_us = 0;              /* SOLO el lazo: hora de la pasada anterior (dt) */
+static int64_t s_md_seg_desde_us = 0;        /* SOLO el lazo: desde cuando |dx| > 25 cm */
+static volatile uint32_t g_md_matar = 0;     /* pulsaciones de LB+RB (las cuenta el hilo BLE) */
 /* (fase 18, cabecera R1) gz integrado y precision del vector de rotacion: los
  * escribe on_sensor() y los lee imu_robot(), los dos bajo mux_imu. */
 static float g_imu_yaw_g_rad = 0.0f;
@@ -2030,6 +2093,7 @@ static const char *texto_corte(uint8_t m)
     case CORTE_SATURACION: return "CORTE_SATURACION: u pegado al techo de 2,8 V durante 300 ms (falta fuerza; valor = ms)";
     case CORTE_RECORRIDO:  return "CORTE_RECORRIDO: una rueda ha avanzado mas de 720 grados (0,50 m) desde la entrada (valor = grados)";
     case CORTE_GIRO:       return "CORTE_GIRO: las dos ruedas se han separado mas de 720 grados (valor = FOC1 - FOC2, grados)";
+    case CORTE_SEGUIMIENTO: return "CORTE_SEGUIMIENTO: (modo mando) el robot va mas de 25 cm por detras/delante de la referencia durante 500 ms: las ruedas no siguen al mando (valor = x - x_ref, cm)";
     case CORTE_RUMBO:      return "CORTE_RUMBO: el error de rumbo ha crecido mas de 30 gr sobre su minimo desde el ultimo cambio de referencia, 200 ms (signo del giro al reves o algo lo engancha; valor = error de rumbo, gr)";
     case CORTE_PERRO:      return "CORTE perro guardian: el lazo llevaba 50 ms sin pasada (EN ya a 0 desde la tarea del perro)";
     default:              return "?";
@@ -2051,6 +2115,7 @@ static const char *nombre_corte(uint8_t m)
     case CORTE_RECORRIDO:  return "CORTE_RECORRIDO";
     case CORTE_GIRO:       return "CORTE_GIRO";
     case CORTE_RUMBO:      return "CORTE_RUMBO";
+    case CORTE_SEGUIMIENTO: return "CORTE_SEGUIMIENTO";
     case CORTE_PERRO:      return "CORTE_PERRO (perro guardian)";
     default:               return "CORTE_?";
     }
@@ -3263,6 +3328,63 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         }
     }
     seg_pasada(ahora, x_cm);
+    /* 3a''. (fase 20, 36_DISEÑO_MANDO §4) REFERENCIAS DEL MANDO. Solo en modo
+     *       mando; en MANUAL v_ref = w_ref = 0 y la ley es la de la fase 19.
+     *       El enlace lo decide el LAZO con la hora de la foto del mando (no
+     *       depende de que el hilo BLE siga vivo): sin foto en 500 ms, objetivo 0
+     *       y las rampas llevan las referencias a cero (<= 0,5 s). */
+    if (g_md_modo) {
+        if (s_md_ult_us < g_eq_t0_us) s_md_ult_us = ahora;      /* primera pasada de la sesion: dt 0 */
+        float dt_md = (float)(ahora - s_md_ult_us) / 1e6f;
+        s_md_ult_us = ahora;
+        if (dt_md < 0.0f) dt_md = 0.0f;
+        if (dt_md > 0.01f) dt_md = 0.01f;                        /* como el theta0 automatico */
+        mando_foto_t mf;
+        mando_bp32_foto(&mf);
+        const bool enlace = mando_bp32_enlazado() && mf.t_us != 0 &&
+                            (ahora - mf.t_us) <= (int64_t)MANDO_TIMEOUT_MS * 1000;
+        g_md_enlace_lazo = enlace;
+        float v_obj = enlace ? g_md_v_obj : 0.0f;
+        float w_obj = enlace ? g_md_w_obj : 0.0f;
+        const float dx_md = x_cm - g_pos_xref_cm;
+        /* Topes de seguimiento: si el robot no sigue, la referencia no se escapa */
+        if (fabsf(dx_md) > MANDO_SEG_CONGELA_CM) v_obj = 0.0f;
+        if (fabsf(s_md_epsi_prev) > MANDO_PSI_CONGELA_GR) w_obj = 0.0f;
+        /* Rampas: acelera hacia un objetivo mayor del mismo signo; frena en lo demas */
+        {
+            float v = g_md_v_ref;
+            const bool acel_v = (fabsf(v_obj) > fabsf(v)) && (v_obj * v >= 0.0f);
+            const float pv = (acel_v ? MANDO_ACEL_M_S2 : MANDO_FRENA_M_S2) * dt_md;
+            if (v < v_obj) { v += pv; if (v > v_obj) v = v_obj; }
+            else if (v > v_obj) { v -= pv; if (v < v_obj) v = v_obj; }
+            g_md_v_ref = v;
+            float w = g_md_w_ref;
+            const bool acel_w = (fabsf(w_obj) > fabsf(w)) && (w_obj * w >= 0.0f);
+            const float pw = (acel_w ? MANDO_ACEL_W_GRS2 : MANDO_FRENA_W_GRS2) * dt_md;
+            if (w < w_obj) { w += pw; if (w > w_obj) w = w_obj; }
+            else if (w > w_obj) { w -= pw; if (w < w_obj) w = w_obj; }
+            g_md_w_ref = w;
+        }
+        /* x_ref avanza con v_ref (cm); el rumbo de referencia con w_ref (gr) */
+        if (g_pos_on && fabsf(dx_md) <= MANDO_SEG_CONGELA_CM) g_pos_xref_cm += 100.0f * g_md_v_ref * dt_md;
+        if (fabsf(s_md_epsi_prev) <= MANDO_PSI_CONGELA_GR) s_md_psi_gr = envolver180(s_md_psi_gr + g_md_w_ref * dt_md);
+        g_md_dx_cm = dx_md;
+        /* CORTE_SEGUIMIENTO (sustituye en modo mando a CORTE_RECORRIDO) */
+        if (fabsf(dx_md) > MANDO_SEG_CORTE_CM) {
+            if (s_md_seg_desde_us == 0) s_md_seg_desde_us = ahora;
+            else if (ahora - s_md_seg_desde_us >= (int64_t)MANDO_SEG_CORTE_MS * 1000) {
+                cortar(-1, CORTE_SEGUIMIENTO, dx_md);
+                return;
+            }
+        } else {
+            s_md_seg_desde_us = 0;
+        }
+    } else {
+        /* MANUAL: sin velocidades de mando (el rumbo acumulado se queda: no hay salto) */
+        g_md_v_ref = 0.0f;
+        g_md_w_ref = 0.0f;
+        g_md_enlace_lazo = false;
+    }
     /* 3a'. (fase 19, cabecera A3) la tabla de theta0 y Kd de la postura de
      *      llegada: durante la rampa (INTERPOLA) o al llegar (SALTO). Antes del
      *      theta0 automatico y del termino de posicion, que parten de la base. */
@@ -3320,7 +3442,11 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const float kp = EQ_KP[g_eq_kp_idx];
     const float kd = g_eq_kd_v;                   /* (fase 19) el Kd EN VIGOR (escalera o tabla de la postura) */
     const float kv = EQ_KV[g_eq_kv_idx];
-    float u_avance = kp * e_rad + kd * f.gy + kv * w_s;
+    /* (fase 20) Kv sobre (w_s - w_ref): con el mando, el equilibrio de la ley es
+     * rodar a v_ref; sin w_ref haria falta 0,30 x 2,5 / 27 rad = 1,6 gr de
+     * inclinacion para sostener 0,10 m/s. En MANUAL w_ref = 0: la ley de siempre. */
+    const float w_ref_md = g_md_v_ref / EQ_RUEDA_R_M;
+    float u_avance = kp * e_rad + kd * f.gy + kv * (w_s - w_ref_md);
     /* 4b. (fase 15) Pulso de par (tecla T): +A voltios los primeros 150 ms,
      *     ANTES del recorte (el total nunca pasa del techo). */
     if (PUL.estado == 1 && (ahora - PUL.t0_us) < (int64_t)EQ_PULSO_MS * 1000) u_avance += PUL.amp;
@@ -3347,6 +3473,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     float u = u_pedida;                           /* (fase 17) = u_avance + u_comp (u_comp = 0 sin O) */
     if (u >  techo) u =  techo;
     if (u < -techo) u = -techo;
+    g_md_u_abs = fabsf(u);                        /* (fase 20) para los tramos del mando */
     /* 6. (fase 18, cabecera R3-R6) SEGUIDOR DE RUMBO.
      *  6a. Rumbo de la fuente de esta sesion, en gr, envuelto a +-180. RUEDAS:
      *      la inferencia rumbo = SIGNO x 0,323 x a_d (cabecera R2), 0 al entrar. */
@@ -3375,7 +3502,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
             gir_cerrar(true, 254);
             const int de = s_giro_off;
             s_giro_off = g_giro_off_pedido;
-            const float ref_n = envolver180(s_giro_psi0 + (float)s_giro_off);
+            const float ref_n = envolver180(s_giro_psi0 + (float)s_giro_off + s_md_psi_gr);
             s_giro_e_min = fabsf(envolver180(psi - ref_n));
             s_giro_corte_desde_us = 0;
             g_giro_off_de = de;
@@ -3384,15 +3511,17 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
             avisar(AV_EQ_GIRO_REF, -1, 0, (float)s_giro_off);
         }
     }
-    const float ref = envolver180(s_giro_psi0 + (float)s_giro_off);
+    const float ref = envolver180(s_giro_psi0 + (float)s_giro_off + s_md_psi_gr);   /* (fase 20) + el rumbo del stick */
     g_giro_ref_gr = ref;
     const float e_psi = envolver180(psi - ref);   /* CAMINO CORTO: nunca mas de 180 gr */
+    s_md_epsi_prev = e_psi;                       /* (fase 20) para el tope del rumbo de la pasada siguiente */
+    g_md_epsi_gr = e_psi;
     /*  6c. La ley del giro y su presupuesto: |u| + |u_giro| <= techo. */
     float u_giro = 0.0f;
     bool g_tope = false, g_presu = false;
     if (g_eq_giro_on) {
         u_giro = -(float)EQ_GIRO_SIGNO * (EQ_GIRO_KPSI[g_giro_kpsi_idx] * e_psi / RAD_A_GRADOS
-                                          + EQ_GIRO_KR[g_giro_kr_idx] * f.gz);
+                                          + EQ_GIRO_KR[g_giro_kr_idx] * (f.gz - g_md_w_ref / RAD_A_GRADOS));   /* (fase 20) - w_ref */
         const float tope_g = EQ_GIRO_MAX_V * frac;
         if (u_giro >  tope_g) { u_giro =  tope_g; g_tope = true; }
         if (u_giro < -tope_g) { u_giro = -tope_g; g_tope = true; }
@@ -3491,10 +3620,15 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     } else {
         g_eq_sat_desde_us = 0;
     }
-    for (int i = 0; i < 2; i++) {
-        if (fabsf(av[i]) > EQ_RECORRIDO_GR) { cortar(i, CORTE_RECORRIDO, av[i]); return; }
+    /* (fase 20) En modo mando el robot rueda y gira a proposito: CORTE_RECORRIDO y
+     * CORTE_GIRO saltarian (0,50 m; ~116 gr de giro). Los sustituyen
+     * CORTE_SEGUIMIENTO (arriba) y CORTE_RUMBO (abajo, igual que siempre). */
+    if (!g_md_modo) {
+        for (int i = 0; i < 2; i++) {
+            if (fabsf(av[i]) > EQ_RECORRIDO_GR) { cortar(i, CORTE_RECORRIDO, av[i]); return; }
+        }
+        if (fabsf(av[0] - av[1]) > EQ_DIFERENCIA_GR) { cortar(-1, CORTE_GIRO, av[0] - av[1]); return; }
     }
-    if (fabsf(av[0] - av[1]) > EQ_DIFERENCIA_GR) { cortar(-1, CORTE_GIRO, av[0] - av[1]); return; }
     /* (fase 18, cabecera R6) CORTE_RUMBO: con la sujecion encendida y la rampa
      * completa, el error de rumbo crece 30 gr por encima de su minimo desde el
      * ultimo cambio de referencia durante 200 ms. Un giro bueno solo baja el
@@ -3591,6 +3725,13 @@ static uint8_t eq_entrar(int est, float *valor)
     s_giro_e_min = 0.0f;
     GIR.estado = 0;
     s_f17_pitch0_ok = false;
+    /* (fase 20) referencias del mando a cero en cada entrada */
+    g_md_v_ref = 0.0f;
+    g_md_w_ref = 0.0f;
+    s_md_psi_gr = 0.0f;
+    s_md_epsi_prev = 0.0f;
+    s_md_ult_us = 0;
+    s_md_seg_desde_us = 0;
     portENTER_CRITICAL(&mux_lazo);
     memset(&EQV, 0, sizeof(EQV));
     memset(&EQS, 0, sizeof(EQS));
@@ -4330,10 +4471,18 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
         break;
 
     case ORD_ALT_BAJA:
-    case ORD_ALT_SUBE: {
-        /* (fase 19, cabecera A2) cambio de postura: < baja una, > sube una */
+    case ORD_ALT_SUBE:
+    case ORD_ALT_IR_BAJA:
+    case ORD_ALT_IR_NOMINAL:
+    case ORD_ALT_IR_ALTA: {
+        /* (fase 19, cabecera A2) cambio de postura: < baja una, > sube una.
+         * (fase 20) X / Y / B del mando: ir directamente a BAJA / NOMINAL / ALTA,
+         * con la misma rampa y los mismos rechazos. */
         const bool sube = (o == ORD_ALT_SUBE);
-        const int tecla_c = sube ? '>' : '<';
+        const int ir = (o == ORD_ALT_IR_BAJA) ? ALT_BAJA : (o == ORD_ALT_IR_NOMINAL) ? ALT_NOMINAL
+                     : (o == ORD_ALT_IR_ALTA) ? ALT_ALTA : -1;
+        const int tecla_c = (o == ORD_ALT_IR_BAJA) ? 'X' : (o == ORD_ALT_IR_NOMINAL) ? 'Y'
+                          : (o == ORD_ALT_IR_ALTA) ? 'B' : (sube ? '>' : '<');
         const bool en_eq = s_eq_sesion && g_eq;
         const int64_t ahora = esp_timer_get_time();
         if (s_eq_sesion && !g_eq)                          { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); break; }
@@ -4354,7 +4503,7 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
                 break;
             }
         }
-        const int a = alt_destino(sube ? 1 : 0);
+        const int a = (ir >= 0) ? ((ir == g_alt_post) ? -1 : ir) : alt_destino(sube ? 1 : 0);
         if (a < 0)                                         { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_TOPE, 0); break; }
         const int de = g_alt_post;
         if (en_eq) {
@@ -6846,6 +6995,634 @@ static void tecla(char c)
     }
 }
 
+/* ===================== (FASE 20) MANDO Y ARRANQUE AUTONOMO ====================
+ * Diseno: _NOTAS_ASISTENTE/36_DISEÑO_MANDO.md. Corre en la tarea de informe
+ * (nucleo 1, cada 10 ms) con mando_tick(). Los pasos de la cadena i s g q se
+ * piden con enviar(ORD_...) como si fueran teclas, y el avance se decide
+ * mirando el estado global (g_estado, g_eq, las patas), no los avisos.
+ *
+ *  VENTANA 8 s (tecla o BOOT = MANUAL) -> COMPROBAR -> PREPARAR (i, s, NOMINAL,
+ *  theta0 de la tabla) -> ESPERA_ERGUIDO (sin par, 2 s erguido) -> MOTORES (g)
+ *  -> ENTRAR (0,5 s erguido + q) -> QUIETO <-> CONDUCE, ALTURA -> CORTADO (A 1 s
+ *  re-arma) ; ABORTADO (patas sueltas, solo se sale apagando) ; MANUAL.
+ * ========================================================================== */
+#define AUTO_VENTANA_MS        8000
+#define AUTO_ESPERA_PATAS_MS   1500
+#define AUTO_PREPARAR_MAX_MS   6000
+#define AUTO_ERGUIDO_MS        2000
+#define AUTO_RECHEQUEO_MS      500
+#define AUTO_G_MAX_MS          6000
+#define AUTO_PIERDE_ERGUIDO_MS 1000
+#define AUTO_RECHAZOS_MAX      3
+#define AUTO_Q_ESPERA_MS       300      /* lo que se espera a que la q abra la sesion */
+#define AUTO_ERG_PITCH_GR      3.0f
+#define AUTO_ERG_ROLL_GR       10.0f
+#define AUTO_ERG_GY_GRS        20.0f
+#define AUTO_IMU_EDAD_MS       30
+#define MANDO_CENTRADO_MS      1000
+#define MANDO_A_MANTENER_MS    1000
+#define MANDO_BOOT_EMPAREJAR_MS 5000
+#define MANDO_QQ_MS            1000
+#define MANDO_STICK_LINEA_MS   500
+#define MANDO_TRAMO_FIN_MS     2000
+#define MANDO_N_TRAMOS         16
+#define BOOT_GPIO              GPIO_NUM_0   /* boton BOOT de la DevKitM-1 (0 = pulsado) */
+#define NVS_CLAVE_MANDO        "mando_mac"  /* direccion del mando emparejado (6 bytes) */
+
+typedef enum { MD_VENTANA, MD_COMPROBAR, MD_PREPARAR, MD_ESPERA, MD_MOTORES, MD_ENTRAR, MD_QUIETO,
+               MD_CONDUCE, MD_ALTURA, MD_CORTADO, MD_ABORTADO, MD_MANUAL, MD_N } md_est_t;
+static const char *const MD_NOMBRE[MD_N] = { "VENTANA", "COMPROBAR", "PREPARAR", "ESPERA_ERGUIDO", "MOTORES",
+                                             "ENTRAR", "QUIETO", "CONDUCE", "ALTURA", "CORTADO", "ABORTADO",
+                                             "MANUAL" };
+
+static volatile int64_t g_md_t_app_fin = 0;   /* hora de 'app_main termina' (empieza la ventana) */
+static volatile bool    g_md_ble_on = false;  /* se ha creado la tarea BLE */
+static uint32_t g_md_anomalos = 0;            /* reinicios anomalos seguidos (guardian de la RTC) */
+static md_est_t s_md = MD_VENTANA;
+static int64_t  s_md_t_est = 0;               /* hora de entrada en el estado */
+static const char *s_md_motivo = "";
+static char     s_md_motivo_buf[96];
+static int      s_md_tope = 0;                /* indice de MANDO_V_MAX_M_S */
+static int      s_md_rechazos = 0;
+static uint32_t s_md_err_enc0[2] = { 0, 0 };  /* fallos I2C al empezar la ventana */
+/* tiempos del auto-arranque (s desde el encendido; -1 = aun no) */
+static float    s_md_tt[5] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };   /* fin ventana, patas, erguido, g fin, EQUILIBRIO */
+
+typedef struct {
+    float t0_s, dur_s, tope, v_media, x_cm, psi_gr, u_media, u_max, dx_max;
+    uint32_t n, n_v, n_sat;
+    float v_suma, u_suma, x0;
+} md_tramo_t;
+static md_tramo_t s_tramos[MANDO_N_TRAMOS];
+static int s_tramo_n = 0;          /* tramos cerrados (el anillo guarda los ultimos 16) */
+static md_tramo_t s_tramo;         /* el abierto */
+static bool s_tramo_abierto = false;
+static int64_t s_tramo_cero_desde = 0;
+
+static float md_t_s(int64_t t) { return (float)t / 1e6f; }
+
+static void md_cambiar(md_est_t e, int64_t ahora)
+{
+    if (e != s_md) ESP_LOGI(TAG, "MANDO estado %s -> %s", MD_NOMBRE[s_md], MD_NOMBRE[e]);
+    s_md = e;
+    s_md_t_est = ahora;
+    g_md_modo = (e != MD_VENTANA && e != MD_MANUAL);
+}
+
+static bool md_motores_sin_par(void) { return g_estado == EST_REPOSO || g_estado == EST_ARMADO; }
+
+static void md_abortar(const char *motivo, int64_t ahora)
+{
+    s_md_motivo = motivo;
+    ESP_LOGE(TAG, "AUTO ABORTADO: %s (apaga y enciende, o PC)", motivo);
+    if (g_estado != EST_REPOSO) enviar(ORD_PARAR);
+    /* Patas SIN PULSOS: es la senal visible del aborto (no hay LED: GPIO48 es el servo S2).
+     * ORD_SERVO_ENGANCHAR alterna; solo se manda si estan enganchadas. */
+    if (SERVO_EST[0].activo || SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
+    if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA3);
+    md_cambiar(MD_ABORTADO, ahora);
+}
+
+/* "Erguido": cerca del theta0 de la postura, quieto, IMU fresca y, si hay mando
+ * enlazado, el stick en el centro. */
+static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, float *rl, float *gyg)
+{
+    eq_imu_t f;
+    eq_foto(&f);
+    *dp = f.pitch_gr - g_eq_th0_gr;
+    *rl = f.roll_gr;
+    *gyg = f.gy * RAD_A_GRADOS;
+    if (!f.valida) return false;
+    if (eq_edad_us(&f, ahora) >= (uint32_t)AUTO_IMU_EDAD_MS * 1000u) return false;
+    if (fabsf(*dp) >= AUTO_ERG_PITCH_GR || fabsf(*rl) >= AUTO_ERG_ROLL_GR || fabsf(*gyg) >= AUTO_ERG_GY_GRS) return false;
+    if (enlace && !centrado) return false;
+    return true;
+}
+
+static float md_zona_muerta(float n)
+{
+    const float a = fabsf(n);
+    if (a < MANDO_ZONA_MUERTA) return 0.0f;
+    const float r = (a - MANDO_ZONA_MUERTA) / (1.0f - MANDO_ZONA_MUERTA);
+    return (n < 0.0f) ? -r : r;
+}
+
+static void md_mac_txt(const uint8_t *m, char *b) { sprintf(b, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]); }
+
+/* Direccion del mando en la NVS: se lee en app_main y se escribe SOLO con los
+ * motores sin par (una escritura en flash para la cache de los dos nucleos). */
+static void md_nvs_leer_mac(void)
+{
+    uint8_t mac[6] = { 0 };
+    size_t tam = sizeof(mac);
+    nvs_handle_t h;
+    bool ok = false;
+    if (nvs_open(NVS_ESPACIO, NVS_READONLY, &h) == ESP_OK) {
+        ok = (nvs_get_blob(h, NVS_CLAVE_MANDO, mac, &tam) == ESP_OK && tam == sizeof(mac));
+        nvs_close(h);
+    }
+    mando_bp32_poner_mac(mac, ok);
+    char t[20];
+    md_mac_txt(mac, t);
+    ESP_LOGW(TAG, "MANDO: emparejado guardado en la NVS: %s", ok ? t : "NINGUNO (pulsa # o BOOT 5 s con los motores sin par)");
+}
+
+static void md_nvs_tick(void)
+{
+    if (!md_motores_sin_par()) return;
+    uint8_t mac[6];
+    if (mando_bp32_mac_pendiente(mac)) {
+        nvs_handle_t h;
+        esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
+        if (r == ESP_OK) {
+            r = nvs_set_blob(h, NVS_CLAVE_MANDO, mac, sizeof(mac));
+            if (r == ESP_OK) r = nvs_commit(h);
+            nvs_close(h);
+        }
+        char t[20];
+        md_mac_txt(mac, t);
+        ESP_LOGW(TAG, "MANDO: %s grabado en la NVS: %s", t, esp_err_to_name(r));
+        mando_bp32_mac_grabada();
+    }
+    if (mando_bp32_borrado_pendiente()) {
+        nvs_handle_t h;
+        esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
+        if (r == ESP_OK) {
+            r = nvs_erase_key(h, NVS_CLAVE_MANDO);
+            if (r == ESP_ERR_NVS_NOT_FOUND) r = ESP_OK;
+            if (r == ESP_OK) r = nvs_commit(h);
+            nvs_close(h);
+        }
+        ESP_LOGW(TAG, "MANDO: direccion borrada de la NVS: %s", esp_err_to_name(r));
+        mando_bp32_borrado_hecho();
+    }
+}
+
+/* MATAR desde el hilo BLE (LB + RB): lo mismo que ESPACIO, sin pasar por el lazo. */
+extern "C" void mando_matar(void)
+{
+    if (g_estado != EST_REPOSO) {
+        gpio_set_level((gpio_num_t)FOC[0].en, 0);
+        gpio_set_level((gpio_num_t)FOC[1].en, 0);
+    }
+    const orden_t o = ORD_PARAR;
+    (void)xQueueSend(q_orden, &o, 0);
+    g_md_matar = g_md_matar + 1;
+}
+
+static void md_tramo_cerrar(void)
+{
+    md_tramo_t *t = &s_tramo;
+    t->v_media = t->n_v ? t->v_suma / (float)t->n_v : 0.0f;
+    t->u_media = t->n ? t->u_suma / (float)t->n : 0.0f;
+    t->x_cm = g_pos_x_cm - t->x0;
+    s_tramos[s_tramo_n % MANDO_N_TRAMOS] = *t;
+    s_tramo_n++;
+    s_tramo_abierto = false;
+}
+
+/* Tramos: empiezan cuando el stick pide algo y acaban 2 s despues de volver a 0. */
+static void md_tramo_tick(int64_t ahora, float dt)
+{
+    const bool pide = (g_md_v_obj != 0.0f || g_md_w_obj != 0.0f);
+    const bool en_eq = (g_eq != 0);
+    if (!s_tramo_abierto) {
+        if (!(pide && en_eq)) return;
+        memset(&s_tramo, 0, sizeof(s_tramo));
+        s_tramo.t0_s = md_t_s(ahora);
+        s_tramo.tope = MANDO_V_MAX_M_S[s_md_tope];
+        s_tramo.x0 = g_pos_x_cm;
+        s_tramo_abierto = true;
+        s_tramo_cero_desde = 0;
+    }
+    md_tramo_t *t = &s_tramo;
+    const float v = g_md_v_ref, u = g_md_u_abs, dx = fabsf(g_md_dx_cm);
+    t->dur_s = md_t_s(ahora) - t->t0_s;
+    t->tope = MANDO_V_MAX_M_S[s_md_tope];
+    if (fabsf(v) >= 0.95f * t->tope) { t->v_suma += v; t->n_v++; }
+    t->u_suma += u;
+    t->n++;
+    if (u > t->u_max) t->u_max = u;
+    if (u >= 0.9f * EQ_TECHO_V) t->n_sat++;
+    if (dx > t->dx_max) t->dx_max = dx;
+    t->psi_gr += g_md_w_ref * dt;
+    if (!en_eq) { md_tramo_cerrar(); return; }
+    if (pide) s_tramo_cero_desde = 0;
+    else if (s_tramo_cero_desde == 0) s_tramo_cero_desde = ahora;
+    else if (ahora - s_tramo_cero_desde >= (int64_t)MANDO_TRAMO_FIN_MS * 1000) md_tramo_cerrar();
+}
+
+static void md_volcar(void)
+{
+    ESP_LOGW(TAG, "AUTO tiempos: fin ventana %.1f s, patas %.1f, erguido %.1f, g fin %.1f, EQUILIBRIO %.1f "
+                  "(s desde el encendido; -1 = no ha pasado)",
+             (double)s_md_tt[0], (double)s_md_tt[1], (double)s_md_tt[2], (double)s_md_tt[3], (double)s_md_tt[4]);
+    const int n = (s_tramo_n < MANDO_N_TRAMOS) ? s_tramo_n : MANDO_N_TRAMOS;
+    ESP_LOGW(TAG, "MANDO tramos: %d cerrados (se guardan los ultimos %d)%s", s_tramo_n, MANDO_N_TRAMOS,
+             s_tramo_abierto ? " + 1 abierto (sale al cerrarse)" : "");
+    for (int k = 0; k < n; k++) {
+        const int idx = (s_tramo_n - n + k) % MANDO_N_TRAMOS;
+        const md_tramo_t *t = &s_tramos[idx];
+        ESP_LOGW(TAG, "MANDO tramo %d: t0 %.1f s dur %.1f s | tope %.2f v_ref media a tope %+.3f m/s (%" PRIu32
+                      " muestras) | x %+.1f cm psi %+.0f gr | |u| medio %.2f max %.2f V sat %" PRIu32 " | dx max %.1f cm",
+                 s_tramo_n - n + k + 1, (double)t->t0_s, (double)t->dur_s, (double)t->tope, (double)t->v_media,
+                 t->n_v, (double)t->x_cm, (double)t->psi_gr, (double)t->u_media, (double)t->u_max, t->n_sat,
+                 (double)t->dx_max);
+    }
+}
+
+/* Teclas en modo mando. Devuelve true si la tecla sigue a tecla() (lo de siempre). */
+static bool mando_filtrar_tecla(char c, int64_t ahora)
+{
+    /* Las teclas propias del mando valen en cualquier estado */
+    if (c == '#' || c == '$') {
+        if (!g_md_ble_on) { ESP_LOGW(TAG, "MANDO %c RECHAZADO: el BLE esta desactivado en este arranque", c); return false; }
+        if (!md_motores_sin_par() || s_md == MD_MOTORES || s_md == MD_ENTRAR) {
+            ESP_LOGW(TAG, "MANDO %c RECHAZADO: solo con los motores sin par (graba en la flash)", c);
+            return false;
+        }
+        if (c == '#') mando_bp32_emparejar(); else mando_bp32_olvidar();
+        return false;
+    }
+    if (c == '!') { md_volcar(); return false; }
+    if (s_md == MD_VENTANA) {
+        ESP_LOGW(TAG, "AUTO -> MANUAL (tecla '%c')", c);
+        md_cambiar(MD_MANUAL, ahora);
+        return true;
+    }
+    if (s_md == MD_MANUAL) return true;
+    if (c == 'Q') {
+        static int64_t t_q = 0;
+        if (t_q != 0 && (ahora - t_q) < (int64_t)MANDO_QQ_MS * 1000 &&
+            (s_md == MD_QUIETO || s_md == MD_ESPERA || s_md == MD_CORTADO || s_md == MD_ABORTADO)) {
+            ESP_LOGW(TAG, "AUTO -> MANUAL (Q Q)");
+            md_cambiar(MD_MANUAL, ahora);
+            t_q = 0;
+        } else {
+            t_q = ahora;
+            ESP_LOGW(TAG, "MANDO Q: otra Q en 1 s para pasar a MANUAL (en QUIETO, ESPERA_ERGUIDO, CORTADO o ABORTADO)");
+        }
+        return false;
+    }
+    if (c == ' ' && (s_md == MD_PREPARAR || s_md == MD_ESPERA || s_md == MD_MOTORES || s_md == MD_ENTRAR)) {
+        ESP_LOGW(TAG, "AUTO: ESPACIO cancela el arranque autonomo -> CORTADO (A 1 s para re-armar)");
+        md_cambiar(MD_CORTADO, ahora);
+    }
+    if (c == ' ' || c == 'j' || c == 'm' || c == '?' || c == 'h') return true;
+    ESP_LOGW(TAG, "MANDO tecla '%c' RECHAZADO: en modo mando solo valen ESPACIO # $ ! j m ? Q Q", c);
+    return false;
+}
+
+static void mando_tick(int64_t ahora)
+{
+    static int64_t t_prev = 0;
+    const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / 1e6f;
+    t_prev = ahora;
+
+    /* ---- Eventos del hilo BLE -> consola ---- */
+    {
+        uint8_t mac[6];
+        char t[20];
+        int ev;
+        while ((ev = mando_bp32_evento(mac)) != ME_NADA) {
+            md_mac_txt(mac, t);
+            switch (ev) {
+            case ME_CONECTADO:       ESP_LOGW(TAG, "MANDO conectado %s", t); break;
+            case ME_DESCONECTADO:    ESP_LOGW(TAG, "MANDO desconectado %s", t); break;
+            case ME_EMPAREJADO:      ESP_LOGW(TAG, "MANDO emparejado %s", t); break;
+            case ME_EMPAREJAR_ABRE:  ESP_LOGW(TAG, "MANDO emparejar 60 s: enciende el mando y manten 3 s su boton de emparejar"); break;
+            case ME_EMPAREJAR_NADIE: ESP_LOGW(TAG, "MANDO emparejar: nadie en 60 s"); break;
+            case ME_OLVIDADO:        ESP_LOGW(TAG, "MANDO olvidado"); break;
+            case ME_RECHAZADO:       ESP_LOGW(TAG, "MANDO RECHAZADO %s: no es el emparejado (# para emparejar otro)", t); break;
+            default: break;
+            }
+            if (ev == ME_CONECTADO && s_md == MD_ABORTADO) mando_bp32_vibrar(MV_LARGA3);
+        }
+    }
+    md_nvs_tick();
+
+    /* ---- MATAR (LB+RB) ---- */
+    static uint32_t matar_visto = 0;
+    if (g_md_matar != matar_visto) {
+        matar_visto = g_md_matar;
+        ESP_LOGE(TAG, "MANDO MATAR (LB+RB): EN de FOC1 y FOC2 a 0 desde la tarea del BLE");
+        if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
+        if (s_md != MD_ABORTADO && s_md != MD_MANUAL && s_md != MD_VENTANA) md_cambiar(MD_CORTADO, ahora);
+    }
+
+    /* ---- Foto del mando y stick ---- */
+    mando_foto_t mf;
+    mando_bp32_foto(&mf);
+    const bool enlace = mando_bp32_enlazado() && mf.t_us != 0 && (ahora - mf.t_us) <= (int64_t)MANDO_TIMEOUT_MS * 1000;
+    float nx = (float)mf.ax / 512.0f, ny = (float)mf.ay / 512.0f;
+    if (nx > 1.0f) nx = 1.0f;
+    if (nx < -1.0f) nx = -1.0f;
+    if (ny > 1.0f) ny = 1.0f;
+    if (ny < -1.0f) ny = -1.0f;
+    const bool centrado = fabsf(nx) < MANDO_CENTRADO && fabsf(ny) < MANDO_CENTRADO;
+    static bool enganchado = false, enlace_prev = false, avisado = false;
+    static int64_t centrado_desde = 0;
+    if (enlace && !enlace_prev) { enganchado = false; avisado = false; centrado_desde = 0; }
+    enlace_prev = enlace;
+    if (!enlace) { enganchado = false; centrado_desde = 0; }
+    else if (!enganchado) {
+        if (centrado) {
+            if (centrado_desde == 0) centrado_desde = ahora;
+            else if (ahora - centrado_desde >= (int64_t)MANDO_CENTRADO_MS * 1000) { enganchado = true; avisado = false; }
+        } else {
+            centrado_desde = 0;
+            if (!avisado) {
+                avisado = true;
+                mando_bp32_vibrar(MV_CORTA3);
+                ESP_LOGW(TAG, "MANDO stick no centrado: ignorado hasta soltarlo 1 s");
+            }
+        }
+    }
+    /* Objetivos para el lazo (solo en QUIETO / CONDUCE) */
+    float v_obj = 0.0f, w_obj = 0.0f;
+    if (enlace && enganchado && (s_md == MD_QUIETO || s_md == MD_CONDUCE)) {
+        v_obj = (float)MANDO_SIGNO_V * (-md_zona_muerta(ny)) * MANDO_V_MAX_M_S[s_md_tope];
+        w_obj = (float)MANDO_SIGNO_W * (-md_zona_muerta(nx)) * MANDO_W_MAX_GRS;
+    }
+    g_md_v_obj = v_obj;
+    g_md_w_obj = w_obj;
+
+    /* ---- Botones (flancos) ---- */
+    static uint16_t b_prev = 0;
+    const uint16_t b = enlace ? mf.botones : 0;
+    const uint16_t pulsa = (uint16_t)(b & ~b_prev);
+    b_prev = b;
+    if (md_motores_sin_par() && pulsa) {
+        static const char *const NB[8] = { "A", "B", "X", "Y", "LB", "RB", "cruceta arriba", "cruceta abajo" };
+        for (int k = 0; k < 8; k++) if (pulsa & (1u << k)) ESP_LOGI(TAG, "MANDO boton %s", NB[k]);
+    }
+    static int64_t t_stick = 0;
+    if (md_motores_sin_par() && enlace && (md_zona_muerta(nx) != 0.0f || md_zona_muerta(ny) != 0.0f) &&
+        (ahora - t_stick) >= (int64_t)MANDO_STICK_LINEA_MS * 1000) {
+        t_stick = ahora;
+        ESP_LOGI(TAG, "MANDO stick x %+.2f y %+.2f", (double)nx, (double)ny);
+    }
+    if (pulsa & (MB_ARRIBA | MB_ABAJO)) {
+        const int nuevo = (pulsa & MB_ARRIBA) ? 1 : 0;
+        if (nuevo != s_md_tope) {
+            s_md_tope = nuevo;
+            mando_bp32_vibrar(nuevo ? MV_CORTA2 : MV_CORTA1);
+            ESP_LOGW(TAG, "MANDO tope %.2f m/s", (double)MANDO_V_MAX_M_S[s_md_tope]);
+        }
+    }
+    /* Altura: X / Y / B, solo en QUIETO con las referencias a 0 desde hace >= 1 s */
+    static int64_t ref0_desde = 0;
+    if (fabsf(g_md_v_ref) < 1e-4f && fabsf(g_md_w_ref) < 1e-3f && v_obj == 0.0f && w_obj == 0.0f) {
+        if (ref0_desde == 0) ref0_desde = ahora;
+    } else {
+        ref0_desde = 0;
+    }
+    if (pulsa & (MB_X | MB_Y | MB_B)) {
+        const int dest = (pulsa & MB_X) ? ALT_BAJA : (pulsa & MB_Y) ? ALT_NOMINAL : ALT_ALTA;
+        if (s_md != MD_QUIETO && s_md != MD_CONDUCE) {
+            if (s_md != MD_MANUAL && !md_motores_sin_par()) ESP_LOGW(TAG, "MANDO altura RECHAZADO: no esta equilibrando quieto (estado %s)", MD_NOMBRE[s_md]);
+        } else if (s_md == MD_CONDUCE || ref0_desde == 0 || (ahora - ref0_desde) < 1000000) {
+            ESP_LOGW(TAG, "MANDO altura RECHAZADO: conduciendo (suelta el stick 1 s)");
+        } else if (dest == g_alt_post) {
+            ESP_LOGW(TAG, "MANDO altura: ya esta en esa postura");
+        } else {
+            enviar(dest == ALT_BAJA ? ORD_ALT_IR_BAJA : dest == ALT_NOMINAL ? ORD_ALT_IR_NOMINAL : ORD_ALT_IR_ALTA);
+            md_cambiar(MD_ALTURA, ahora);
+        }
+    }
+
+    /* ---- BOOT de la placa ---- */
+    static int64_t boot_desde = 0;
+    static bool boot_hecho = false;
+    if (gpio_get_level(BOOT_GPIO) == 0) {
+        if (boot_desde == 0) { boot_desde = ahora; boot_hecho = false; }
+        if (s_md == MD_VENTANA && g_md_t_app_fin != 0) {
+            ESP_LOGW(TAG, "AUTO -> MANUAL (BOOT)");
+            md_cambiar(MD_MANUAL, ahora);
+            boot_hecho = true;
+        } else if (!boot_hecho && (ahora - boot_desde) >= (int64_t)MANDO_BOOT_EMPAREJAR_MS * 1000) {
+            boot_hecho = true;
+            if (g_md_ble_on && md_motores_sin_par() && s_md != MD_MOTORES && s_md != MD_ENTRAR) {
+                ESP_LOGW(TAG, "MANDO: BOOT 5 s -> emparejar");
+                mando_bp32_emparejar();
+            } else {
+                ESP_LOGW(TAG, "MANDO: BOOT 5 s RECHAZADO (motores con par o BLE desactivado)");
+            }
+        }
+    } else {
+        boot_desde = 0;
+    }
+
+    /* ---- Maquina de estados ---- */
+    const int64_t en_est = ahora - s_md_t_est;
+    static int64_t erg_desde = 0, no_erg_desde = 0, q_t = 0, t_cada_s = 0, a_desde = 0;
+    static int prep_paso = 0;
+    float dp = 0.0f, rl = 0.0f, gyg = 0.0f;
+    const bool erg = md_erguido(ahora, enlace, centrado, &dp, &rl, &gyg);
+    if (erg) { if (erg_desde == 0) erg_desde = ahora; no_erg_desde = 0; }
+    else     { erg_desde = 0; if (no_erg_desde == 0) no_erg_desde = ahora; }
+    const bool cada_s = (ahora - t_cada_s) >= 1000000;
+    if (cada_s) t_cada_s = ahora;
+
+    switch (s_md) {
+    case MD_VENTANA: {
+        if (g_md_t_app_fin == 0) break;
+        if (s_md_t_est < g_md_t_app_fin) {               /* la ventana empieza en 'app_main termina' */
+            s_md_t_est = g_md_t_app_fin;
+            s_md_err_enc0[0] = enc1.errores;
+            s_md_err_enc0[1] = enc2.errores;
+        }
+        const int64_t queda = (int64_t)AUTO_VENTANA_MS * 1000 - (ahora - s_md_t_est);
+        if (cada_s && queda > 0)
+            ESP_LOGW(TAG, "AUTO ventana: quedan %d s (tecla o BOOT = modo manual)", (int)((queda + 999999) / 1000000));
+        if (queda <= 0) { s_md_tt[0] = md_t_s(ahora); md_cambiar(MD_COMPROBAR, ahora); }
+        break;
+    }
+    case MD_COMPROBAR: {
+        eq_imu_t f;
+        eq_foto(&f);
+        if (g_md_anomalos >= 1) {
+            snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "reinicio por %s", nombre_reset(esp_reset_reason()));
+            md_abortar(s_md_motivo_buf, ahora);
+        } else if (!g_imu_lista || !f.valida || eq_edad_us(&f, ahora) >= (uint32_t)AUTO_IMU_EDAD_MS * 1000u) {
+            md_abortar("IMU no lista o sin informes recientes", ahora);
+        } else if (!g_prod_ok) {
+            md_abortar("NVS de produccion no valida (ceros de initFOC): c/k con el PC, plan FASE 13", ahora);
+        } else if ((int)g_prod_nvs.sentido[0] != EQ_SIGNO_DIR_INICIAL[0] || (int)g_prod_nvs.sentido[1] != EQ_SIGNO_DIR_INICIAL[1]) {
+            md_abortar("sentido de la NVS distinto del de los signos medidos: haz r con el PC", ahora);
+        } else if (g_alt_tabla_modo != ALT_TABLA_INTERP) {
+            md_abortar("la tabla de posturas no esta en INTERPOLA", ahora);
+        } else if (enc1.errores != s_md_err_enc0[0] || enc2.errores != s_md_err_enc0[1]) {
+            snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "fallos I2C de encoder en la ventana: ENC1 %" PRIu32 " ENC2 %" PRIu32,
+                     enc1.errores - s_md_err_enc0[0], enc2.errores - s_md_err_enc0[1]);
+            md_abortar(s_md_motivo_buf, ahora);
+        } else {
+            ESP_LOGW(TAG, "AUTO comprobado: IMU, NVS, sentido, tabla INTERPOLA y encoders");
+            prep_paso = 0;
+            md_cambiar(MD_PREPARAR, ahora);
+        }
+        break;
+    }
+    case MD_PREPARAR: {
+        /* paso 0: armar; 1: enganchar las patas o llevarlas a NOMINAL; 2: esperar a que lleguen */
+        static int64_t t_paso = 0;
+        if (en_est >= (int64_t)AUTO_PREPARAR_MAX_MS * 1000 + (int64_t)AUTO_ESPERA_PATAS_MS * 1000) {
+            md_abortar("no se ha podido armar o llevar las patas a NOMINAL", ahora);
+            break;
+        }
+        if (prep_paso == 0) {
+            if (g_estado == EST_REPOSO) enviar(ORD_ARMAR);
+            prep_paso = 1;
+            t_paso = ahora;
+        } else if (prep_paso == 1) {
+            if (g_estado != EST_ARMADO) {
+                if (ahora - t_paso > 2000000) md_abortar("armar (i) ha fallado", ahora);
+                break;
+            }
+            ESP_LOGW(TAG, "AUTO paso i OK");
+            if (!SERVO_EST[0].activo || !SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
+            else if (g_alt_post != ALT_NOMINAL && !ALR.activo) enviar(ORD_ALT_IR_NOMINAL);
+            prep_paso = 2;
+            t_paso = ahora;
+        } else {
+            const bool patas = SERVO_EST[0].activo && SERVO_EST[1].activo && !ALR.activo && g_alt_post == ALT_NOMINAL;
+            if (!patas || (ahora - t_paso) < (int64_t)AUTO_ESPERA_PATAS_MS * 1000) break;
+            if (s_md_tt[1] < 0.0f) s_md_tt[1] = md_t_s(ahora);
+            ESP_LOGW(TAG, "AUTO paso s OK (NOMINAL)");
+            ESP_LOGW(TAG, "AUTO paso r SALTADO (signos de EQ_SIGNO_INICIAL %+d %+d; sentido de la NVS coincide)",
+                     EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1]);
+            /* theta0 sin e: lo mismo que hace la aceptacion de la e, con el de la tabla */
+            g_eq_th0_gr = g_alt_th0[ALT_NOMINAL];
+            g_eq_th0_ref = g_alt_th0[ALT_NOMINAL];
+            g_eq_th0_ok = true;
+            ESP_LOGW(TAG, "AUTO paso e SALTADO (theta0 de la tabla NOMINAL %.2f gr)", (double)g_alt_th0[ALT_NOMINAL]);
+            s_md_rechazos = 0;
+            md_cambiar(MD_ESPERA, ahora);
+        }
+        break;
+    }
+    case MD_ESPERA: {
+        if (g_estado != EST_ARMADO) break;               /* sin par mientras espera */
+        const bool emparejando = mando_bp32_emparejando();
+        const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / 1e6f : 0.0f;
+        if (cada_s)
+            ESP_LOGI(TAG, "AUTO esperando erguido: pitch-th0 %+.1f roll %+.1f gy %+.0f stick %s quieto %.1f/2,0 s%s",
+                     (double)dp, (double)rl, (double)gyg, !enlace ? "sin mando" : (centrado ? "centrado" : "NO centrado"),
+                     (double)quieto, emparejando ? " (emparejando: espera)" : "");
+        if (quieto >= (float)AUTO_ERGUIDO_MS / 1000.0f) {
+            if (s_md_tt[2] < 0.0f) s_md_tt[2] = md_t_s(ahora);
+            enviar(ORD_ARRANCAR);
+            md_cambiar(MD_MOTORES, ahora);
+        }
+        break;
+    }
+    case MD_MOTORES:
+        if (g_estado == EST_LAZO) {
+            if (s_md_tt[3] < 0.0f) s_md_tt[3] = md_t_s(ahora);
+            ESP_LOGW(TAG, "AUTO paso g OK (FOC1 init %d ms initFOC %d ms | FOC2 init %d ms initFOC %d ms)",
+                     PROD[0].ms_init, PROD[0].ms_initfoc, PROD[1].ms_init, PROD[1].ms_initfoc);
+            q_t = 0;
+            md_cambiar(MD_ENTRAR, ahora);
+        } else if (en_est >= (int64_t)AUTO_G_MAX_MS * 1000) {
+            snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "g ha fallado (FOC1 %d FOC2 %d)", PROD[0].hecha, PROD[1].hecha);
+            md_abortar(s_md_motivo_buf, ahora);
+        }
+        break;
+    case MD_ENTRAR:
+        if (q_t == 0) {
+            if (g_estado != EST_LAZO) { md_cambiar(MD_ESPERA, ahora); break; }
+            if (!erg && no_erg_desde != 0 && (ahora - no_erg_desde) >= (int64_t)AUTO_PIERDE_ERGUIDO_MS * 1000) {
+                ESP_LOGW(TAG, "AUTO: ya no esta erguido: motores fuera, vuelve a esperar");
+                enviar(ORD_PARAR);
+                md_cambiar(MD_ESPERA, ahora);
+                break;
+            }
+            if (erg && (ahora - erg_desde) >= (int64_t)AUTO_RECHEQUEO_MS * 1000 && !g_eq) {
+                enviar(ORD_EQ_Q);
+                q_t = ahora;
+            }
+        } else if (g_eq) {
+            if (s_md_tt[4] < 0.0f) s_md_tt[4] = md_t_s(ahora);
+            ESP_LOGW(TAG, "AUTO EQUILIBRIO a los %.1f s del arranque", (double)md_t_s(ahora));
+            enganchado = false;                          /* el stick se vuelve a enganchar: 1 s centrado */
+            centrado_desde = 0;
+            md_cambiar(MD_QUIETO, ahora);
+        } else if (ahora - q_t >= (int64_t)AUTO_Q_ESPERA_MS * 1000) {
+            s_md_rechazos++;
+            ESP_LOGW(TAG, "AUTO: q rechazada (%d de %d): motores fuera, vuelve a esperar", s_md_rechazos, AUTO_RECHAZOS_MAX);
+            enviar(ORD_PARAR);
+            if (s_md_rechazos >= AUTO_RECHAZOS_MAX) md_abortar("la q se ha rechazado 3 veces (mira las lineas EQ q RECHAZADO)", ahora);
+            else md_cambiar(MD_ESPERA, ahora);
+        }
+        break;
+    case MD_QUIETO:
+    case MD_CONDUCE:
+    case MD_ALTURA:
+        if (!g_eq) {
+            ESP_LOGE(TAG, "MANDO CORTADO: equilibrio fuera (el motivo va en la linea EQ FIN). A 1 s para re-armar");
+            if (g_estado == EST_LAZO) enviar(ORD_PARAR);
+            if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
+            md_cambiar(MD_CORTADO, ahora);
+            break;
+        }
+        if (s_md == MD_ALTURA) {
+            if (en_est > (int64_t)AUTO_Q_ESPERA_MS * 1000 && !ALR.activo) md_cambiar(MD_QUIETO, ahora);
+        } else {
+            const md_est_t e = (v_obj != 0.0f || w_obj != 0.0f) ? MD_CONDUCE : MD_QUIETO;
+            if (e != s_md) { s_md = e; s_md_t_est = ahora; }   /* sin linea: cambia cada vez que se toca el stick */
+        }
+        break;
+    case MD_CORTADO:
+        if (g_estado == EST_LAZO && !g_eq && en_est > 200000) { enviar(ORD_PARAR); s_md_t_est = ahora; }
+        if (b & MB_A) {
+            if (a_desde == 0) a_desde = ahora;
+            else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
+                ESP_LOGW(TAG, "MANDO A: re-armar (patas a NOMINAL, luego sujetalo erguido)");
+                a_desde = 0;
+                enganchado = false;
+                centrado_desde = 0;
+                avisado = false;
+                prep_paso = 0;
+                md_cambiar(MD_PREPARAR, ahora);
+            }
+        } else {
+            a_desde = 0;
+        }
+        break;
+    case MD_ABORTADO:
+        if ((ahora - s_md_t_est) >= 2000000) {
+            s_md_t_est = ahora;
+            ESP_LOGE(TAG, "AUTO ABORTADO: %s (apaga y enciende, o PC)", s_md_motivo);
+        }
+        break;
+    case MD_MANUAL:
+    default:
+        break;
+    }
+    md_tramo_tick(ahora, dt);
+}
+
+/* Linea C, una por segundo, despues de las A y B */
+static void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
+{
+    mando_foto_t mf;
+    mando_bp32_foto(&mf);
+    nvs_stats_t st = {};
+    (void)nvs_get_stats(NULL, &st);
+    const bool enl = mando_bp32_enlazado();
+    float nx = (float)mf.ax / 512.0f, ny = (float)mf.ay / 512.0f;
+    ESP_LOGI(TAG, "robot: C n %" PRIu32 " | modo %s est %s | enlace %s gap %" PRIu32 "/%" PRIu32 " ms bat %u | tope %.2f "
+                  "v_obj %+.3f v_ref %+.3f m/s w_ref %+.1f gr/s | dx %+.1f cm epsi %+.1f gr | stick %+.2f %+.2f | "
+                  "NVS libres %u/%u | heap min %u | BLE %s | reset %d",
+             n, g_md_modo ? "MANDO" : (s_md == MD_VENTANA ? "VENTANA" : "MANUAL"), MD_NOMBRE[s_md],
+             enl ? (g_md_enlace_lazo || !g_eq ? "SI" : "SI(viejo)") : (mando_bp32_emparejando() ? "EMPAREJANDO" : "NO"),
+             mando_bp32_gap_ventana_ms(), mando_bp32_gap_total_ms(), (unsigned)mf.bateria,
+             (double)MANDO_V_MAX_M_S[s_md_tope], (double)g_md_v_obj, (double)g_md_v_ref, (double)g_md_w_ref,
+             (double)g_md_dx_cm, (double)g_md_epsi_gr, (double)nx, (double)ny, (unsigned)st.free_entries,
+             (unsigned)st.total_entries, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             g_md_ble_on ? "on" : "OFF", (int)motivo);
+}
+
 static void leer_teclado(void)
 {
     if (!g_teclado_ok) return;
@@ -6877,6 +7654,7 @@ static void leer_teclado(void)
         }
         ultimo = buf[j];
         t_ultimo = ahora;
+        if (!mando_filtrar_tecla((char)buf[j], ahora)) continue;   /* (fase 20) modo mando / teclas # $ ! Q */
         tecla((char)buf[j]);
     }
 }
@@ -6897,6 +7675,7 @@ static void tarea_informe(void *arg)
         imprimir_avisos();
         servo_control_tick();          /* los servos, cada 10 ms */
         imu_tick();                    /* (robot) pitch min/max y prueba de signos */
+        mando_tick(esp_timer_get_time());   /* (fase 20) mando y arranque autonomo */
 
         const int64_t ahora = esp_timer_get_time();
 
@@ -6948,6 +7727,7 @@ static void tarea_informe(void *arg)
                 }
             }
             informar(n, ahora - t_inf, motivo, bat, &l);
+            md_linea_c(n, motivo);                    /* (fase 20) */
             t_inf = ahora;
             n++;
         }
@@ -7000,13 +7780,28 @@ static void preparar_vigilante(void)
 
 /* ================================ main =================================== */
 
+/* (fase 20) GUARDIAN DE REINICIOS: sobrevive a los reinicios por software (no
+ * a un apagado). Panico, perro guardian o brownout seguidos: el arranque
+ * autonomo no se hace (ABORTADO) y con 3 seguidos no se arranca el BLE, que es
+ * lo nuevo y lo primero de lo que sospechar. Un encendido normal lo pone a 0. */
+#define RTC_MAGIA_MANDO 0x56454741u   /* "VEGA" */
+static RTC_NOINIT_ATTR uint32_t s_rtc_magia;
+static RTC_NOINIT_ATTR uint32_t s_rtc_anomalos;
+
 extern "C" void app_main(void)
 {
     esp_chip_info_t chip;
     esp_chip_info(&chip);
     const esp_reset_reason_t motivo = esp_reset_reason();
+    {
+        if (s_rtc_magia != RTC_MAGIA_MANDO) { s_rtc_magia = RTC_MAGIA_MANDO; s_rtc_anomalos = 0; }
+        const bool anomalo = (motivo == ESP_RST_PANIC || motivo == ESP_RST_INT_WDT || motivo == ESP_RST_TASK_WDT ||
+                              motivo == ESP_RST_WDT || motivo == ESP_RST_BROWNOUT);
+        s_rtc_anomalos = anomalo ? s_rtc_anomalos + 1u : 0u;
+        g_md_anomalos = s_rtc_anomalos;
+    }
 
-    ESP_LOGI(TAG, "=== ROBOT MONTADO (FASE 14): primer lazo de EQUILIBRIO (Uq directo, teclas r e q) sobre la fase 13 ===");
+    ESP_LOGI(TAG, "=== (FASE 20: mando Bluetooth y arranque autonomo) ROBOT MONTADO (FASE 14): primer lazo de EQUILIBRIO (Uq directo, teclas r e q) sobre la fase 13 ===");
     ESP_LOGI(TAG, "firmware ESP-IDF %s | chip ESP32-S3 rev %u.%u, %u nucleo(s)", esp_get_idf_version(),
              (unsigned)(chip.revision / 100), (unsigned)(chip.revision % 100), (unsigned)chip.cores);
     ESP_LOGI(TAG, "motivo del ultimo reset: %d = %s (si es 9 BROWNOUT, el riel bajo del umbral de 2,80 V +- 0,05 V)",
@@ -7101,6 +7896,17 @@ extern "C" void app_main(void)
 
     /* 4) Teclado por el USB nativo */
     g_teclado_ok = teclado_init();
+    /* (fase 20) boton BOOT (GPIO0) como entrada: en la ventana = modo manual;
+     * 5 s con los motores sin par = emparejar el mando. Al arrancar ya no es
+     * pin de arranque (eso solo cuenta en el reset). */
+    {
+        gpio_config_t bc = {};
+        bc.pin_bit_mask = 1ULL << BOOT_GPIO;
+        bc.mode = GPIO_MODE_INPUT;
+        bc.pull_up_en = GPIO_PULLUP_ENABLE;
+        gpio_config(&bc);
+    }
+    md_nvs_leer_mac();
     ESP_LOGI(TAG, "teclado por el USB nativo: %s", g_teclado_ok ? "OK" : "NO");
 
     /* 5) IMU: hal SPI, sh2_open, vector de rotacion y espera del primer informe
@@ -7169,6 +7975,13 @@ extern "C" void app_main(void)
         ESP_LOGE(TAG, "no se han podido crear las tareas");
         return;
     }
+    /* (fase 20) La tarea BLE (Bluepad32), en el nucleo 1, salvo que el guardian lo impida */
+    if (g_md_anomalos >= 3) {
+        ESP_LOGE(TAG, "MANDO DESACTIVADO: %" PRIu32 " reinicios anomalos seguidos (apaga y enciende para borrar la cuenta)", g_md_anomalos);
+    } else {
+        mando_bp32_arrancar();
+        g_md_ble_on = true;
+    }
     /* (fase 19) las tres posturas, con su theta calculado; y la comprobacion de que la
      * NOMINAL de la tabla es la de la fase 13 */
     ESP_LOGW(TAG, "FASE 19 ALTURA | posturas (DECIDIDO 29/10/2026, opcion b): BAJA L %d R %d us (theta calc %+.1f / %+.1f) | "
@@ -7189,8 +8002,16 @@ extern "C" void app_main(void)
              (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[g_giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
              (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
              (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
+    ESP_LOGW(TAG, "FASE 20 MANDO | Xbox 1914 por BLE (Bluepad32 5.0.0-beta0), BLE %s, reinicios anomalos seguidos %" PRIu32
+                  " | BOOT %s | ventana %d s (tecla o BOOT = MANUAL), luego i s g q solos | tope %.2f/%.2f m/s, %.0f gr/s, "
+                  "acel %.2f frena %.2f m/s2, zona muerta %.0f %% | LB+RB matar, A 1 s re-armar, X/Y/B altura, cruceta tope | "
+                  "teclas # emparejar, $ olvidar, ! tramos, Q Q manual | timeout enlace %d ms",
+             g_md_ble_on ? "on" : "OFF", g_md_anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
+             (double)MANDO_V_MAX_M_S[0], (double)MANDO_V_MAX_M_S[1], (double)MANDO_W_MAX_GRS, (double)MANDO_ACEL_M_S2,
+             (double)MANDO_FRENA_M_S2, (double)(MANDO_ZONA_MUERTA * 100.0f), MANDO_TIMEOUT_MS);
     ESP_LOGI(TAG, "app_main termina | IMU %s | dos lineas de informe por segundo (A: lazo y desglose, "
                   "B: sensores, servos y bateria); la leyenda de cada campo esta en la cabecera del programa",
              g_imu_lista ? "lista" : "NO lista");
+    g_md_t_app_fin = esp_timer_get_time();       /* (fase 20) empieza la ventana de 8 s */
 }
 
