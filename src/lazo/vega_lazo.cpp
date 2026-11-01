@@ -119,7 +119,6 @@ private:
 };
 static ConsolaUSB consola;
 static volatile int64_t g_ensayo_t0_us = 0;
-static int   LIN_OK[2] = { 0, 0 };
 
 /* Posicion de cada eje al cerrar el lazo (rad) */
 static float g_base[2] = { 0.0f, 0.0f };
@@ -1520,7 +1519,6 @@ static void linealidad(int m)
     }
     mot->setPhaseVoltage(0, 0, _3PI_2);
     mot->disable();
-    LIN_OK[m] = 1;
     E->estado = EST_ARMADO;
     avisar(AV_LIN_FIN, m, 0, 0.0f);
 }

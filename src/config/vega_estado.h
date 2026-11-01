@@ -112,7 +112,7 @@ typedef struct vega_estado {
     volatile int   pos_pedido = 1;
     volatile int   pos_on = 0;
     volatile int   pos_kx_idx = EQ_KX_INICIAL;
-    volatile int   pos_kxd_idx = EQ_KXD_INICIAL;
+    volatile int   pos_kxd_idx = EQ_POS_KXD_INICIAL;
     volatile int   pos_signo = EQ_POS_SIGNO_INICIAL;
     volatile uint32_t pos_ref_pide = 0;
     volatile uint32_t pos_esc_pide = 0;

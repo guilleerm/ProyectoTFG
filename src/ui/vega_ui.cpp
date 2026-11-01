@@ -63,7 +63,7 @@ static void imprimir_pulso(void);
 static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo, int comp_on, float uf, int vel10);
 static void imprimir_seg(void);
 static void imprimir_avisos(void);
-static char en_mandada(int i);
+static char en_mandada(void);
 static void marca(void);
 static void tecla_captura(void);
 static void tecla_pendulo(void);
@@ -194,7 +194,6 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_NO_LAZO:         return "el lazo no esta cerrado: pulsa g";
     case RZ_TECHO:           return "ya esta en el escalon mas alto (4,2 V, limite de pico)";
     case RZ_SUELO:           return "ya esta en el escalon mas bajo (2,0 V)";
-    case RZ_SIN_PRODUCCION:  return "el arranque de produccion no ha salido bien: trae el volcado";
     case RZ_P_TECHO:         return "la P ya esta en el valor del test oficial (0,9)";
     case RZ_P_SUELO:         return "la P ya esta en el escalon mas bajo (0,15)";
     case RZ_ENSAYO:          return "el ensayo de 10 min esta en marcha: paralo con ESPACIO";
@@ -638,9 +637,6 @@ static void imprimir_avisos(void)
                           "multimetro y el tacto. Termina solo y saca el resumen",
                      (int)a.valor / 60, PASO_OBJ_S);
             break;
-        case AV_ENSAYO_FIN:
-            ESP_LOGW(TAG, "ENSAYO TERMINADO: motores deshabilitados; las patas siguen como estaban");
-            break;
         case AV_SERVO: {
             ESP_LOGW(TAG, "patas: L (S1) %s en %d us = theta %+.1f calc%s | R (S2) %s en %d us = theta %+.1f calc%s",
                      E->SERVO_EST[0].activo ? "enganchada" : "SUELTA", E->SERVO_EST[0].actual_us,
@@ -1056,9 +1052,8 @@ static void imprimir_avisos(void)
 }
 
 /* Letra del modo del motor para la linea A */
-static char en_mandada(int i)
+static char en_mandada(void)
 {
-    (void)i;
     if (E->estado == EST_REPOSO) return '-';
     if ((E->estado == EST_LAZO || E->estado == EST_ARRANCANDO || E->estado == EST_CALIBRANDO)) return '1';
     return '0';
@@ -1074,7 +1069,7 @@ static void marca(void)
              g_marcas, (double)(esp_timer_get_time() / 1000000.0), NOMBRE_ESTADO[E->estado],
              PERIODO_MS[E->periodo], (double)UQ_ESCALON[E->escalon],
              E->SERVO_EST[0].actual_us, E->SERVO_EST[1].actual_us,
-             E->ensayo ? "en marcha" : "parado", en_mandada(0), en_mandada(1), g_marcas);
+             E->ensayo ? "en marcha" : "parado", en_mandada(), en_mandada(), g_marcas);
 }
 
 static float       g_pitch_min = 999.0f, g_pitch_max = -999.0f;

@@ -160,7 +160,6 @@ static constexpr auto EQ_KX_INICIAL      = 6;            /* 0,40 gr/cm */
 /* Kxd como fraccion del critico */
 static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x el critico */
 static constexpr auto EQ_N_KXD           = 5;
-#define EQ_KXD_INICIAL     EQ_POS_KXD_INICIAL
 static constexpr auto EQ_POS_SIGNO_INICIAL = (+1);
 static constexpr auto EQ_POS_TAU_V_S     = 0.4f;
 
