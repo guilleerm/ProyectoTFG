@@ -125,7 +125,7 @@
  "AC": "medida.AC",
  "mux_lazo": "sync.mux_lazo",
  "pasadas_total": "medida.pasadas_total",
- "perro_disparos": "medida.perro_disparos",
+ "perro_disparos": "robot.perro_disparos",
  "EQV": "medida.EQV",
  "EQF": "medida.EQF"
 }

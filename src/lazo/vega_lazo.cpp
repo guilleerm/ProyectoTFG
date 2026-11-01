@@ -2305,7 +2305,7 @@ void tarea_perro(void *arg)
             gpio_set_level((gpio_num_t)FOC[1].en, 0);
             E->eq.on = 0;
             g_perro_pend = 1;
-            E->medida.perro_disparos = E->medida.perro_disparos + 1;
+            E->robot.perro_disparos = E->robot.perro_disparos + 1;
             t_cambio = ahora;
         }
     }

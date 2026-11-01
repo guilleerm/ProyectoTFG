@@ -1782,8 +1782,8 @@ void tarea_informe(void *arg)
         const int64_t ahora = esp_timer_get_time();
 
         static uint32_t perro_visto = 0;
-        if (E->medida.perro_disparos != perro_visto) {
-            perro_visto = E->medida.perro_disparos;
+        if (E->robot.perro_disparos != perro_visto) {
+            perro_visto = E->robot.perro_disparos;
             ESP_LOGE(TAG, "CORTE perro guardian: el lazo lleva %d ms sin pasada. EN de FOC1 y FOC2 a 0 desde la tarea "
                           "del perro; equilibrio fuera. Trae el log", EQ_PERRO_MS);
         }

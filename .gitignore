@@ -19,3 +19,4 @@ sdkconfig.old
 *.code-workspace
 # (fase 21) lo descarga el gestor de componentes de ESP-IDF a partir de dependencies.lock
 managed_components/
+__pycache__/

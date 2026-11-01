@@ -22,6 +22,7 @@ struct vega_robot_t {
     volatile int  obj_20 = 0;                  /* 0: posicion inicial, 1: +20 grados */
     volatile int  pico_queda_s = 0;
     volatile uint32_t cortes = 0;
+    volatile uint32_t perro_disparos = 0;
 };
 
 /* Ley de equilibrio: si manda, ganancias en vigor, theta0, signos de las ruedas */
@@ -200,7 +201,6 @@ struct vega_medida_t {
     };
 
     uint32_t pasadas_total = 0;
-    volatile uint32_t perro_disparos = 0;
     eqv_t EQV;
     eqfin_t EQF;
 };
