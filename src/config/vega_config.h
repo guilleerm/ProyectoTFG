@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdint.h>
 #include "driver/gpio.h"
+#include "hal/i2c_types.h"
 #include "driver/ledc.h"
 #include "driver/spi_common.h"
 #include "hal/adc_types.h"
@@ -291,6 +292,17 @@ typedef struct {
 static const foc_def_t FOC[2] = {
     { "FOC1",  7,  6,  5,  4, 0 },
     { "FOC2", 18, 17, 16, 15, 1 },
+};
+
+/* Encoder AS5600 de cada motor: bus I2C y pines */
+typedef struct {
+    i2c_port_t puerto;
+    gpio_num_t scl, sda;
+} enc_def_t;
+
+static const enc_def_t ENC_PINES[2] = {
+    { I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42 },
+    { I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40 },
 };
 
 /* Servos */

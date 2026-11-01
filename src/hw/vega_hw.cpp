@@ -93,12 +93,12 @@ float AS5600Seguro::getSensorAngle()
     return a;
 }
 
-static BLDCDriver3PWM driver1(7, 6, 5, 4);
-static BLDCDriver3PWM driver2(18, 17, 16, 15);
+static BLDCDriver3PWM driver1(FOC[0].in1, FOC[0].in2, FOC[0].in3, FOC[0].en);
+static BLDCDriver3PWM driver2(FOC[1].in1, FOC[1].in2, FOC[1].in3, FOC[1].en);
 static BLDCMotor      motor1(PARES_POLOS);
 static BLDCMotor      motor2(PARES_POLOS);
-static AS5600Seguro   enc1(I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42, 0);
-static AS5600Seguro   enc2(I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40, 1);
+static AS5600Seguro   enc1(ENC_PINES[0].puerto, ENC_PINES[0].scl, ENC_PINES[0].sda, 0);
+static AS5600Seguro   enc2(ENC_PINES[1].puerto, ENC_PINES[1].scl, ENC_PINES[1].sda, 1);
 
 static BLDCDriver3PWM *const DRV[2] = { &driver1, &driver2 };
 static BLDCMotor      *const MOT[2] = { &motor1, &motor2 };

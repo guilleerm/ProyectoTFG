@@ -89,7 +89,7 @@ extern "C" void app_main(void)
         ESP_LOGI(TAG, "%s: IN1/IN2/IN3 = GPIO %d/%d/%d, EN = GPIO%d, MCPWM grupo %d, encoder ENC%d "
                       "(I2C %s, SCL %d, SDA %d)",
                  FOC[i].nombre, FOC[i].in1, FOC[i].in2, FOC[i].in3, FOC[i].en, FOC[i].grupo_mcpwm, i + 1,
-                 i == 0 ? "I2C_NUM_0" : "I2C_NUM_1", i == 0 ? 41 : 39, i == 0 ? 42 : 40);
+                 i == 0 ? "I2C_NUM_0" : "I2C_NUM_1", (int)ENC_PINES[i].scl, (int)ENC_PINES[i].sda);
     }
     nvs_arranque();
     ESP_LOGW(TAG, "NVS: arranque n. %" PRIu32 " | datos de produccion: %s%s | ultimo apagado: %s",
