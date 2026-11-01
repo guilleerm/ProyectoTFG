@@ -89,20 +89,20 @@ static void md_cambiar(md_est_t e, int64_t ahora)
     if (e != s_md) ESP_LOGI(TAG, "MANDO estado %s -> %s", MD_NOMBRE[s_md], MD_NOMBRE[e]);
     s_md = e;
     s_md_t_est = ahora;
-    E->md_modo = (e != MD_VENTANA && e != MD_MANUAL);
-    if (e == MD_MANUAL) E->ensayos_ok = 1;
+    E->mando.modo = (e != MD_VENTANA && e != MD_MANUAL);
+    if (e == MD_MANUAL) E->ensayos.ok = 1;
 }
 
 /* Si los motores estan sin par */
-static bool md_motores_sin_par(void) { return E->estado == EST_REPOSO || E->estado == EST_ARMADO; }
+static bool md_motores_sin_par(void) { return E->robot.estado == EST_REPOSO || E->robot.estado == EST_ARMADO; }
 
 /* Aborta el arranque autonomo con su motivo */
 static void md_abortar(const char *motivo, int64_t ahora)
 {
     s_md_motivo = motivo;
     ESP_LOGE(TAG, "AUTO ABORTADO: %s (apaga y enciende, o PC)", motivo);
-    if (E->estado != EST_REPOSO) enviar(ORD_PARAR);
-    if (E->SERVO_EST[0].activo || E->SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
+    if (E->robot.estado != EST_REPOSO) enviar(ORD_PARAR);
+    if (E->servo.SERVO_EST[0].activo || E->servo.SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
     if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA3);
     md_cambiar(MD_ABORTADO, ahora);
 }
@@ -112,7 +112,7 @@ static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, flo
 {
     eq_imu_t f;
     eq_foto(&f);
-    *dp = f.pitch_gr - E->eq_th0_gr;
+    *dp = f.pitch_gr - E->eq.th0_gr;
     *rl = f.roll_gr;
     *gyg = f.gy * RAD_A_GRADOS;
     if (!f.valida) return false;
@@ -186,12 +186,12 @@ static void md_nvs_tick(void)
 /* MATAR desde el hilo BLE (LB + RB): lo mismo que ESPACIO, sin pasar por el lazo */
 extern "C" void mando_matar(void)
 {
-    if (E->estado != EST_REPOSO) {
+    if (E->robot.estado != EST_REPOSO) {
         gpio_set_level((gpio_num_t)FOC[0].en, 0);
         gpio_set_level((gpio_num_t)FOC[1].en, 0);
     }
     const orden_t o = ORD_PARAR;
-    (void)xQueueSend(E->q_orden, &o, 0);
+    (void)xQueueSend(E->sync.q_orden, &o, 0);
     g_md_matar = g_md_matar + 1;
 }
 
@@ -201,7 +201,7 @@ static void md_tramo_cerrar(void)
     md_tramo_t *t = &s_tramo;
     t->v_media = t->n_v ? t->v_suma / (float)t->n_v : 0.0f;
     t->u_media = t->n ? t->u_suma / (float)t->n : 0.0f;
-    t->x_cm = E->pos_x_cm - t->x0;
+    t->x_cm = E->pos.x_cm - t->x0;
     s_tramos[s_tramo_n % MANDO_N_TRAMOS] = *t;
     s_tramo_n++;
     s_tramo_abierto = false;
@@ -210,19 +210,19 @@ static void md_tramo_cerrar(void)
 /* Tramos: empiezan cuando el stick pide algo y acaban 2 s despues de volver a 0 */
 static void md_tramo_tick(int64_t ahora, float dt)
 {
-    const bool pide = (E->md_v_obj != 0.0f || E->md_w_obj != 0.0f);
-    const bool en_eq = (E->eq != 0);
+    const bool pide = (E->mando.v_obj != 0.0f || E->mando.w_obj != 0.0f);
+    const bool en_eq = (E->eq.on != 0);
     if (!s_tramo_abierto) {
         if (!(pide && en_eq)) return;
         memset(&s_tramo, 0, sizeof(s_tramo));
         s_tramo.t0_s = md_t_s(ahora);
         s_tramo.tope = MANDO_V_MAX_M_S;
-        s_tramo.x0 = E->pos_x_cm;
+        s_tramo.x0 = E->pos.x_cm;
         s_tramo_abierto = true;
         s_tramo_cero_desde = 0;
     }
     md_tramo_t *t = &s_tramo;
-    const float v = E->md_v_ref, u = E->md_u_abs, dx = fabsf(E->md_dx_cm);
+    const float v = E->mando.v_ref, u = E->mando.u_abs, dx = fabsf(E->mando.dx_cm);
     t->dur_s = md_t_s(ahora) - t->t0_s;
     t->tope = MANDO_V_MAX_M_S;
     if (fabsf(v) >= 0.95f * t->tope) { t->v_suma += v; t->n_v++; }
@@ -231,7 +231,7 @@ static void md_tramo_tick(int64_t ahora, float dt)
     if (u > t->u_max) t->u_max = u;
     if (u >= 0.9f * EQ_TECHO_V) t->n_sat++;
     if (dx > t->dx_max) t->dx_max = dx;
-    t->psi_gr += E->md_w_ref * dt;
+    t->psi_gr += E->mando.w_ref * dt;
     if (!en_eq) { md_tramo_cerrar(); return; }
     if (pide) s_tramo_cero_desde = 0;
     else if (s_tramo_cero_desde == 0) s_tramo_cero_desde = ahora;
@@ -262,7 +262,7 @@ static void md_volcar(void)
 bool mando_filtrar_tecla(char c, int64_t ahora)
 {
     if (c == '#' || c == '$') {
-        if (!E->md_ble_on) { ESP_LOGW(TAG, "MANDO %c RECHAZADO: el BLE esta desactivado en este arranque", c); return false; }
+        if (!E->mando.ble_on) { ESP_LOGW(TAG, "MANDO %c RECHAZADO: el BLE esta desactivado en este arranque", c); return false; }
         if (!md_motores_sin_par() || s_md == MD_MOTORES || s_md == MD_ENTRAR) {
             ESP_LOGW(TAG, "MANDO %c RECHAZADO: solo con los motores sin par (graba en la flash)", c);
             return false;
@@ -367,8 +367,8 @@ void mando_tick(int64_t ahora)
         v_obj = (float)MANDO_SIGNO_V * (-md_zona_muerta(ny)) * MANDO_V_MAX_M_S;
         w_obj = (float)MANDO_SIGNO_W * (-md_zona_muerta(nx)) * MANDO_W_MAX_GRS;
     }
-    E->md_v_obj = v_obj;
-    E->md_w_obj = w_obj;
+    E->mando.v_obj = v_obj;
+    E->mando.w_obj = w_obj;
 
     static uint16_t b_prev = 0;
     const uint16_t b = enlace ? mf.botones : 0;
@@ -385,7 +385,7 @@ void mando_tick(int64_t ahora)
         ESP_LOGI(TAG, "MANDO stick x %+.2f y %+.2f", (double)nx, (double)ny);
     }
     static int64_t ref0_desde = 0;
-    if (fabsf(E->md_v_ref) < 1e-4f && fabsf(E->md_w_ref) < 1e-3f && v_obj == 0.0f && w_obj == 0.0f) {
+    if (fabsf(E->mando.v_ref) < 1e-4f && fabsf(E->mando.w_ref) < 1e-3f && v_obj == 0.0f && w_obj == 0.0f) {
         if (ref0_desde == 0) ref0_desde = ahora;
     } else {
         ref0_desde = 0;
@@ -396,7 +396,7 @@ void mando_tick(int64_t ahora)
             if (s_md != MD_MANUAL && !md_motores_sin_par()) ESP_LOGW(TAG, "MANDO altura RECHAZADO: no esta equilibrando quieto (estado %s)", MD_NOMBRE[s_md]);
         } else if (s_md == MD_CONDUCE || ref0_desde == 0 || (ahora - ref0_desde) < 1000000) {
             ESP_LOGW(TAG, "MANDO altura RECHAZADO: conduciendo (suelta el stick 1 s)");
-        } else if (dest == E->alt_post) {
+        } else if (dest == E->alt.post) {
             ESP_LOGW(TAG, "MANDO altura: ya esta en esa postura");
         } else {
             enviar(dest == ALT_BAJA ? ORD_ALT_IR_BAJA : dest == ALT_NOMINAL ? ORD_ALT_IR_NOMINAL : ORD_ALT_IR_ALTA);
@@ -408,13 +408,13 @@ void mando_tick(int64_t ahora)
     static bool boot_hecho = false;
     if (gpio_get_level(BOOT_GPIO) == 0) {
         if (boot_desde == 0) { boot_desde = ahora; boot_hecho = false; }
-        if (s_md == MD_VENTANA && E->md_t_app_fin != 0) {
+        if (s_md == MD_VENTANA && E->mando.t_app_fin != 0) {
             ESP_LOGW(TAG, "AUTO -> MANUAL (BOOT)");
             md_cambiar(MD_MANUAL, ahora);
             boot_hecho = true;
         } else if (!boot_hecho && (ahora - boot_desde) >= (int64_t)MANDO_BOOT_EMPAREJAR_MS * 1000) {
             boot_hecho = true;
-            if (E->md_ble_on && md_motores_sin_par() && s_md != MD_MOTORES && s_md != MD_ENTRAR) {
+            if (E->mando.ble_on && md_motores_sin_par() && s_md != MD_MOTORES && s_md != MD_ENTRAR) {
                 ESP_LOGW(TAG, "MANDO: BOOT 5 s -> emparejar");
                 mando_bp32_emparejar();
             } else {
@@ -437,9 +437,9 @@ void mando_tick(int64_t ahora)
 
     switch (s_md) {
     case MD_VENTANA: {
-        if (E->md_t_app_fin == 0) break;
-        if (s_md_t_est < E->md_t_app_fin) {
-            s_md_t_est = E->md_t_app_fin;
+        if (E->mando.t_app_fin == 0) break;
+        if (s_md_t_est < E->mando.t_app_fin) {
+            s_md_t_est = E->mando.t_app_fin;
             s_md_err_enc0[0] = enc1.errores;
             s_md_err_enc0[1] = enc2.errores;
         }
@@ -452,16 +452,16 @@ void mando_tick(int64_t ahora)
     case MD_COMPROBAR: {
         eq_imu_t f;
         eq_foto(&f);
-        if (E->md_anomalos >= 1) {
+        if (E->mando.anomalos >= 1) {
             snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "reinicio por %s", nombre_reset(esp_reset_reason()));
             md_abortar(s_md_motivo_buf, ahora);
-        } else if (!E->imu_lista || !f.valida || eq_edad_us(&f, ahora) >= (uint32_t)AUTO_IMU_EDAD_MS * 1000u) {
+        } else if (!E->imu.lista || !f.valida || eq_edad_us(&f, ahora) >= (uint32_t)AUTO_IMU_EDAD_MS * 1000u) {
             md_abortar("IMU no lista o sin informes recientes", ahora);
-        } else if (!E->prod_ok) {
+        } else if (!E->prod.ok) {
             md_abortar("NVS de produccion no valida (ceros de initFOC): c/k con el PC, plan FASE 13", ahora);
-        } else if ((int)E->prod_nvs.sentido[0] != EQ_SIGNO_DIR_INICIAL[0] || (int)E->prod_nvs.sentido[1] != EQ_SIGNO_DIR_INICIAL[1]) {
+        } else if ((int)E->prod.nvs.sentido[0] != EQ_SIGNO_DIR_INICIAL[0] || (int)E->prod.nvs.sentido[1] != EQ_SIGNO_DIR_INICIAL[1]) {
             md_abortar("sentido de la NVS distinto del de los signos medidos: haz r con el PC", ahora);
-        } else if (E->alt_tabla_modo != ALT_TABLA_INTERP) {
+        } else if (E->alt.tabla_modo != ALT_TABLA_INTERP) {
             md_abortar("la tabla de posturas no esta en INTERPOLA", ahora);
         } else if (enc1.errores != s_md_err_enc0[0] || enc2.errores != s_md_err_enc0[1]) {
             snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "fallos I2C de encoder en la ventana: ENC1 %" PRIu32 " ENC2 %" PRIu32,
@@ -481,30 +481,30 @@ void mando_tick(int64_t ahora)
             break;
         }
         if (prep_paso == 0) {
-            if (E->estado == EST_REPOSO) enviar(ORD_ARMAR);
+            if (E->robot.estado == EST_REPOSO) enviar(ORD_ARMAR);
             prep_paso = 1;
             t_paso = ahora;
         } else if (prep_paso == 1) {
-            if (E->estado != EST_ARMADO) {
+            if (E->robot.estado != EST_ARMADO) {
                 if (ahora - t_paso > AUTO_ARMAR_MAX_US) md_abortar("armar (i) ha fallado", ahora);
                 break;
             }
             ESP_LOGW(TAG, "AUTO paso i OK");
-            if (!E->SERVO_EST[0].activo || !E->SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
-            else if (E->alt_post != ALT_NOMINAL && !E->ALR.activo) enviar(ORD_ALT_IR_NOMINAL);
+            if (!E->servo.SERVO_EST[0].activo || !E->servo.SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
+            else if (E->alt.post != ALT_NOMINAL && !E->alt.ALR.activo) enviar(ORD_ALT_IR_NOMINAL);
             prep_paso = 2;
             t_paso = ahora;
         } else {
-            const bool patas = E->SERVO_EST[0].activo && E->SERVO_EST[1].activo && !E->ALR.activo && E->alt_post == ALT_NOMINAL;
+            const bool patas = E->servo.SERVO_EST[0].activo && E->servo.SERVO_EST[1].activo && !E->alt.ALR.activo && E->alt.post == ALT_NOMINAL;
             if (!patas || (ahora - t_paso) < (int64_t)AUTO_ESPERA_PATAS_MS * 1000) break;
             if (s_md_tt[1] < 0.0f) s_md_tt[1] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO paso s OK (NOMINAL)");
             ESP_LOGW(TAG, "AUTO paso r SALTADO (signos de EQ_SIGNO_INICIAL %+d %+d; sentido de la NVS coincide)",
                      EQ_SIGNO_INICIAL[0], EQ_SIGNO_INICIAL[1]);
-            E->eq_th0_gr = E->alt_th0[ALT_NOMINAL];
-            E->eq_th0_ref = E->alt_th0[ALT_NOMINAL];
-            E->eq_th0_ok = true;
-            ESP_LOGW(TAG, "AUTO paso e SALTADO (theta0 de la tabla NOMINAL %.2f gr)", (double)E->alt_th0[ALT_NOMINAL]);
+            E->eq.th0_gr = E->alt.th0[ALT_NOMINAL];
+            E->eq.th0_ref = E->alt.th0[ALT_NOMINAL];
+            E->eq.th0_ok = true;
+            ESP_LOGW(TAG, "AUTO paso e SALTADO (theta0 de la tabla NOMINAL %.2f gr)", (double)E->alt.th0[ALT_NOMINAL]);
             s_md_rechazos = 0;
             md_cambiar(MD_ESPERA, ahora);
         }
@@ -523,7 +523,7 @@ void mando_tick(int64_t ahora)
         } else {
             a_desde = 0;
         }
-        if (E->estado != EST_ARMADO) break;
+        if (E->robot.estado != EST_ARMADO) break;
         const bool emparejando = mando_bp32_emparejando();
         const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / US_POR_S : 0.0f;
         if (cada_s)
@@ -538,20 +538,20 @@ void mando_tick(int64_t ahora)
         break;
     }
     case MD_MOTORES:
-        if (E->estado == EST_LAZO) {
+        if (E->robot.estado == EST_LAZO) {
             if (s_md_tt[3] < 0.0f) s_md_tt[3] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO paso g OK (FOC1 init %d ms initFOC %d ms | FOC2 init %d ms initFOC %d ms)",
-                     E->PROD[0].ms_init, E->PROD[0].ms_initfoc, E->PROD[1].ms_init, E->PROD[1].ms_initfoc);
+                     E->prod.datos[0].ms_init, E->prod.datos[0].ms_initfoc, E->prod.datos[1].ms_init, E->prod.datos[1].ms_initfoc);
             q_t = 0;
             md_cambiar(MD_ENTRAR, ahora);
         } else if (en_est >= (int64_t)AUTO_G_MAX_MS * 1000) {
-            snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "g ha fallado (FOC1 %d FOC2 %d)", E->PROD[0].hecha, E->PROD[1].hecha);
+            snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "g ha fallado (FOC1 %d FOC2 %d)", E->prod.datos[0].hecha, E->prod.datos[1].hecha);
             md_abortar(s_md_motivo_buf, ahora);
         }
         break;
     case MD_ENTRAR:
         if (q_t == 0) {
-            if (E->estado != EST_LAZO) { md_cambiar(MD_ESPERA, ahora); break; }
+            if (E->robot.estado != EST_LAZO) { md_cambiar(MD_ESPERA, ahora); break; }
             if (!erg && no_erg_desde != 0 && (ahora - no_erg_desde) >= (int64_t)AUTO_PIERDE_ERGUIDO_MS * 1000) {
                 ESP_LOGW(TAG, "AUTO: se ha caido antes de equilibrar: motores fuera -> CORTADO (A 1 s para re-armar)");
                 enviar(ORD_PARAR);
@@ -559,11 +559,11 @@ void mando_tick(int64_t ahora)
                 md_cambiar(MD_CORTADO, ahora);
                 break;
             }
-            if (erg && (ahora - erg_desde) >= (int64_t)AUTO_RECHEQUEO_MS * 1000 && !E->eq) {
+            if (erg && (ahora - erg_desde) >= (int64_t)AUTO_RECHEQUEO_MS * 1000 && !E->eq.on) {
                 enviar(ORD_EQ_Q);
                 q_t = ahora;
             }
-        } else if (E->eq) {
+        } else if (E->eq.on) {
             if (s_md_tt[4] < 0.0f) s_md_tt[4] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO EQUILIBRIO a los %.1f s del arranque", (double)md_t_s(ahora));
             enganchado = false;                          /* el stick se vuelve a enganchar: 1 s centrado */
@@ -580,22 +580,22 @@ void mando_tick(int64_t ahora)
     case MD_QUIETO:
     case MD_CONDUCE:
     case MD_ALTURA:
-        if (!E->eq) {
+        if (!E->eq.on) {
             ESP_LOGE(TAG, "MANDO CORTADO: equilibrio fuera (el motivo va en la linea EQ FIN). A 1 s para re-armar");
-            if (E->estado == EST_LAZO) enviar(ORD_PARAR);
+            if (E->robot.estado == EST_LAZO) enviar(ORD_PARAR);
             if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
             md_cambiar(MD_CORTADO, ahora);
             break;
         }
         if (s_md == MD_ALTURA) {
-            if (en_est > (int64_t)AUTO_Q_ESPERA_MS * 1000 && !E->ALR.activo) md_cambiar(MD_QUIETO, ahora);
+            if (en_est > (int64_t)AUTO_Q_ESPERA_MS * 1000 && !E->alt.ALR.activo) md_cambiar(MD_QUIETO, ahora);
         } else {
             const md_est_t e = (v_obj != 0.0f || w_obj != 0.0f) ? MD_CONDUCE : MD_QUIETO;
             if (e != s_md) { s_md = e; s_md_t_est = ahora; }
         }
         break;
     case MD_CORTADO:
-        if (E->estado == EST_LAZO && !E->eq && en_est > AUTO_PARAR_ESPERA_US) { enviar(ORD_PARAR); s_md_t_est = ahora; }
+        if (E->robot.estado == EST_LAZO && !E->eq.on && en_est > AUTO_PARAR_ESPERA_US) { enviar(ORD_PARAR); s_md_t_est = ahora; }
         if (b & MB_A) {
             if (a_desde == 0) a_desde = ahora;
             else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
@@ -636,13 +636,13 @@ void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
     ESP_LOGI(TAG, "robot: C n %" PRIu32 " | modo %s est %s | enlace %s gap %" PRIu32 "/%" PRIu32 " ms bat %u | tope %.2f "
                   "v_obj %+.3f v_ref %+.3f m/s w_ref %+.1f gr/s | dx %+.1f cm epsi %+.1f gr | stick %+.2f %+.2f | "
                   "NVS libres %u/%u | heap min %u | BLE %s | reset %d",
-             n, E->md_modo ? "MANDO" : (s_md == MD_VENTANA ? "VENTANA" : "MANUAL"), MD_NOMBRE[s_md],
+             n, E->mando.modo ? "MANDO" : (s_md == MD_VENTANA ? "VENTANA" : "MANUAL"), MD_NOMBRE[s_md],
              enl ? "SI" : (mando_bp32_emparejando() ? "EMPAREJANDO" : "NO"),
              mando_bp32_gap_ventana_ms(), mando_bp32_gap_total_ms(), (unsigned)mf.bateria,
-             (double)MANDO_V_MAX_M_S, (double)E->md_v_obj, (double)E->md_v_ref, (double)E->md_w_ref,
-             (double)E->md_dx_cm, (double)E->md_epsi_gr, (double)nx, (double)ny, (unsigned)st.free_entries,
+             (double)MANDO_V_MAX_M_S, (double)E->mando.v_obj, (double)E->mando.v_ref, (double)E->mando.w_ref,
+             (double)E->mando.dx_cm, (double)E->mando.epsi_gr, (double)nx, (double)ny, (unsigned)st.free_entries,
              (unsigned)st.total_entries, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-             E->md_ble_on ? "on" : "OFF", (int)motivo);
+             E->mando.ble_on ? "on" : "OFF", (int)motivo);
 }
 
 /* Recibe el estado compartido (desde app_main) */

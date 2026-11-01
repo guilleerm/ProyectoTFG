@@ -76,7 +76,7 @@ extern "C" void app_main(void)
         const bool anomalo = (motivo == ESP_RST_PANIC || motivo == ESP_RST_INT_WDT || motivo == ESP_RST_TASK_WDT ||
                               motivo == ESP_RST_WDT || motivo == ESP_RST_BROWNOUT);
         s_rtc_anomalos = anomalo ? s_rtc_anomalos + 1u : 0u;
-        E->md_anomalos = s_rtc_anomalos;
+        E->mando.anomalos = s_rtc_anomalos;
     }
 
     ESP_LOGI(TAG, "=== (FASE 20: mando Bluetooth y arranque autonomo) ROBOT MONTADO (FASE 14): primer lazo de EQUILIBRIO (Uq directo, teclas r e q) sobre la fase 13 ===");
@@ -93,14 +93,14 @@ extern "C" void app_main(void)
     }
     nvs_arranque();
     ESP_LOGW(TAG, "NVS: arranque n. %" PRIu32 " | datos de produccion: %s%s | ultimo apagado: %s",
-             E->arranques, E->prod_ok ? "" : "NO VALIDOS -> ", E->prod_motivo,
-             E->apagado_en_marcha == 1 ? "CON EL LAZO CERRADO (corte de alimentacion en marcha)" :
-             (E->apagado_en_marcha == 0 ? "con los motores parados" : "desconocido (primera vez)"));
-    if (E->prod_ok) {
+             E->prod.arranques, E->prod.ok ? "" : "NO VALIDOS -> ", E->prod.motivo,
+             E->prod.apagado_en_marcha == 1 ? "CON EL LAZO CERRADO (corte de alimentacion en marcha)" :
+             (E->prod.apagado_en_marcha == 0 ? "con los motores parados" : "desconocido (primera vez)"));
+    if (E->prod.ok) {
         ESP_LOGW(TAG, "NVS: RECUPERADO al arrancar -> FOC1 cero %.4f rad %s | FOC2 cero %.4f rad %s "
                       "(es lo que usara g; NO calibra, NO mueve el motor)",
-                 (double)E->prod_nvs.cero[0], nombre_sentido(E->prod_nvs.sentido[0]),
-                 (double)E->prod_nvs.cero[1], nombre_sentido(E->prod_nvs.sentido[1]));
+                 (double)E->prod.nvs.cero[0], nombre_sentido(E->prod.nvs.sentido[0]),
+                 (double)E->prod.nvs.cero[1], nombre_sentido(E->prod.nvs.sentido[1]));
     }
     ESP_LOGI(TAG, "motor: %d pares de polos | Uq max %.1f/%.1f/%.1f V (arranca en %.1f, pico %d s) | "
                   "V_alim declarada %.1f V | limite del driver %.1f V | ganancias: P vel %.2f I %.1f Tf %.2f, "
@@ -122,13 +122,13 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "QUEDARSE QUIETO (fase 16): x = r 1/2 (s1 av1 + s2 av2), r %.3f m (posicion MUERTA, 0 al entrar) | "
                   "termino de posicion %s al arrancar (X), Kx %.2f gr/cm, Kxd %.1f x critico, signo %+d, tope th0 %.0f gr, "
                   "escalon E %+.1f cm",
-             (double)EQ_RUEDA_R_M, E->pos_pedido ? "ENCENDIDO" : "APAGADO", (double)EQ_KX[EQ_KX_INICIAL],
+             (double)EQ_RUEDA_R_M, E->pos.pedido ? "ENCENDIDO" : "APAGADO", (double)EQ_KX[EQ_KX_INICIAL],
              (double)EQ_KXD_FACTOR[EQ_POS_KXD_INICIAL], EQ_POS_SIGNO_INICIAL, (double)EQ_POS_TH0_MAX_GR,
              (double)EQ_POS_ESCALON_CM);
     ESP_LOGI(TAG, "FRICCION Y ESTIMADOR (fase 17): ensayo de arranque Z / M a %.0f mV cada %d ms hasta %.2f V | "
                   "compensacion O APAGADA, U_f %.2f V, zona muerta %.3f / %.3f rad/s | estimador W libreria | "
                   "x con r x d(pitch)",
-             (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, (double)ARR_UQ_MAX_V, (double)E->f17_uf_v,
+             (double)(ARR_PASO_V * 1000.0f), ARR_PASO_MS, (double)ARR_UQ_MAX_V, (double)E->fric.uf_v,
              (double)F17_ZM_ENTRA_RAD_S, (double)F17_ZM_SALE_RAD_S);
     for (int i = 0; i < 2; i++) {
         ESP_LOGI(TAG, "pata %s: %s GPIO%d canal %d | limites %d..%d us (theta calc %+.1f..%+.1f) | nominal %d us "
@@ -149,9 +149,9 @@ extern "C" void app_main(void)
              (int)IMU_MOSI_GPIO, (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO, IMU_HZ_ESC[IMU_HZ_INICIAL]);
     ESP_LOGW(TAG, "REPOSO: EN1 (GPIO4) y EN2 (GPIO15) SIN TOCAR hasta pulsar i; los motores giran libres a mano");
 
-    E->q_orden = xQueueCreate(8, sizeof(orden_t));
-    E->q_aviso = xQueueCreate(16, sizeof(aviso_t));
-    if (E->q_orden == NULL || E->q_aviso == NULL) {
+    E->sync.q_orden = xQueueCreate(8, sizeof(orden_t));
+    E->sync.q_aviso = xQueueCreate(16, sizeof(aviso_t));
+    if (E->sync.q_orden == NULL || E->sync.q_aviso == NULL) {
         ESP_LOGE(TAG, "no se han podido crear las colas: el programa se queda en REPOSO");
         return;
     }
@@ -162,12 +162,12 @@ extern "C" void app_main(void)
 
     if (!adc_init()) ESP_LOGE(TAG, "ADC sin configurar: la columna de bateria de las lineas saldra vacia");
 
-    E->ledc_ok = servo_ledc_init();
+    E->servo.ledc_ok = servo_ledc_init();
     ESP_LOGI(TAG, "LEDC de los servos: %s | f %" PRIu32 " Hz (pedidos %d), %d bits, %.3f us por cuenta",
-             E->ledc_ok ? "OK" : "NO", E->ledc_ok ? ledc_get_freq(SERVO_MODO, SERVO_TIMER) : 0u, SERVO_FREQ_HZ,
+             E->servo.ledc_ok ? "OK" : "NO", E->servo.ledc_ok ? ledc_get_freq(SERVO_MODO, SERVO_TIMER) : 0u, SERVO_FREQ_HZ,
              14, (double)(SERVO_PERIODO_US / SERVO_CUENTAS));
 
-    E->teclado_ok = teclado_init();
+    E->hw.teclado_ok = teclado_init();
     {
         gpio_config_t bc = {};
         bc.pin_bit_mask = 1ULL << BOOT_GPIO;
@@ -176,7 +176,7 @@ extern "C" void app_main(void)
         gpio_config(&bc);
     }
     md_nvs_leer_mac();
-    ESP_LOGI(TAG, "teclado por el USB nativo: %s", E->teclado_ok ? "OK" : "NO");
+    ESP_LOGI(TAG, "teclado por el USB nativo: %s", E->hw.teclado_ok ? "OK" : "NO");
 
     bno08x_hal_spi_config_t cfg = {
         .host     = IMU_SPI_HOST,
@@ -206,11 +206,11 @@ extern "C" void app_main(void)
                 ESP_LOGE(TAG, "IMU: no se ha podido activar el giroscopo calibrado (las velocidades saldran a 0)");
             }
             int64_t t0 = esp_timer_get_time();
-            while (!E->IMU.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
+            while (!E->imu.IMU.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
                 sh2_service();
                 vTaskDelay(1);
             }
-            if (!E->IMU.primer_informe) {
+            if (!E->imu.IMU.primer_informe) {
                 ESP_LOGE(TAG, "IMU: ningun informe de rotacion en %d s: el sensor no se ha activado",
                          (int)(IMU_ESPERA_PRIMER_US / 1000000));
             } else {
@@ -222,7 +222,7 @@ extern "C" void app_main(void)
                              ids.entry[0].swVersionMajor, ids.entry[0].swVersionMinor,
                              ids.entry[0].swVersionPatch, ids.entry[0].swPartNumber, ids.entry[0].resetCause);
                 }
-                E->imu_lista = true;
+                E->imu.lista = true;
             }
         }
     }
@@ -239,11 +239,11 @@ extern "C" void app_main(void)
         ESP_LOGE(TAG, "no se han podido crear las tareas");
         return;
     }
-    if (E->md_anomalos >= 3) {
-        ESP_LOGE(TAG, "MANDO DESACTIVADO: %" PRIu32 " reinicios anomalos seguidos (apaga y enciende para borrar la cuenta)", E->md_anomalos);
+    if (E->mando.anomalos >= 3) {
+        ESP_LOGE(TAG, "MANDO DESACTIVADO: %" PRIu32 " reinicios anomalos seguidos (apaga y enciende para borrar la cuenta)", E->mando.anomalos);
     } else {
         mando_bp32_arrancar();
-        E->md_ble_on = true;
+        E->mando.ble_on = true;
     }
     ESP_LOGW(TAG, "FASE 19 ALTURA | posturas (DECIDIDO 29/10/2026, opcion b): BAJA L %d R %d us (theta calc %+.1f / %+.1f) | "
                   "NOMINAL L %d R %d us (%+.1f / %+.1f)%s | ALTA L %d R %d us (%+.1f / %+.1f) | rampa %.0f s de baja a alta | "
@@ -257,20 +257,20 @@ extern "C" void app_main(void)
                   "(DECIDIDO 28/10/2026) | rumbo: fuente %s, Kpsi %.1f V/rad, Kr %.2f V/(rad/s), signo %+d (inferencia, se "
                   "comprueba), tope %.1f V dentro del presupuesto |u|+|u_giro| <= techo | CORTE_GIRO %.0f gr de ruedas, "
                   "CORTE_RUMBO +%.0f gr durante %d ms",
-             E->f17_comp_on ? "ENCENDIDA" : "APAGADA", (double)E->f17_uf_v, E->pos_pedido ? "ENCENDIDO" : "APAGADO",
-             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[E->giro_fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
+             E->fric.comp_on ? "ENCENDIDA" : "APAGADA", (double)E->fric.uf_v, E->pos.pedido ? "ENCENDIDO" : "APAGADO",
+             (double)EQ_KX[EQ_KX_INICIAL], GIRO_FUENTE_TXT[E->giro.fuente], (double)EQ_GIRO_KPSI[EQ_KPSI_INICIAL],
              (double)EQ_GIRO_KR[EQ_KR_INICIAL], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V, (double)EQ_DIFERENCIA_GR,
              (double)EQ_GIRO_CORTE_GR, EQ_GIRO_CORTE_MS);
     ESP_LOGW(TAG, "FASE 20 MANDO | Xbox 1914 por BLE (Bluepad32 5.0.0-beta0), BLE %s, reinicios anomalos seguidos %" PRIu32
                   " | BOOT %s | ventana %d s (tecla o BOOT = MANUAL), luego i s g q solos | tope %.2f m/s, %.0f gr/s, "
                   "acel %.2f frena %.2f m/s2, zona muerta %.0f %% | LB+RB matar, A 1 s re-armar, X/Y/B altura | "
                   "teclas # emparejar, $ olvidar, ! tramos, Q Q manual | enlace = conexion BLE (supervision 500 ms pedida)",
-             E->md_ble_on ? "on" : "OFF", E->md_anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
+             E->mando.ble_on ? "on" : "OFF", E->mando.anomalos, gpio_get_level(BOOT_GPIO) ? "suelto" : "PULSADO", AUTO_VENTANA_MS / 1000,
              (double)MANDO_V_MAX_M_S, (double)MANDO_W_MAX_GRS, (double)MANDO_ACEL_M_S2,
              (double)MANDO_FRENA_M_S2, (double)(MANDO_ZONA_MUERTA * 100.0f));
     ESP_LOGI(TAG, "app_main termina | IMU %s | dos lineas de informe por segundo (A: lazo y desglose, "
                   "B: sensores, servos y bateria); la leyenda de cada campo esta en la cabecera del programa",
-             E->imu_lista ? "lista" : "NO lista");
-    E->md_t_app_fin = esp_timer_get_time();       /* empieza la ventana de 8 s */
+             E->imu.lista ? "lista" : "NO lista");
+    E->mando.t_app_fin = esp_timer_get_time();       /* empieza la ventana de 8 s */
 }
 

@@ -9,10 +9,13 @@ OC=~/.platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-objcop
 TMP=$(mktemp -d)
 OUT=${1:-/dev/stdout}
 {
-for s in .iram0.text .iram0.vectors .flash.text .flash.rodata .dram0.data .flash.appdesc .rtc.text; do
+for s in .iram0.text .iram0.vectors .flash.text .flash.rodata .dram0.data; do
     if "$OC" -O binary --only-section="$s" "$ELF" "$TMP/s.bin" 2>/dev/null; then
         printf '%-16s %8d  %s\n' "$s" "$(stat -c %s "$TMP/s.bin")" "$(sha256sum "$TMP/s.bin" | cut -c1-16)"
     fi
 done
 } > "$OUT"
 rm -rf "$TMP"
+# .flash.appdesc no entra: lleva la hora de compilacion. .bss no tiene bytes: solo su tamano.
+SZ=~/.platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-size
+"$SZ" -A "$ELF" | awk '$1==".dram0.bss"{printf "%-16s %8d\n", $1, $2}' >> "$OUT"
