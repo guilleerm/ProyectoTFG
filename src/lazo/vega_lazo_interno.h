@@ -29,3 +29,5 @@ private:
 void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor);
 ConsolaUSB &lazo_consola(void);
 bool lazo_sesion_eq(void);
+float *lazo_base(void);
+void seg_empezar(int tipo, uint32_t pulso_k, int64_t ahora, float x_cm, float xref_cm);

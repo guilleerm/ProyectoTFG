@@ -1,0 +1,3 @@
+{"funciones": ["arr_usa","arr_angulo","arr_vel","arr_mandar","arr_acabar","arr_cerrar_rampa","arr_pasada","orden_arr","orden_bloqueo","orden_ensayo","orden_obj","orden_escalon_uq","orden_periodo","orden_vigilante","orden_eq_pulso","orden_p_vel","lazo_bloqueo","lazo_ensayo_10min","ley_pulso_pasada"],
+ "exportar": ["arr_usa","arr_acabar","arr_pasada","orden_arr","orden_bloqueo","orden_ensayo","orden_obj","orden_escalon_uq","orden_periodo","orden_vigilante","orden_eq_pulso","orden_p_vel","lazo_bloqueo","lazo_ensayo_10min","ley_pulso_pasada"],
+ "variables": ["g_ensayo_t0_us"]}
