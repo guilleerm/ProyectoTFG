@@ -1585,37 +1585,279 @@ static void tecla_panico(void)
     panico_de_prueba();
 }
 
+/* A: velocidad del theta0 automatico */
+static void tecla_trim_auto(void)
+{
+    E->eq.trim_idx = (E->eq.trim_idx + 1) % EQ_N_TRIM;
+    ESP_LOGW(TAG, "EQ auto-th0 | %.1f gr/s por rad/s%s", (double)EQ_TRIM[E->eq.trim_idx],
+             EQ_TRIM[E->eq.trim_idx] > 0.0f ? "" : " (APAGADO)");
+}
+
+/* U: amplitud del pulso de par T */
+static void tecla_pulso_amplitud(void)
+{
+    E->ensayos.pulso_idx = (E->ensayos.pulso_idx + 1) % EQ_N_PULSO;
+    ESP_LOGW(TAG, "EQ pulso | amplitud %+.1f V durante %d ms (T lo dispara, solo en equilibrio)",
+             (double)EQ_PULSO_V[E->ensayos.pulso_idx], EQ_PULSO_MS);
+}
+
+/* H: tasa de la IMU (fuera del equilibrio) */
+static void tecla_imu_tasa(void)
+{
+    if (E->eq.on) {
+        ESP_LOGW(TAG, "IMU tasa RECHAZADO: no se cambia en equilibrio; sal con q, pulsa H y vuelve a entrar");
+    } else {
+        const int sig = (E->imu.hz_aplicada + 1) % IMU_N_HZ;
+        E->imu.hz_pedida = sig;
+        ESP_LOGW(TAG, "IMU tasa | pedida %d Hz (ahora %d); la aplica la tarea de la IMU, espera la linea 'IMU tasa ... OK'",
+                 IMU_HZ_ESC[sig], IMU_HZ_ESC[E->imu.hz_aplicada]);
+    }
+}
+
+/* G: sujecion de rumbo encendida/apagada */
+static void tecla_giro_onoff(void)
+{
+    E->giro.on = !E->giro.on;
+    ESP_LOGW(TAG, "EQ rumbo | sujecion de rumbo %s", E->giro.on ? "ENCENDIDA" : "APAGADA");
+}
+
+/* X: termino de posicion encendido/apagado */
+static void tecla_pos_onoff(void)
+{
+    E->pos.pedido = !E->pos.pedido;
+    if (E->eq.on) {
+        ESP_LOGW(TAG, "EQ pos | pedido %s (lo aplica el lazo: espera la linea 'EQ pos | termino de posicion ...')",
+                 E->pos.pedido ? "ENCENDER el termino de posicion" : "APAGAR el termino de posicion");
+    } else {
+        ESP_LOGW(TAG, "EQ pos | %s al entrar con q (xref = donde entra, th0 base = el th0 de ese momento)",
+                 E->pos.pedido ? "termino de posicion ENCENDIDO" : "termino de posicion APAGADO (th0 automatico)");
+    }
+}
+
+/* K/J: sube/baja Kx */
+static void tecla_pos_kx(char c)
+{
+    const int k = E->pos.kx_idx + (c == 'K' ? 1 : -1);
+    if (k >= 0 && k < EQ_N_KX) E->pos.kx_idx = k;
+    if (!E->pos.pedido) {
+        ESP_LOGW(TAG, "EQ pos ganancias | OJO: el termino de posicion esta APAGADO (la linea viva dice "
+                      "'th0 auto'): Kx no hace nada hasta que pulses X");
+    }
+    ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
+                  "sobre Kv) | signo %+d%s",
+             (double)EQ_KX[E->pos.kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[E->pos.kxd_idx],
+             (double)pos_kxd_como_kv(), (int)E->pos.signo,
+             (k < 0 || k >= EQ_N_KX) ? (c == 'K' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
+}
+
+/* B: siguiente Kxd */
+static void tecla_pos_kxd(void)
+{
+    E->pos.kxd_idx = (E->pos.kxd_idx + 1) % EQ_N_KXD;
+    if (!E->pos.pedido) {
+        ESP_LOGW(TAG, "EQ pos ganancias | OJO: el termino de posicion esta APAGADO: Kxd no hace nada hasta que pulses X");
+    }
+    ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
+                  "sobre Kv) | signo %+d",
+             (double)EQ_KX[E->pos.kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[E->pos.kxd_idx],
+             (double)pos_kxd_como_kv(), (int)E->pos.signo);
+}
+
+/* S: cambia el signo del termino de posicion (fuera del equilibrio) */
+static void tecla_pos_signo(void)
+{
+    if (E->eq.on) {
+        ESP_LOGW(TAG, "EQ S RECHAZADO: el signo del termino de posicion solo se cambia fuera del equilibrio "
+                      "(sal con q o ESPACIO)");
+    } else {
+        E->pos.signo = -E->pos.signo;
+        ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
+                      "sobre Kv) | signo %+d (CAMBIADO)",
+                 (double)EQ_KX[E->pos.kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[E->pos.kxd_idx],
+                 (double)pos_kxd_como_kv(), (int)E->pos.signo);
+    }
+}
+
+/* R: fija x_ref donde esta */
+static void tecla_pos_ref(void)
+{
+    if (!E->eq.on) ESP_LOGW(TAG, "EQ R RECHAZADO: x_ref solo se fija en equilibrio (al entrar ya se fija sola)");
+    else if (E->pos.seg.estado != 0) ESP_LOGW(TAG, "EQ R RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
+    else E->pos.ref_pide = E->pos.ref_pide + 1;
+}
+
+/* E: escalon de +5 cm */
+static void tecla_pos_escalon(void)
+{
+    if (!E->eq.on)                ESP_LOGW(TAG, "EQ E RECHAZADO: el escalon solo va en equilibrio (q primero)");
+    else if (!E->pos.on)       ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_OFF));
+    else if (E->pos.seg.estado != 0) ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
+    else E->pos.esc_pide = E->pos.esc_pide + 1;
+}
+
+/* Z: rueda(s) del ensayo de arranque */
+static void tecla_arr_rueda(void)
+{
+    if (E->ensayos.arr.activo) {
+        ESP_LOGW(TAG, "ARR rueda RECHAZADO: hay un ensayo de arranque en marcha (espera a ARR FIN o ESPACIO)");
+    } else {
+        E->ensayos.arr_obj = (E->ensayos.arr_obj + 1) % ARR_N_OBJ;
+        ESP_LOGW(TAG, "ARR rueda | %s (%s) | M lanza la serie", ARR_NOMBRE[E->ensayos.arr_obj],
+                 E->ensayos.arr_obj == ARR_OBJ_LAS_DOS ? "EN EL SUELO: robot de pie, la mano encima, nada delante"
+                 : E->ensayos.arr_obj == ARR_OBJ_GIRO  ? "EN EL AIRE: robot sobre los libros, las dos ruedas libres; rampa 1 = "
+                                                "u_giro + (FOC1 adelante, FOC2 atras): mira que rueda va ADELANTE"
+                                              : "EN EL AIRE: robot sobre los libros, rueda libre");
+    }
+}
+
+/* O: compensacion de friccion encendida/apagada */
+static void tecla_fric_onoff(void)
+{
+    E->fric.comp_on = !E->fric.comp_on;
+    ESP_LOGW(TAG, "F17 comp | compensacion de friccion %s | U_f %.3f V%s | zona muerta %.3f / %.3f rad/s",
+             E->fric.comp_on ? "ENCENDIDA" : "APAGADA", (double)E->fric.uf_v,
+             E->fric.uf_auto ? " (de la serie ARR en el suelo)" : " (a mano)",
+             (double)F17_ZM_ENTRA_RAD_S, (double)F17_ZM_SALE_RAD_S);
+}
+
+/* 8/9: baja/sube U_f a mano */
+static void tecla_fric_uf(char c)
+{
+    float uf = E->fric.uf_v + (c == '9' ? F17_UF_PASO_V : -F17_UF_PASO_V);
+    if (uf < 0.0f) uf = 0.0f;
+    if (uf > F17_UF_MAX_V) uf = F17_UF_MAX_V;
+    uf = roundf(uf / F17_UF_PASO_V) * F17_UF_PASO_V;
+    E->fric.uf_v = uf;
+    E->fric.uf_auto = 0;
+    ESP_LOGW(TAG, "F17 comp | U_f %.3f V (a mano) | compensacion %s", (double)uf,
+             E->fric.comp_on ? "ENCENDIDA" : "APAGADA (O la enciende)");
+}
+
+/* W: estimador de velocidad del termino Kv */
+static void tecla_fric_vel(void)
+{
+    E->fric.vel10 = !E->fric.vel10;
+    ESP_LOGW(TAG, "F17 vel | estimador de wrel del termino Kv: %s",
+             E->fric.vel10 ? "dx/dt sobre 10 pasadas (~36 ms)" : "libreria (filtro 0,05 s)");
+}
+
+/* ESPACIO: quita el par (EN a 0 aqui mismo) y pide parar al lazo */
+static void tecla_parar(void)
+{
+    if (E->robot.estado != EST_REPOSO) {
+        gpio_set_level((gpio_num_t)FOC[0].en, 0);
+        gpio_set_level((gpio_num_t)FOC[1].en, 0);
+    }
+    enviar(ORD_PARAR);
+}
+
+/* 0/3/4/5/6: rumbo mandado respecto al de entrada */
+static void tecla_giro_rumbo(char c)
+{
+    const int off = (c == '3') ? 15 : (c == '4') ? -15 : (c == '5') ? 45 : (c == '6') ? -45 : 0;
+    E->giro.tecla = c;
+    if (!E->eq.on) {
+        ESP_LOGW(TAG, "EQ %c RECHAZADO: el rumbo solo se manda en equilibrio (q primero); al entrar, la referencia "
+                      "es el rumbo de entrada", c);
+    } else if (!E->giro.on) {
+        ESP_LOGW(TAG, "EQ %c RECHAZADO: %s", c, texto_eq_rechazo(EQRZ_GIRO_OFF));
+    } else if (E->giro.seg.estado == 1) {
+        ESP_LOGW(TAG, "EQ %c RECHAZADO: %s", c, texto_eq_rechazo(EQRZ_GIRO_SEG));
+    } else {
+        E->giro.off_pedido = off;
+        E->giro.off_pide = E->giro.off_pide + 1;
+        ESP_LOGW(TAG, "EQ giro pedido | desfase %+d gr respecto al rumbo de entrada (%s); lo aplica el lazo: espera "
+                      "la linea 'EQ giro ref'", off,
+                 off > 0 ? "a SU izquierda" : (off < 0 ? "a SU derecha" : "volver al de entrada"));
+    }
+}
+
+/* C/V: sube/baja Kpsi */
+static void tecla_giro_kpsi(char c)
+{
+    const int k = E->giro.kpsi_idx + (c == 'C' ? 1 : -1);
+    const bool fuera = (k < 0 || k >= EQ_N_KPSI);
+    if (!fuera) E->giro.kpsi_idx = k;
+    ESP_LOGW(TAG, "EQ giro ganancias | Kpsi %.1f V/rad (%.3f V por gr) Kr %.2f V/(rad/s) | fuente %s | signo %+d | "
+                  "tope %.1f V%s", (double)EQ_GIRO_KPSI[E->giro.kpsi_idx],
+             (double)(EQ_GIRO_KPSI[E->giro.kpsi_idx] / RAD_A_GRADOS), (double)EQ_GIRO_KR[E->giro.kr_idx],
+             GIRO_FUENTE_TXT[E->giro.fuente], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V,
+             fuera ? (c == 'C' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
+}
+
+/* ./,: sube/baja Kr */
+static void tecla_giro_kr(char c)
+{
+    const int k = E->giro.kr_idx + (c == '.' ? 1 : -1);
+    const bool fuera = (k < 0 || k >= EQ_N_KR);
+    if (!fuera) E->giro.kr_idx = k;
+    ESP_LOGW(TAG, "EQ giro ganancias | Kpsi %.1f V/rad (%.3f V por gr) Kr %.2f V/(rad/s) | fuente %s | signo %+d | "
+                  "tope %.1f V%s", (double)EQ_GIRO_KPSI[E->giro.kpsi_idx],
+             (double)(EQ_GIRO_KPSI[E->giro.kpsi_idx] / RAD_A_GRADOS), (double)EQ_GIRO_KR[E->giro.kr_idx],
+             GIRO_FUENTE_TXT[E->giro.fuente], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V,
+             fuera ? (c == '.' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
+}
+
+/* I: fuente del rumbo (fuera del equilibrio) */
+static void tecla_giro_fuente(void)
+{
+    if (E->eq.on) {
+        ESP_LOGW(TAG, "EQ I RECHAZADO: la fuente del rumbo solo se cambia fuera del equilibrio (sal con q o ESPACIO)");
+    } else {
+        E->giro.fuente = (E->giro.fuente + 1) % GIRO_N_FUENTES;
+        ESP_LOGW(TAG, "EQ giro fuente | %s (%s) | se aplica al entrar con q", GIRO_FUENTE_TXT[E->giro.fuente],
+                 E->giro.fuente == GIRO_FUENTE_RV ? "yaw del vector de rotacion, con magnetometro"
+                 : E->giro.fuente == GIRO_FUENTE_GIRO ? "gz integrado, solo giroscopo"
+                                                      : "a_d de las ruedas x 0,323 (inferencia)");
+    }
+}
+
+/* *: duracion de la rampa de altura */
+static void tecla_alt_rampa(void)
+{
+    if (E->alt.rampa_activa) {
+        ESP_LOGW(TAG, "ALT * RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
+    } else {
+        E->alt.rampa_idx = (E->alt.rampa_idx + 1) % ALT_N_RAMPA;
+        ESP_LOGW(TAG, "ALT rampa | %.0f s para todo el recorrido baja <-> alta (%.1f s de una postura a la de al lado)",
+                 (double)ALT_RAMPA_S[E->alt.rampa_idx], (double)(0.5f * ALT_RAMPA_S[E->alt.rampa_idx]));
+    }
+}
+
+/* /: modo de la tabla de altura */
+static void tecla_alt_tabla(void)
+{
+    if (E->alt.rampa_activa) {
+        ESP_LOGW(TAG, "ALT / RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
+    } else {
+        E->alt.tabla_modo = (E->alt.tabla_modo + 1) % 3;
+        ESP_LOGW(TAG, "ALT tabla | modo %s | th0: BAJA %+.2f (%d tomas) NOMINAL %+.2f (%d) ALTA %+.2f (%d) gr | "
+                      "T: BAJA %.3f NOMINAL %.3f ALTA %.3f s | Kd: BAJA %s%.2f NOMINAL %s%.2f ALTA %s%.2f",
+                 ALT_TABLA_TXT[E->alt.tabla_modo], (double)E->alt.th0[0], E->alt.th0_n[0], (double)E->alt.th0[1],
+                 E->alt.th0_n[1], (double)E->alt.th0[2], E->alt.th0_n[2], (double)g_alt_T[0], (double)g_alt_T[1],
+                 (double)g_alt_T[2], E->alt.kd_ok[0] ? "" : "(sin) ", (double)E->alt.kd[0],
+                 E->alt.kd_ok[1] ? "" : "(sin) ", (double)E->alt.kd[1], E->alt.kd_ok[2] ? "" : "(sin) ", (double)E->alt.kd[2]);
+    }
+}
+
 /* Una tecla del teclado */
 static void tecla(char c)
 {
     g_teclas++;
     switch (c) {
+    /* Parar y motores */
+    case ' ': tecla_parar(); break;
     case 'i': enviar(ORD_ARMAR); break;
     case 'g': enviar(ORD_ARRANCAR); break;
-    case 'a': enviar(ORD_OBJ); break;
-    case '+': enviar(ORD_SUBIR); break;
-    case '-': enviar(ORD_BAJAR); break;
+    case 'p': enviar(ORD_P_BAJA); break;
+    case 'o': enviar(ORD_P_SUBE); break;
     case 't': enviar(ORD_PERIODO); break;
-    case 'b': enviar(ORD_ENSAYO); break;
+    case 'H': tecla_imu_tasa(); break;
+    /* Patas */
     case 's': enviar(ORD_SERVO_ENGANCHAR); break;
     case 'v': enviar(ORD_SERVO_LENTO); break;
     case 'w': enviar(ORD_SERVO_RAPIDO); break;
-    case 'z': enviar(ORD_VIGILANTE); break;
-    case '1': enviar(ORD_BLOQUEO1); break;
-    case '2': enviar(ORD_BLOQUEO2); break;
-    case 'n': enviar(ORD_GRABAR_NVS); break;
-    case 'N': enviar(ORD_BORRAR_NVS); break;
-    case 'c': enviar(ORD_CALIBRAR); break;
-    case 'k': enviar(ORD_GRABAR_CAL); break;
-    case 'u': if (E->ensayos.ok) tecla_captura(); break;
-    case 'x': enviar(ORD_LINEALIDAD); break;
-    case 'l': enviar(ORD_MEDIR_TABLA); break;
-    case 'L': enviar(ORD_GRABAR_TABLA); break;
-    case 'P': if (E->ensayos.ok) tecla_panico(); break;
-    case 'p': enviar(ORD_P_BAJA); break;
-    case 'o': enviar(ORD_P_SUBE); break;
-    case 'r': enviar(ORD_EQ_SIGNOS); break;
-    case 'e': enviar(ORD_EQ_TH0); break;
+    /* Equilibrio */
     case 'q': enviar(ORD_EQ_Q); break;
     case 'f': enviar(ORD_EQ_KP_SUBE); break;
     case 'F': enviar(ORD_EQ_KP_BAJA); break;
@@ -1623,217 +1865,64 @@ static void tecla(char c)
     case 'D': enviar(ORD_EQ_KD_BAJA); break;
     case 'y': enviar(ORD_EQ_KV_SUBE); break;
     case 'Y': enviar(ORD_EQ_KV_BAJA); break;
-    case 'A':
-        E->eq.trim_idx = (E->eq.trim_idx + 1) % EQ_N_TRIM;
-        ESP_LOGW(TAG, "EQ auto-th0 | %.1f gr/s por rad/s%s", (double)EQ_TRIM[E->eq.trim_idx],
-                 EQ_TRIM[E->eq.trim_idx] > 0.0f ? "" : " (APAGADO)");
-        break;
-    case 'T': enviar(ORD_EQ_PULSO); break;
-    case 'U':
-        E->ensayos.pulso_idx = (E->ensayos.pulso_idx + 1) % EQ_N_PULSO;
-        ESP_LOGW(TAG, "EQ pulso | amplitud %+.1f V durante %d ms (T lo dispara, solo en equilibrio)",
-                 (double)EQ_PULSO_V[E->ensayos.pulso_idx], EQ_PULSO_MS);
-        break;
-    case 'H':
-        if (E->eq.on) {
-            ESP_LOGW(TAG, "IMU tasa RECHAZADO: no se cambia en equilibrio; sal con q, pulsa H y vuelve a entrar");
-        } else {
-            const int sig = (E->imu.hz_aplicada + 1) % IMU_N_HZ;
-            E->imu.hz_pedida = sig;
-            ESP_LOGW(TAG, "IMU tasa | pedida %d Hz (ahora %d); la aplica la tarea de la IMU, espera la linea 'IMU tasa ... OK'",
-                     IMU_HZ_ESC[sig], IMU_HZ_ESC[E->imu.hz_aplicada]);
-        }
-        break;
-    case 'G':
-        E->giro.on = !E->giro.on;
-        ESP_LOGW(TAG, "EQ rumbo | sujecion de rumbo %s", E->giro.on ? "ENCENDIDA" : "APAGADA");
-        break;
-    case 'X':
-        E->pos.pedido = !E->pos.pedido;
-        if (E->eq.on) {
-            ESP_LOGW(TAG, "EQ pos | pedido %s (lo aplica el lazo: espera la linea 'EQ pos | termino de posicion ...')",
-                     E->pos.pedido ? "ENCENDER el termino de posicion" : "APAGAR el termino de posicion");
-        } else {
-            ESP_LOGW(TAG, "EQ pos | %s al entrar con q (xref = donde entra, th0 base = el th0 de ese momento)",
-                     E->pos.pedido ? "termino de posicion ENCENDIDO" : "termino de posicion APAGADO (th0 automatico)");
-        }
-        break;
+    case 'A': tecla_trim_auto(); break;
+    /* Posicion */
+    case 'X': tecla_pos_onoff(); break;
     case 'K':
-    case 'J': {
-        const int k = E->pos.kx_idx + (c == 'K' ? 1 : -1);
-        if (k >= 0 && k < EQ_N_KX) E->pos.kx_idx = k;
-        if (!E->pos.pedido) {
-            ESP_LOGW(TAG, "EQ pos ganancias | OJO: el termino de posicion esta APAGADO (la linea viva dice "
-                          "'th0 auto'): Kx no hace nada hasta que pulses X");
-        }
-        ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
-                      "sobre Kv) | signo %+d%s",
-                 (double)EQ_KX[E->pos.kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[E->pos.kxd_idx],
-                 (double)pos_kxd_como_kv(), (int)E->pos.signo,
-                 (k < 0 || k >= EQ_N_KX) ? (c == 'K' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
-        break;
-    }
-    case 'B':
-        E->pos.kxd_idx = (E->pos.kxd_idx + 1) % EQ_N_KXD;
-        if (!E->pos.pedido) {
-            ESP_LOGW(TAG, "EQ pos ganancias | OJO: el termino de posicion esta APAGADO: Kxd no hace nada hasta que pulses X");
-        }
-        ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
-                      "sobre Kv) | signo %+d",
-                 (double)EQ_KX[E->pos.kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[E->pos.kxd_idx],
-                 (double)pos_kxd_como_kv(), (int)E->pos.signo);
-        break;
-    case 'S':
-        if (E->eq.on) {
-            ESP_LOGW(TAG, "EQ S RECHAZADO: el signo del termino de posicion solo se cambia fuera del equilibrio "
-                          "(sal con q o ESPACIO)");
-        } else {
-            E->pos.signo = -E->pos.signo;
-            ESP_LOGW(TAG, "EQ pos ganancias | Kx %.2f gr/cm Kxd %.3f gr/(cm/s) (factor %.1f del critico; = +%.2f V/(rad/s) "
-                          "sobre Kv) | signo %+d (CAMBIADO)",
-                     (double)EQ_KX[E->pos.kx_idx], (double)pos_kxd_actual(), (double)EQ_KXD_FACTOR[E->pos.kxd_idx],
-                     (double)pos_kxd_como_kv(), (int)E->pos.signo);
-        }
-        break;
-    case 'R':
-        if (!E->eq.on) ESP_LOGW(TAG, "EQ R RECHAZADO: x_ref solo se fija en equilibrio (al entrar ya se fija sola)");
-        else if (E->pos.seg.estado != 0) ESP_LOGW(TAG, "EQ R RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
-        else E->pos.ref_pide = E->pos.ref_pide + 1;
-        break;
-    case 'E':
-        if (!E->eq.on)                ESP_LOGW(TAG, "EQ E RECHAZADO: el escalon solo va en equilibrio (q primero)");
-        else if (!E->pos.on)       ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_OFF));
-        else if (E->pos.seg.estado != 0) ESP_LOGW(TAG, "EQ E RECHAZADO: %s", texto_eq_rechazo(EQRZ_POS_SEG));
-        else E->pos.esc_pide = E->pos.esc_pide + 1;
-        break;
-    case 'Z':
-        if (E->ensayos.arr.activo) {
-            ESP_LOGW(TAG, "ARR rueda RECHAZADO: hay un ensayo de arranque en marcha (espera a ARR FIN o ESPACIO)");
-        } else {
-            E->ensayos.arr_obj = (E->ensayos.arr_obj + 1) % ARR_N_OBJ;
-            ESP_LOGW(TAG, "ARR rueda | %s (%s) | M lanza la serie", ARR_NOMBRE[E->ensayos.arr_obj],
-                     E->ensayos.arr_obj == ARR_OBJ_LAS_DOS ? "EN EL SUELO: robot de pie, la mano encima, nada delante"
-                     : E->ensayos.arr_obj == ARR_OBJ_GIRO  ? "EN EL AIRE: robot sobre los libros, las dos ruedas libres; rampa 1 = "
-                                                    "u_giro + (FOC1 adelante, FOC2 atras): mira que rueda va ADELANTE"
-                                                  : "EN EL AIRE: robot sobre los libros, rueda libre");
-        }
-        break;
-    case 'M': enviar(ORD_ARR); break;
-    case 'O':
-        E->fric.comp_on = !E->fric.comp_on;
-        ESP_LOGW(TAG, "F17 comp | compensacion de friccion %s | U_f %.3f V%s | zona muerta %.3f / %.3f rad/s",
-                 E->fric.comp_on ? "ENCENDIDA" : "APAGADA", (double)E->fric.uf_v,
-                 E->fric.uf_auto ? " (de la serie ARR en el suelo)" : " (a mano)",
-                 (double)F17_ZM_ENTRA_RAD_S, (double)F17_ZM_SALE_RAD_S);
-        break;
-    case '8':
-    case '9': {
-        float uf = E->fric.uf_v + (c == '9' ? F17_UF_PASO_V : -F17_UF_PASO_V);
-        if (uf < 0.0f) uf = 0.0f;
-        if (uf > F17_UF_MAX_V) uf = F17_UF_MAX_V;
-        uf = roundf(uf / F17_UF_PASO_V) * F17_UF_PASO_V;
-        E->fric.uf_v = uf;
-        E->fric.uf_auto = 0;
-        ESP_LOGW(TAG, "F17 comp | U_f %.3f V (a mano) | compensacion %s", (double)uf,
-                 E->fric.comp_on ? "ENCENDIDA" : "APAGADA (O la enciende)");
-        break;
-    }
-    case 'W':
-        E->fric.vel10 = !E->fric.vel10;
-        ESP_LOGW(TAG, "F17 vel | estimador de wrel del termino Kv: %s",
-                 E->fric.vel10 ? "dx/dt sobre 10 pasadas (~36 ms)" : "libreria (filtro 0,05 s)");
-        break;
-    case ' ':
-        if (E->robot.estado != EST_REPOSO) {
-            gpio_set_level((gpio_num_t)FOC[0].en, 0);
-            gpio_set_level((gpio_num_t)FOC[1].en, 0);
-        }
-        enviar(ORD_PARAR);
-        break;
+    case 'J': tecla_pos_kx(c); break;
+    case 'B': tecla_pos_kxd(); break;
+    case 'S': tecla_pos_signo(); break;
+    case 'R': tecla_pos_ref(); break;
+    case 'E': tecla_pos_escalon(); break;
+    /* Giro */
+    case 'G': tecla_giro_onoff(); break;
     case '0':
     case '3':
     case '4':
     case '5':
-    case '6': {
-        const int off = (c == '3') ? 15 : (c == '4') ? -15 : (c == '5') ? 45 : (c == '6') ? -45 : 0;
-        E->giro.tecla = c;
-        if (!E->eq.on) {
-            ESP_LOGW(TAG, "EQ %c RECHAZADO: el rumbo solo se manda en equilibrio (q primero); al entrar, la referencia "
-                          "es el rumbo de entrada", c);
-        } else if (!E->giro.on) {
-            ESP_LOGW(TAG, "EQ %c RECHAZADO: %s", c, texto_eq_rechazo(EQRZ_GIRO_OFF));
-        } else if (E->giro.seg.estado == 1) {
-            ESP_LOGW(TAG, "EQ %c RECHAZADO: %s", c, texto_eq_rechazo(EQRZ_GIRO_SEG));
-        } else {
-            E->giro.off_pedido = off;
-            E->giro.off_pide = E->giro.off_pide + 1;
-            ESP_LOGW(TAG, "EQ giro pedido | desfase %+d gr respecto al rumbo de entrada (%s); lo aplica el lazo: espera "
-                          "la linea 'EQ giro ref'", off,
-                     off > 0 ? "a SU izquierda" : (off < 0 ? "a SU derecha" : "volver al de entrada"));
-        }
-        break;
-    }
+    case '6': tecla_giro_rumbo(c); break;
     case 'C':
-    case 'V': {
-        const int k = E->giro.kpsi_idx + (c == 'C' ? 1 : -1);
-        const bool fuera = (k < 0 || k >= EQ_N_KPSI);
-        if (!fuera) E->giro.kpsi_idx = k;
-        ESP_LOGW(TAG, "EQ giro ganancias | Kpsi %.1f V/rad (%.3f V por gr) Kr %.2f V/(rad/s) | fuente %s | signo %+d | "
-                      "tope %.1f V%s", (double)EQ_GIRO_KPSI[E->giro.kpsi_idx],
-                 (double)(EQ_GIRO_KPSI[E->giro.kpsi_idx] / RAD_A_GRADOS), (double)EQ_GIRO_KR[E->giro.kr_idx],
-                 GIRO_FUENTE_TXT[E->giro.fuente], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V,
-                 fuera ? (c == 'C' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
-        break;
-    }
+    case 'V': tecla_giro_kpsi(c); break;
     case '.':
-    case ',': {
-        const int k = E->giro.kr_idx + (c == '.' ? 1 : -1);
-        const bool fuera = (k < 0 || k >= EQ_N_KR);
-        if (!fuera) E->giro.kr_idx = k;
-        ESP_LOGW(TAG, "EQ giro ganancias | Kpsi %.1f V/rad (%.3f V por gr) Kr %.2f V/(rad/s) | fuente %s | signo %+d | "
-                      "tope %.1f V%s", (double)EQ_GIRO_KPSI[E->giro.kpsi_idx],
-                 (double)(EQ_GIRO_KPSI[E->giro.kpsi_idx] / RAD_A_GRADOS), (double)EQ_GIRO_KR[E->giro.kr_idx],
-                 GIRO_FUENTE_TXT[E->giro.fuente], (int)EQ_GIRO_SIGNO, (double)EQ_GIRO_MAX_V,
-                 fuera ? (c == '.' ? " | ya estaba en el tope" : " | ya estaba en el suelo") : "");
-        break;
-    }
-    case 'I':
-        if (E->eq.on) {
-            ESP_LOGW(TAG, "EQ I RECHAZADO: la fuente del rumbo solo se cambia fuera del equilibrio (sal con q o ESPACIO)");
-        } else {
-            E->giro.fuente = (E->giro.fuente + 1) % GIRO_N_FUENTES;
-            ESP_LOGW(TAG, "EQ giro fuente | %s (%s) | se aplica al entrar con q", GIRO_FUENTE_TXT[E->giro.fuente],
-                     E->giro.fuente == GIRO_FUENTE_RV ? "yaw del vector de rotacion, con magnetometro"
-                     : E->giro.fuente == GIRO_FUENTE_GIRO ? "gz integrado, solo giroscopo"
-                                                          : "a_d de las ruedas x 0,323 (inferencia)");
-        }
-        break;
+    case ',': tecla_giro_kr(c); break;
+    case 'I': tecla_giro_fuente(); break;
+    /* Friccion */
+    case 'O': tecla_fric_onoff(); break;
+    case '8':
+    case '9': tecla_fric_uf(c); break;
+    case 'W': tecla_fric_vel(); break;
+    /* Altura */
     case '<': enviar(ORD_ALT_BAJA); break;
     case '>': enviar(ORD_ALT_SUBE); break;
     case '=': enviar(ORD_ALT_QUIETO); break;
+    case '*': tecla_alt_rampa(); break;
+    case '/': tecla_alt_tabla(); break;
+    /* Calibraciones */
+    case 'c': enviar(ORD_CALIBRAR); break;
+    case 'k': enviar(ORD_GRABAR_CAL); break;
+    case 'n': enviar(ORD_GRABAR_NVS); break;
+    case 'N': enviar(ORD_BORRAR_NVS); break;
+    case 'l': enviar(ORD_MEDIR_TABLA); break;
+    case 'L': enviar(ORD_GRABAR_TABLA); break;
+    case 'r': enviar(ORD_EQ_SIGNOS); break;
+    case 'e': enviar(ORD_EQ_TH0); break;
     case '7': if (E->ensayos.ok) tecla_pendulo(); break;
-    case '*':
-        if (E->alt.rampa_activa) {
-            ESP_LOGW(TAG, "ALT * RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
-        } else {
-            E->alt.rampa_idx = (E->alt.rampa_idx + 1) % ALT_N_RAMPA;
-            ESP_LOGW(TAG, "ALT rampa | %.0f s para todo el recorrido baja <-> alta (%.1f s de una postura a la de al lado)",
-                     (double)ALT_RAMPA_S[E->alt.rampa_idx], (double)(0.5f * ALT_RAMPA_S[E->alt.rampa_idx]));
-        }
-        break;
-    case '/':
-        if (E->alt.rampa_activa) {
-            ESP_LOGW(TAG, "ALT / RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
-        } else {
-            E->alt.tabla_modo = (E->alt.tabla_modo + 1) % 3;
-            ESP_LOGW(TAG, "ALT tabla | modo %s | th0: BAJA %+.2f (%d tomas) NOMINAL %+.2f (%d) ALTA %+.2f (%d) gr | "
-                          "T: BAJA %.3f NOMINAL %.3f ALTA %.3f s | Kd: BAJA %s%.2f NOMINAL %s%.2f ALTA %s%.2f",
-                     ALT_TABLA_TXT[E->alt.tabla_modo], (double)E->alt.th0[0], E->alt.th0_n[0], (double)E->alt.th0[1],
-                     E->alt.th0_n[1], (double)E->alt.th0[2], E->alt.th0_n[2], (double)g_alt_T[0], (double)g_alt_T[1],
-                     (double)g_alt_T[2], E->alt.kd_ok[0] ? "" : "(sin) ", (double)E->alt.kd[0],
-                     E->alt.kd_ok[1] ? "" : "(sin) ", (double)E->alt.kd[1], E->alt.kd_ok[2] ? "" : "(sin) ", (double)E->alt.kd[2]);
-        }
-        break;
+    /* Ensayos de banco */
+    case 'a': enviar(ORD_OBJ); break;
+    case '+': enviar(ORD_SUBIR); break;
+    case '-': enviar(ORD_BAJAR); break;
+    case 'b': enviar(ORD_ENSAYO); break;
+    case 'z': enviar(ORD_VIGILANTE); break;
+    case '1': enviar(ORD_BLOQUEO1); break;
+    case '2': enviar(ORD_BLOQUEO2); break;
+    case 'x': enviar(ORD_LINEALIDAD); break;
+    case 'T': enviar(ORD_EQ_PULSO); break;
+    case 'U': tecla_pulso_amplitud(); break;
+    case 'Z': tecla_arr_rueda(); break;
+    case 'M': enviar(ORD_ARR); break;
+    case 'u': if (E->ensayos.ok) tecla_captura(); break;
+    case 'P': if (E->ensayos.ok) tecla_panico(); break;
+    /* Consola */
     case 'm': marca(); break;
     case 'j': resumen("a peticion", (uint32_t)(esp_timer_get_time() / 1000000)); break;
     case 'h':
