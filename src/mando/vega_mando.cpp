@@ -47,6 +47,18 @@ extern "C" {
 
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
+
+
+/* Estados de la maquina del mando */
+typedef enum { MD_VENTANA, MD_COMPROBAR, MD_PREPARAR, MD_ESPERA, MD_MOTORES, MD_ENTRAR, MD_QUIETO,
+               MD_CONDUCE, MD_ALTURA, MD_CORTADO, MD_ABORTADO, MD_MANUAL, MD_N } md_est_t;
+
+/* Un tramo de conduccion (tecla !) */
+typedef struct {
+    float t0_s, dur_s, tope, v_media, x_cm, psi_gr, u_media, u_max, dx_max;
+    uint32_t n, n_v, n_sat;
+    float v_suma, u_suma, x0;
+} md_tramo_t;
 static AS5600Seguro &enc1 = *vega_hw_encoder(0);
 static AS5600Seguro &enc2 = *vega_hw_encoder(1);
 

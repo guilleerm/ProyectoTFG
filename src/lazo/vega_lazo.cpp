@@ -46,6 +46,24 @@ extern "C" {
 
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
+
+/* Suma una pasada a una ventana (EQV o EQS) */
+typedef struct {
+    bool     hecha;
+    float    err_gr, gy, u, ws, techo;
+    float    av_gr[2];
+    bool     sat, cruce;
+    uint32_t edad_us;
+    uint32_t muestra_us;
+    uint32_t lat_us;
+    float    x_cm, xref_cm;
+    bool     th0_tope;            /* theta0 en su tope de 8 gr */
+    float    ucomp;               /* u_comp de esta pasada (V) */
+    bool     comp_activa;
+    bool     comp_cambio;
+    float    psi, ref, e_psi, gz, ug;   /* rumbo, referencia, error (gr), gz (rad/s), u_giro (V) */
+    bool     g_tope, g_presu;     /* giro en su tope de 0,8 V / recortado por el presupuesto */
+} eq_pasada_t;
 static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
 static BLDCDriver3PWM *const DRV[2] = { vega_hw_driver(0), vega_hw_driver(1) };
 static AS5600Seguro *const ENC[2] = { vega_hw_encoder(0), vega_hw_encoder(1) };

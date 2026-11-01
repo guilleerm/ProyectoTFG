@@ -1,4 +1,8 @@
 #pragma once
+/* VEGA: tipos compartidos entre modulos. */
+#include <stdbool.h>
+#include <stdint.h>
+#include "vega_config.h"
 
 typedef enum { SERVO_PARADO = 0, SERVO_LENTO, SERVO_RAPIDO } servo_modo_t;
 
@@ -404,33 +408,7 @@ typedef struct {
     int      signo, pos_on;
 } eq_seg_t;
 
-/* Suma una pasada a una ventana (EQV o EQS) */
-typedef struct {
-    bool     hecha;
-    float    err_gr, gy, u, ws, techo;
-    float    av_gr[2];
-    bool     sat, cruce;
-    uint32_t edad_us;
-    uint32_t muestra_us;
-    uint32_t lat_us;
-    float    x_cm, xref_cm;
-    bool     th0_tope;            /* theta0 en su tope de 8 gr */
-    float    ucomp;               /* u_comp de esta pasada (V) */
-    bool     comp_activa;
-    bool     comp_cambio;
-    float    psi, ref, e_psi, gz, ug;   /* rumbo, referencia, error (gr), gz (rad/s), u_giro (V) */
-    bool     g_tope, g_presu;     /* giro en su tope de 0,8 V / recortado por el presupuesto */
-} eq_pasada_t;
-
 /* Angulos y velocidades EN LOS EJES DEL ROBOT */
 typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us, t_rv_m_us, t_gyro_m_us;
                  float yaw_g, rv_acc; int rv_cal; } imu_robot_t;   /* yaw_g (gr), rv_acc (gr), rv_cal (0-3) */
 
-typedef enum { MD_VENTANA, MD_COMPROBAR, MD_PREPARAR, MD_ESPERA, MD_MOTORES, MD_ENTRAR, MD_QUIETO,
-               MD_CONDUCE, MD_ALTURA, MD_CORTADO, MD_ABORTADO, MD_MANUAL, MD_N } md_est_t;
-
-typedef struct {
-    float t0_s, dur_s, tope, v_media, x_cm, psi_gr, u_media, u_max, dx_max;
-    uint32_t n, n_v, n_sat;
-    float v_suma, u_suma, x0;
-} md_tramo_t;

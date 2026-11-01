@@ -2,6 +2,7 @@
 /* VEGA mando: interfaz de la maquina del mando. */
 #include <stdint.h>
 #include <stdbool.h>
+#include "esp_system.h"
 #include "vega_config.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
