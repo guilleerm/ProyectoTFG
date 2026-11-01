@@ -47,7 +47,7 @@ TANDAS = {
   'sitios': [('DT_TOPE_S', 'lazo/vega_lazo.cpp', [999, 1046]),
              ('POS_DT_TOPE_S', 'lazo/vega_lazo.cpp', [1060, 1066]),
              ('ORDEN_LARGA_US', 'lazo/vega_lazo.cpp', [2107]),
-             ('ALT_MARGEN_POSTURA_GR', 'lazo/vega_lazo.cpp', [371]),
+             ('ALT_MARGEN_POSTURA_GR', 'lazo/vega_lazo.cpp', [372]),
              ('LIN_ASIENTO_PASOS', 'lazo/vega_lazo.cpp', [1505]),
              ('LUTM_ASIENTO_PASOS', 'lazo/vega_lazo.cpp', [1540]),
              ('AS5600_PASOS_VUELTA', 'ui/vega_ui.cpp', [599]),

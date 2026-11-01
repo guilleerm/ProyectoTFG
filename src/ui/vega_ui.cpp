@@ -345,7 +345,7 @@ static void imprimir_bloqueo(bool final)
                       "-> lee el multimetro",
                  mot, (double)t_s, (double)b.uq, b.n_sat, b.n, (double)(b.mov * RAD_A_GRADOS),
                  (double)ia, (double)ib, (double)ic, (double)(uqr / R_FASE_OHM),
-                 (double)(1.5f * uqr * uqr / (R_FASE_OHM * vb)), (double)vb);
+                 (double)(POTENCIA_FACTOR_DQ * uqr * uqr / (R_FASE_OHM * vb)), (double)vb);
         return;
     }
     const float uq_med = b.n ? b.uq_sum / (float)b.n : 0.0f;
@@ -359,7 +359,7 @@ static void imprimir_bloqueo(bool final)
              b.n ? 100.0f * (float)b.n_sat / (float)b.n : 0.0f, (double)uq_med, (double)b.uq_max,
              (double)UQ_ESCALON[ESCALON_CONTINUO], (double)(b.mov_max * RAD_A_GRADOS), (double)R_FASE_OHM,
              (double)vb, hay_v ? "" : " (sin lectura del divisor: cota con 12,6 V)",
-             (double)(uqr / R_FASE_OHM), (double)(1.5f * uqr * uqr / (R_FASE_OHM * vb)));
+             (double)(uqr / R_FASE_OHM), (double)(POTENCIA_FACTOR_DQ * uqr * uqr / (R_FASE_OHM * vb)));
 }
 
 /* Linea EQ T: resultado del pulso de par */
@@ -374,7 +374,7 @@ static void imprimir_pulso(void)
         const float e0 = E->PUL.err[0];
         float ext = 0.0f;
         uint32_t i_ext = 0;
-        for (uint32_t i = 0; i < n && E->PUL.t_us[i] <= 600000u; i++) {
+        for (uint32_t i = 0; i < n && E->PUL.t_us[i] <= PULSO_PICO_VENTANA_US; i++) {
             const float d = E->PUL.err[i] - e0;
             if (fabsf(d) > fabsf(ext)) { ext = d; i_ext = i; }
         }
@@ -596,7 +596,7 @@ static void imprimir_avisos(void)
                          mot, E->CAL[mi].veces, nombre_sentido(E->CAL[mi].sentido), (double)E->CAL[mi].cero, E->CAL[mi].ms,
                          E->prod_ok ? "en la NVS" : "fase 10 (la NVS no tiene datos validos)", (double)ref,
                          nombre_sentido(E->prod_ok ? E->prod_nvs.sentido[mi] : SENTIDO_MEDIDO_FASE10[mi]),
-                         (double)d, (double)(d / PARES_POLOS * RAD_A_GRADOS), (double)(d / (2.0f * (float)M_PI / 4096.0f * PARES_POLOS)),
+                         (double)d, (double)(d / PARES_POLOS * RAD_A_GRADOS), (double)(d / (2.0f * (float)M_PI / AS5600_PASOS_VUELTA * PARES_POLOS)),
                          (E->CAL[mi].sentido == (E->prod_ok ? E->prod_nvs.sentido[mi] : SENTIDO_MEDIDO_FASE10[mi])) ? "IGUAL" : "DISTINTO");
             } else if (a.motivo == 2) {
                 ESP_LOGE(TAG, "CALIBRACION %s n. %d NO VALE: la comprobacion de pares de polos ha FALLADO (linea "
@@ -1072,7 +1072,7 @@ static void marca(void)
              E->ensayo ? "en marcha" : "parado", en_mandada(), en_mandada(), g_marcas);
 }
 
-static float       g_pitch_min = 999.0f, g_pitch_max = -999.0f;
+static float       g_pitch_min = PITCH_CENTINELA_GR, g_pitch_max = -PITCH_CENTINELA_GR;
 static bool        g_cap_activa = false;
 static int64_t     g_cap_fin_us = 0;
 static uint32_t    g_cap_n = 0;
@@ -1129,11 +1129,11 @@ static void tecla_pendulo(void)
 static void pend_analizar(void)
 {
     const uint32_t n = g_pend_n;
-    static float tc[96];                 /* hora de cada paso por cero confirmado (s) */
-    static float pk[96];
+    static float tc[PEND_MAX_CRUCES];                 /* hora de cada paso por cero confirmado (s) */
+    static float pk[PEND_MAX_CRUCES];
     int nc = 0, lado = 0;
     float t_z = -1.0f, pico = 0.0f;
-    for (uint32_t j = 1; j < n && nc < 96; j++) {
+    for (uint32_t j = 1; j < n && nc < PEND_MAX_CRUCES; j++) {
         const float g0 = g_pend_gy[j - 1], g1 = g_pend_gy[j];
         if (((g0 < 0.0f) != (g1 < 0.0f)) && g1 != g0) {
             t_z = g_pend_t[j - 1] + (0.0f - g0) * (g_pend_t[j] - g_pend_t[j - 1]) / (g1 - g0);
@@ -1364,8 +1364,8 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
     } else {
         ESP_LOGI(TAG, "I n %" PRIu32 " | IMU SIN DATOS | montaje IMU %d gr", n, (int)IMU_GIRO_MONTAJE_GRADOS);
     }
-    g_pitch_min = 999.0f;
-    g_pitch_max = -999.0f;
+    g_pitch_min = PITCH_CENTINELA_GR;
+    g_pitch_max = -PITCH_CENTINELA_GR;
     ESP_LOGI(TAG, "B n %" PRIu32 " | ENC1 %+9.2f gr err %" PRIu32 " | ENC2 %+9.2f gr err %" PRIu32
                   " | IMU %.1f Hz (pedidos %d) huecos %" PRIu32 " desc %" PRIu32 " BAD_SN %" PRIu32 "(%" PRIu32
                   ") lat max %" PRIu32 " us (1 s) arr %" PRIu32 " us bno lat %" PRId32 "..%" PRId32 " us inval %" PRIu32

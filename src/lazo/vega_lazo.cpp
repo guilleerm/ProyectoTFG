@@ -369,7 +369,7 @@ static int alt_destino(int sube)
     for (int q = 0; q < ALT_N; q++) {
         const float tq = alt_theta_L(ALT_US[q][0]);
         const float d = sube ? (th - tq) : (tq - th);
-        if (d > 0.3f && d < dmejor) { dmejor = d; mejor = q; }
+        if (d > ALT_MARGEN_POSTURA_GR && d < dmejor) { dmejor = d; mejor = q; }
     }
     return mejor;
 }
@@ -996,7 +996,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         float dt_md = (float)(ahora - s_md_ult_us) / US_POR_S;
         s_md_ult_us = ahora;
         if (dt_md < 0.0f) dt_md = 0.0f;
-        if (dt_md > 0.01f) dt_md = 0.01f;
+        if (dt_md > DT_TOPE_S) dt_md = DT_TOPE_S;
         mando_foto_t mf;
         mando_bp32_foto(&mf);
         const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;
@@ -1043,7 +1043,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         if (s_eq_trim_ult_us < E->eq_t0_us) s_eq_trim_ult_us = ahora;
         float dt_s = (float)(ahora - s_eq_trim_ult_us) / US_POR_S;
         s_eq_trim_ult_us = ahora;
-        if (dt_s > 0.01f) dt_s = 0.01f;
+        if (dt_s > DT_TOPE_S) dt_s = DT_TOPE_S;
         const float k_trim = EQ_TRIM[E->eq_trim_idx];
         if (!E->pos_on && k_trim > 0.0f && frac >= 1.0f) {
             float th = E->eq_th0_gr - k_trim * w_s * dt_s;
@@ -1057,13 +1057,13 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         float dv = (float)(ahora - s_pos_v_ult_us) / US_POR_S;
         s_pos_v_ult_us = ahora;
         if (dv < 0.0f) dv = 0.0f;
-        if (dv > 0.05f) dv = 0.05f;
+        if (dv > POS_DT_TOPE_S) dv = POS_DT_TOPE_S;
         if (E->s_pos_v_filt_cms != E->s_pos_v_filt_cms) E->s_pos_v_filt_cms = v_cms;
         E->s_pos_v_filt_cms += (v_cms - E->s_pos_v_filt_cms) * (dv / (EQ_POS_TAU_V_S + dv));
         float di = (float)(ahora - s_pos_i_ult_us) / US_POR_S;
         s_pos_i_ult_us = ahora;
         if (di < 0.0f) di = 0.0f;
-        if (di > 0.05f) di = 0.05f;
+        if (di > POS_DT_TOPE_S) di = POS_DT_TOPE_S;
         E->s_pos_int_gr += -(float)E->pos_signo * EQ_KX[E->pos_kx_idx] * (x_cm - E->pos_xref_cm) * di / EQ_POS_TI_S;
         if (E->s_pos_int_gr >  EQ_POS_INT_MAX_GR) E->s_pos_int_gr =  EQ_POS_INT_MAX_GR;
         if (E->s_pos_int_gr < -EQ_POS_INT_MAX_GR) E->s_pos_int_gr = -EQ_POS_INT_MAX_GR;
@@ -1502,7 +1502,7 @@ static void linealidad(int m)
     MOT[1 - m]->disable();
     E->estado = EST_CALIBRANDO;
     mot->init();
-    for (int k = 0; k < 125; k++) { mot->setPhaseVoltage(V_ALINEACION_CAL, 0, _3PI_2); vTaskDelay(pdMS_TO_TICKS(LIN_PASO_MS)); }
+    for (int k = 0; k < LIN_ASIENTO_PASOS; k++) { mot->setPhaseVoltage(V_ALINEACION_CAL, 0, _3PI_2); vTaskDelay(pdMS_TO_TICKS(LIN_PASO_MS)); }
     ENC[m]->update();
     float prev = ENC[m]->getAngle();
     for (int t = 0; t < LIN_TRAMOS; t++) {
@@ -1537,7 +1537,7 @@ static void medir_tabla(int m)
     E->estado = EST_CALIBRANDO;
     E->lut_crudo = true;
     mot->init();
-    for (int k = 0; k < 150; k++) { mot->setPhaseVoltage(V_ALINEACION_CAL, 0, 0.0f); vTaskDelay(pdMS_TO_TICKS(LUTM_PASO_MS)); }
+    for (int k = 0; k < LUTM_ASIENTO_PASOS; k++) { mot->setPhaseVoltage(V_ALINEACION_CAL, 0, 0.0f); vTaskDelay(pdMS_TO_TICKS(LUTM_PASO_MS)); }
     ENC[m]->update();
     const float a0 = ENC[m]->getAngle();
 
@@ -2104,7 +2104,7 @@ void tarea_lazo(void *arg)
             aplicar_orden(o, &t_pico_us);
         }
         const int64_t t0 = esp_timer_get_time();
-        const bool orden_larga = (t0 - t_ord0) > 5000;
+        const bool orden_larga = (t0 - t_ord0) > ORDEN_LARGA_US;
         if (orden_larga) t_prev = t0;
 
         if (g_perro_pend) {

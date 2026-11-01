@@ -716,7 +716,7 @@ void preparar_vigilante(void)
         conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
         conf.scl_io_num = scl;
         conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-        conf.master.clk_speed = 400 * 1000;
+        conf.master.clk_speed = I2C_CLK_HZ;
         conf.clk_flags = 0;
         g_bus_legacy[b] = i2c_bus_create(puerto, &conf);
         if (g_bus_legacy[b] != NULL) {

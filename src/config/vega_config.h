@@ -381,3 +381,21 @@ static constexpr auto CM_POR_M        = 100.0f;  /* centimetros en un metro */
 static constexpr auto MEDIA_VUELTA_GR = 180.0f;  /* grados */
 static constexpr auto VUELTA_GR       = 360.0f;  /* grados */
 static constexpr auto EDAD_TOPE_US    = 0x7FFFFFFF;  /* tope de una edad en us (cabe en uint32) */
+
+/* Umbrales y tiempos sueltos */
+static constexpr auto DT_TOPE_S               = 0.01f;  /* tope del dt de los integradores del mando y del theta0 automatico */
+static constexpr auto POS_DT_TOPE_S           = 0.05f;  /* tope del dt del termino de posicion */
+static constexpr auto ORDEN_LARGA_US          = 5000;  /* una orden que tarda mas reinicia la medida del periodo */
+static constexpr auto ALT_MARGEN_POSTURA_GR   = 0.3f;  /* margen para elegir la postura siguiente */
+static constexpr auto LIN_ASIENTO_PASOS       = 125;  /* pasos de asiento antes de la prueba de linealidad */
+static constexpr auto LUTM_ASIENTO_PASOS      = 150;  /* pasos de asiento antes de medir la tabla */
+static constexpr auto AS5600_PASOS_VUELTA     = 4096.0f;  /* cuentas del AS5600 por vuelta */
+static constexpr auto POTENCIA_FACTOR_DQ      = 1.5f;  /* P = 3/2 Uq^2 / R */
+static constexpr auto MANDO_STICK_ESCALA      = 512.0f;  /* fondo de escala del stick de Bluepad32 */
+static constexpr auto I2C_CLK_HZ              = 400 * 1000;  /* reloj del bus I2C de los encoders */
+static constexpr auto PULSO_PICO_VENTANA_US   = 600000u;  /* ventana del pico tras un pulso de par */
+static constexpr auto PEND_MAX_CRUCES         = 96;  /* pasos por cero que guarda el pendulo */
+static constexpr auto PITCH_CENTINELA_GR      = 999.0f;  /* valor inicial de los minimos/maximos */
+static constexpr auto AUTO_ARMAR_MAX_US       = 2000000;  /* tiempo maximo para que arme */
+static constexpr auto AUTO_ABORTADO_REPITE_US = 2000000;  /* cada cuanto se repite la linea AUTO ABORTADO */
+static constexpr auto AUTO_PARAR_ESPERA_US    = 200000;  /* en CORTADO, espera antes de parar el lazo */

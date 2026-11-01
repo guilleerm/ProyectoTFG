@@ -337,7 +337,7 @@ void mando_tick(int64_t ahora)
     mando_foto_t mf;
     mando_bp32_foto(&mf);
     const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;
-    float nx = (float)mf.ax / 512.0f, ny = (float)mf.ay / 512.0f;
+    float nx = (float)mf.ax / MANDO_STICK_ESCALA, ny = (float)mf.ay / MANDO_STICK_ESCALA;
     if (nx > 1.0f) nx = 1.0f;
     if (nx < -1.0f) nx = -1.0f;
     if (ny > 1.0f) ny = 1.0f;
@@ -485,7 +485,7 @@ void mando_tick(int64_t ahora)
             t_paso = ahora;
         } else if (prep_paso == 1) {
             if (E->estado != EST_ARMADO) {
-                if (ahora - t_paso > 2000000) md_abortar("armar (i) ha fallado", ahora);
+                if (ahora - t_paso > AUTO_ARMAR_MAX_US) md_abortar("armar (i) ha fallado", ahora);
                 break;
             }
             ESP_LOGW(TAG, "AUTO paso i OK");
@@ -594,7 +594,7 @@ void mando_tick(int64_t ahora)
         }
         break;
     case MD_CORTADO:
-        if (E->estado == EST_LAZO && !E->eq && en_est > 200000) { enviar(ORD_PARAR); s_md_t_est = ahora; }
+        if (E->estado == EST_LAZO && !E->eq && en_est > AUTO_PARAR_ESPERA_US) { enviar(ORD_PARAR); s_md_t_est = ahora; }
         if (b & MB_A) {
             if (a_desde == 0) a_desde = ahora;
             else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
@@ -611,7 +611,7 @@ void mando_tick(int64_t ahora)
         }
         break;
     case MD_ABORTADO:
-        if ((ahora - s_md_t_est) >= 2000000) {
+        if ((ahora - s_md_t_est) >= AUTO_ABORTADO_REPITE_US) {
             s_md_t_est = ahora;
             ESP_LOGE(TAG, "AUTO ABORTADO: %s (apaga y enciende, o PC)", s_md_motivo);
         }
@@ -631,7 +631,7 @@ void md_linea_c(uint32_t n, esp_reset_reason_t motivo)
     nvs_stats_t st = {};
     (void)nvs_get_stats(NULL, &st);
     const bool enl = mando_bp32_enlazado();
-    float nx = (float)mf.ax / 512.0f, ny = (float)mf.ay / 512.0f;
+    float nx = (float)mf.ax / MANDO_STICK_ESCALA, ny = (float)mf.ay / MANDO_STICK_ESCALA;
     ESP_LOGI(TAG, "robot: C n %" PRIu32 " | modo %s est %s | enlace %s gap %" PRIu32 "/%" PRIu32 " ms bat %u | tope %.2f "
                   "v_obj %+.3f v_ref %+.3f m/s w_ref %+.1f gr/s | dx %+.1f cm epsi %+.1f gr | stick %+.2f %+.2f | "
                   "NVS libres %u/%u | heap min %u | BLE %s | reset %d",
