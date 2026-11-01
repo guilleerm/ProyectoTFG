@@ -2188,6 +2188,152 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
     }
 }
 
+/* El perro guardian ha visto el lazo parado: corta (o cierra la sesion) desde aqui */
+static void lazo_perro_pendiente(void)
+{
+    if (g_perro_pend) {
+        g_perro_pend = 0;
+        if (E->robot.estado == EST_LAZO) cortar(-1, CORTE_PERRO, (float)EQ_PERRO_MS);
+        else if (s_eq_sesion)     eq_cerrar((uint8_t)(EQM_CORTE + CORTE_PERRO));
+    }
+}
+
+/* Ensayo de 10 minutos: alterna el objetivo cada PASO_OBJ_S */
+static void lazo_ensayo_10min(int64_t t0)
+{
+        const int fase = (int)((t0 - g_ensayo_t0_us) / ((int64_t)PASO_OBJ_S * 1000000));
+        const bool alto = (fase & 1) != 0;
+        for (int i = 0; i < 2; i++) {
+            MOT[i]->target = g_base[i] + (alto ? OBJ_AMPLITUD_RAD : 0.0f);
+        }
+}
+
+/* FOC de los dos motores, midiendo lo que tarda cada trozo */
+static void lazo_foc(uint32_t lf[2], uint32_t mv[2], uint32_t i2c[2])
+{
+    for (int i = 0; i < 2; i++) {
+        const int64_t a = esp_timer_get_time();
+        MOT[i]->loopFOC();
+        const int64_t b = esp_timer_get_time();
+        MOT[i]->move();
+        const int64_t c = esp_timer_get_time();
+        lf[i]  = (uint32_t)(b - a);
+        mv[i]  = (uint32_t)(c - b);
+        i2c[i] = ENC[i]->us_lectura;
+    }
+}
+
+/* Prueba de motor bloqueado: acumula y la cierra a los BLOQUEO_MS */
+static void lazo_bloqueo(int64_t t0)
+{
+        const int k = E->ensayos.bloqueo_med.motor;
+        BLDCMotor *m = MOT[k];
+        const float uq  = m->voltage.q;
+        const float auq = fabsf(uq);
+        const float mov = m->shaft_angle - E->ensayos.bloqueo_med.base;
+        portENTER_CRITICAL(&E->sync.mux_lazo);
+        E->ensayos.bloqueo_med.n++;
+        if (auq >= BLOQUEO_SAT * UQ_ESCALON[ESCALON_CONTINUO]) E->ensayos.bloqueo_med.n_sat++;
+        if (auq > E->ensayos.bloqueo_med.uq_max) E->ensayos.bloqueo_med.uq_max = auq;
+        E->ensayos.bloqueo_med.uq_sum += auq;
+        if (fabsf(mov) > E->ensayos.bloqueo_med.mov_max) E->ensayos.bloqueo_med.mov_max = fabsf(mov);
+        E->ensayos.bloqueo_med.uq = uq; E->ensayos.bloqueo_med.ua = m->Ua; E->ensayos.bloqueo_med.ub = m->Ub; E->ensayos.bloqueo_med.uc = m->Uc; E->ensayos.bloqueo_med.mov = mov;
+        const bool fin = (t0 - E->ensayos.bloqueo_med.t0_us) >= (int64_t)BLOQUEO_MS * 1000;
+        if (fin) {
+            E->ensayos.bloqueo_med.ms = (int)((t0 - E->ensayos.bloqueo_med.t0_us) / 1000);
+            E->ensayos.bloqueo_med.activo = 0;
+        }
+        portEXIT_CRITICAL(&E->sync.mux_lazo);
+        if (fin) {
+            m->target = E->ensayos.bloqueo_med.base;
+            E->ensayos.bloqueo = 0;
+            avisar(AV_BLOQUEO_FIN, k, 0, 0.0f);
+        }
+}
+
+/* Cortes por motor: error de posicion, I2C y velocidad */
+static void lazo_cortes_motor(void)
+{
+    for (int i = 0; i < 2 && E->robot.estado == EST_LAZO; i++) {
+        BLDCMotor *m = MOT[i];
+        const float err = m->target - m->shaft_angle;
+        const float lim_err = E->ensayos.bloqueo ? CORTE_ERR_BLOQUEO_RAD : CORTE_ERR_RAD;
+        if (!s_eq_sesion && !(E->ensayos.arr.activo && arr_usa(i)) && fabsf(err) > lim_err) {
+            cortar(i, CORTE_ERROR, err * RAD_A_GRADOS);
+        } else if (ENC[i]->seguidos >= CORTE_I2C_SEGUIDAS) {
+            cortar(i, CORTE_I2C, (float)ENC[i]->seguidos);
+        } else {
+            if (fabsf(m->shaft_velocity) > CORTE_VEL_RAD_S) g_vel_alta_ms[i]++;
+            else                                            g_vel_alta_ms[i] = 0;
+            if (g_vel_alta_ms[i] >= CORTE_VEL_MS) cortar(i, CORTE_VELOCIDAD, m->shaft_velocity);
+        }
+    }
+}
+
+/* Fin del escalon de pico de tension a los T_PICO_MS */
+static void lazo_pico(int64_t t0, int64_t t_pico_us)
+{
+    if (E->robot.estado == EST_LAZO && E->robot.escalon == N_ESCALONES - 1) {
+        const int64_t queda_us = (int64_t)T_PICO_MS * 1000 - (t0 - t_pico_us);
+        if (queda_us <= 0) {
+            E->robot.escalon = ESCALON_CONTINUO;
+            fijar_uq_max(MOT[0], UQ_ESCALON[ESCALON_CONTINUO]);
+            fijar_uq_max(MOT[1], UQ_ESCALON[ESCALON_CONTINUO]);
+            E->robot.pico_queda_s = 0;
+            avisar(AV_PICO_FIN, -1, 0, 0);
+        } else {
+            E->robot.pico_queda_s = (int)((queda_us + 999999) / 1000000);
+        }
+    }
+}
+
+/* Medidas de carga de esta pasada: ventana de 1 s y peor caso por periodo */
+static void lazo_medir(uint32_t calc, uint32_t dt, uint32_t periodo_us, uint32_t pasada_larga,
+                       const uint32_t lf[2], const uint32_t mv[2], const uint32_t i2c[2])
+{
+    const uint32_t suma_trozos = lf[0] + mv[0] + lf[1] + mv[1];
+    const uint32_t resto = (calc > suma_trozos) ? (calc - suma_trozos) : 0;
+    portENTER_CRITICAL(&E->sync.mux_lazo);
+    E->medida.vent.n++;
+    if (dt > E->medida.vent.dt_max) E->medida.vent.dt_max = dt;
+    E->medida.vent.calc_sum += calc;
+    if (calc > E->medida.vent.calc_max) E->medida.vent.calc_max = calc;
+    E->medida.vent.resto_sum += resto;
+    if (resto > E->medida.vent.resto_max) E->medida.vent.resto_max = resto;
+    for (int i = 0; i < 2; i++) {
+        E->medida.vent.lf_sum[i] += lf[i];
+        if (lf[i] > E->medida.vent.lf_max[i]) E->medida.vent.lf_max[i] = lf[i];
+        E->medida.vent.mv_sum[i] += mv[i];
+        if (mv[i] > E->medida.vent.mv_max[i]) E->medida.vent.mv_max[i] = mv[i];
+        E->medida.vent.i2c_sum[i] += i2c[i];
+        if (i2c[i] > E->medida.vent.i2c_max[i]) E->medida.vent.i2c_max[i] = i2c[i];
+        const float pos = MOT[i]->shaft_angle - g_base[i];
+        const float auq = fabsf(MOT[i]->voltage.q);
+        if (E->medida.vent.n == 1 || pos < E->medida.vent.pos_min[i]) E->medida.vent.pos_min[i] = pos;
+        if (E->medida.vent.n == 1 || pos > E->medida.vent.pos_max[i]) E->medida.vent.pos_max[i] = pos;
+        E->medida.vent.pos_sum[i] += pos;
+        if (auq > E->medida.vent.uq_max[i]) E->medida.vent.uq_max[i] = auq;
+        E->medida.vent.uq_sum[i] += auq;
+    }
+    if (calc > periodo_us)                           E->medida.vent.sobre_T++;
+    if (calc > (uint32_t)(MARGEN_CABE * periodo_us)) E->medida.vent.sobre_08T++;
+    E->medida.vent.pasada_larga += pasada_larga;
+
+    acum_t *ac = &E->medida.periodos[E->robot.periodo];
+    ac->n++;
+    if (calc > ac->calc_max) ac->calc_max = calc;
+    if (dt > ac->dt_max) ac->dt_max = dt;
+    if (resto > ac->resto_max) ac->resto_max = resto;
+    if (calc > periodo_us)                           ac->sobre_T++;
+    if (calc > (uint32_t)(MARGEN_CABE * periodo_us)) ac->sobre_08T++;
+    for (int i = 0; i < 2; i++) {
+        if (lf[i] > ac->lf_max[i]) ac->lf_max[i] = lf[i];
+        if (mv[i] > ac->mv_max[i]) ac->mv_max[i] = mv[i];
+        if (i2c[i] > ac->i2c_max[i]) ac->i2c_max[i] = i2c[i];
+    }
+    portEXIT_CRITICAL(&E->sync.mux_lazo);
+}
+
 /* Tarea del lazo: ordenes, ley, FOC de los dos motores, cortes y medida del tiempo de cada pasada */
 void tarea_lazo(void *arg)
 {
@@ -2205,11 +2351,7 @@ void tarea_lazo(void *arg)
         const bool orden_larga = (t0 - t_ord0) > ORDEN_LARGA_US;
         if (orden_larga) t_prev = t0;
 
-        if (g_perro_pend) {
-            g_perro_pend = 0;
-            if (E->robot.estado == EST_LAZO) cortar(-1, CORTE_PERRO, (float)EQ_PERRO_MS);
-            else if (s_eq_sesion)     eq_cerrar((uint8_t)(EQM_CORTE + CORTE_PERRO));
-        }
+        lazo_perro_pendiente();
         eq_e_muestrear(t0);
         alt_rampa_pasada(t0);
 
@@ -2220,81 +2362,18 @@ void tarea_lazo(void *arg)
         memset(&eqp, 0, sizeof(eqp));
 
         if (en_lazo) {
-            if (E->ensayos.en_marcha) {
-                const int fase = (int)((t0 - g_ensayo_t0_us) / ((int64_t)PASO_OBJ_S * 1000000));
-                const bool alto = (fase & 1) != 0;
-                for (int i = 0; i < 2; i++) {
-                    MOT[i]->target = g_base[i] + (alto ? OBJ_AMPLITUD_RAD : 0.0f);
-                }
-            }
+            if (E->ensayos.en_marcha) lazo_ensayo_10min(t0);
 
             if (s_eq_sesion && E->eq.on) eq_ley(t0, &eqp);
             arr_pasada(t0);
 
-            for (int i = 0; i < 2; i++) {
-                const int64_t a = esp_timer_get_time();
-                MOT[i]->loopFOC();
-                const int64_t b = esp_timer_get_time();
-                MOT[i]->move();
-                const int64_t c = esp_timer_get_time();
-                lf[i]  = (uint32_t)(b - a);
-                mv[i]  = (uint32_t)(c - b);
-                i2c[i] = ENC[i]->us_lectura;
-            }
+            lazo_foc(lf, mv, i2c);
 
-            if (E->ensayos.bloqueo) {
-                const int k = E->ensayos.bloqueo_med.motor;
-                BLDCMotor *m = MOT[k];
-                const float uq  = m->voltage.q;
-                const float auq = fabsf(uq);
-                const float mov = m->shaft_angle - E->ensayos.bloqueo_med.base;
-                portENTER_CRITICAL(&E->sync.mux_lazo);
-                E->ensayos.bloqueo_med.n++;
-                if (auq >= BLOQUEO_SAT * UQ_ESCALON[ESCALON_CONTINUO]) E->ensayos.bloqueo_med.n_sat++;
-                if (auq > E->ensayos.bloqueo_med.uq_max) E->ensayos.bloqueo_med.uq_max = auq;
-                E->ensayos.bloqueo_med.uq_sum += auq;
-                if (fabsf(mov) > E->ensayos.bloqueo_med.mov_max) E->ensayos.bloqueo_med.mov_max = fabsf(mov);
-                E->ensayos.bloqueo_med.uq = uq; E->ensayos.bloqueo_med.ua = m->Ua; E->ensayos.bloqueo_med.ub = m->Ub; E->ensayos.bloqueo_med.uc = m->Uc; E->ensayos.bloqueo_med.mov = mov;
-                const bool fin = (t0 - E->ensayos.bloqueo_med.t0_us) >= (int64_t)BLOQUEO_MS * 1000;
-                if (fin) {
-                    E->ensayos.bloqueo_med.ms = (int)((t0 - E->ensayos.bloqueo_med.t0_us) / 1000);
-                    E->ensayos.bloqueo_med.activo = 0;
-                }
-                portEXIT_CRITICAL(&E->sync.mux_lazo);
-                if (fin) {
-                    m->target = E->ensayos.bloqueo_med.base;
-                    E->ensayos.bloqueo = 0;
-                    avisar(AV_BLOQUEO_FIN, k, 0, 0.0f);
-                }
-            }
+            if (E->ensayos.bloqueo) lazo_bloqueo(t0);
 
-            for (int i = 0; i < 2 && E->robot.estado == EST_LAZO; i++) {
-                BLDCMotor *m = MOT[i];
-                const float err = m->target - m->shaft_angle;
-                const float lim_err = E->ensayos.bloqueo ? CORTE_ERR_BLOQUEO_RAD : CORTE_ERR_RAD;
-                if (!s_eq_sesion && !(E->ensayos.arr.activo && arr_usa(i)) && fabsf(err) > lim_err) {
-                    cortar(i, CORTE_ERROR, err * RAD_A_GRADOS);
-                } else if (ENC[i]->seguidos >= CORTE_I2C_SEGUIDAS) {
-                    cortar(i, CORTE_I2C, (float)ENC[i]->seguidos);
-                } else {
-                    if (fabsf(m->shaft_velocity) > CORTE_VEL_RAD_S) g_vel_alta_ms[i]++;
-                    else                                            g_vel_alta_ms[i] = 0;
-                    if (g_vel_alta_ms[i] >= CORTE_VEL_MS) cortar(i, CORTE_VELOCIDAD, m->shaft_velocity);
-                }
-            }
+            lazo_cortes_motor();
 
-            if (E->robot.estado == EST_LAZO && E->robot.escalon == N_ESCALONES - 1) {
-                const int64_t queda_us = (int64_t)T_PICO_MS * 1000 - (t0 - t_pico_us);
-                if (queda_us <= 0) {
-                    E->robot.escalon = ESCALON_CONTINUO;
-                    fijar_uq_max(MOT[0], UQ_ESCALON[ESCALON_CONTINUO]);
-                    fijar_uq_max(MOT[1], UQ_ESCALON[ESCALON_CONTINUO]);
-                    E->robot.pico_queda_s = 0;
-                    avisar(AV_PICO_FIN, -1, 0, 0);
-                } else {
-                    E->robot.pico_queda_s = (int)((queda_us + 999999) / 1000000);
-                }
-            }
+            lazo_pico(t0, t_pico_us);
         } else if ((E->medida.pasadas_total % PASADAS_ENC_OTRO) == 0) {
             enc1.update();
             enc2.update();
@@ -2310,49 +2389,7 @@ void tarea_lazo(void *arg)
 
         if (calc > CORTE_PASADA_US) pasada_larga = 1;
 
-        if (!orden_larga && en_lazo) {
-            const uint32_t suma_trozos = lf[0] + mv[0] + lf[1] + mv[1];
-            const uint32_t resto = (calc > suma_trozos) ? (calc - suma_trozos) : 0;
-            portENTER_CRITICAL(&E->sync.mux_lazo);
-            E->medida.vent.n++;
-            if (dt > E->medida.vent.dt_max) E->medida.vent.dt_max = dt;
-            E->medida.vent.calc_sum += calc;
-            if (calc > E->medida.vent.calc_max) E->medida.vent.calc_max = calc;
-            E->medida.vent.resto_sum += resto;
-            if (resto > E->medida.vent.resto_max) E->medida.vent.resto_max = resto;
-            for (int i = 0; i < 2; i++) {
-                E->medida.vent.lf_sum[i] += lf[i];
-                if (lf[i] > E->medida.vent.lf_max[i]) E->medida.vent.lf_max[i] = lf[i];
-                E->medida.vent.mv_sum[i] += mv[i];
-                if (mv[i] > E->medida.vent.mv_max[i]) E->medida.vent.mv_max[i] = mv[i];
-                E->medida.vent.i2c_sum[i] += i2c[i];
-                if (i2c[i] > E->medida.vent.i2c_max[i]) E->medida.vent.i2c_max[i] = i2c[i];
-                const float pos = MOT[i]->shaft_angle - g_base[i];
-                const float auq = fabsf(MOT[i]->voltage.q);
-                if (E->medida.vent.n == 1 || pos < E->medida.vent.pos_min[i]) E->medida.vent.pos_min[i] = pos;
-                if (E->medida.vent.n == 1 || pos > E->medida.vent.pos_max[i]) E->medida.vent.pos_max[i] = pos;
-                E->medida.vent.pos_sum[i] += pos;
-                if (auq > E->medida.vent.uq_max[i]) E->medida.vent.uq_max[i] = auq;
-                E->medida.vent.uq_sum[i] += auq;
-            }
-            if (calc > periodo_us)                           E->medida.vent.sobre_T++;
-            if (calc > (uint32_t)(MARGEN_CABE * periodo_us)) E->medida.vent.sobre_08T++;
-            E->medida.vent.pasada_larga += pasada_larga;
-
-            acum_t *ac = &E->medida.periodos[E->robot.periodo];
-            ac->n++;
-            if (calc > ac->calc_max) ac->calc_max = calc;
-            if (dt > ac->dt_max) ac->dt_max = dt;
-            if (resto > ac->resto_max) ac->resto_max = resto;
-            if (calc > periodo_us)                           ac->sobre_T++;
-            if (calc > (uint32_t)(MARGEN_CABE * periodo_us)) ac->sobre_08T++;
-            for (int i = 0; i < 2; i++) {
-                if (lf[i] > ac->lf_max[i]) ac->lf_max[i] = lf[i];
-                if (mv[i] > ac->mv_max[i]) ac->mv_max[i] = mv[i];
-                if (i2c[i] > ac->i2c_max[i]) ac->i2c_max[i] = i2c[i];
-            }
-            portEXIT_CRITICAL(&E->sync.mux_lazo);
-        }
+        if (!orden_larga && en_lazo) lazo_medir(calc, dt, periodo_us, pasada_larga, lf, mv, i2c);
 
         if (eqp.hecha && s_eq_sesion) {
             portENTER_CRITICAL(&E->sync.mux_lazo);
