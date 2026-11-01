@@ -923,57 +923,25 @@ static void cortar(int m, corte_t motivo, float valor)
     avisar(AV_CORTE, m, (uint8_t)motivo, valor);
 }
 
-/* Ley de equilibrio: una pasada, antes de loopFOC/move, con los cortes del equilibrio */
-static void eq_ley(int64_t ahora, eq_pasada_t *p)
+/* Velocidad de las ruedas por diferencias sobre F17_VEL_PASADAS pasadas (rad/s) */
+static float ley_vel10(int64_t ahora, float phi, float w_rel_lib)
 {
-    eq_imu_t f;
-    eq_foto(&f);
-    const uint32_t edad = eq_edad_us(&f, ahora);
-    uint32_t muestra;
-    {
-        const int64_t t_m = (f.t_rv_m_us < f.t_gyro_m_us) ? f.t_rv_m_us : f.t_gyro_m_us;
-        int64_t e = ahora - t_m;
-        if (e < 0) e = 0;
-        if (e > EDAD_TOPE_US) e = EDAD_TOPE_US;
-        muestra = (uint32_t)e;
-    }
-    const float s0 = (float)E->eq.signo[0];
-    const float s1 = (float)E->eq.signo[1];
-
-    float av[2];
-    for (int i = 0; i < 2; i++) {
-        av[i] = (float)E->eq.signo[i] * (MOT[i]->shaft_angle - g_eq_pos0[i]) * RAD_A_GRADOS;
-    }
-
-    if (!f.valida || edad > (uint32_t)EQ_IMU_EDAD_MAX_MS * 1000u) {
-        cortar(-1, CORTE_IMU, f.valida ? (float)edad / 1000.0f : -1.0f);
-        return;
-    }
-
-    float frac = (float)(ahora - E->eq.t0_us) / ((float)EQ_RAMPA_MS * 1000.0f);
-    if (frac < 0.0f) frac = 0.0f;
-    if (frac > 1.0f) frac = 1.0f;
-
-    const float w_rel_lib = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
-    const float phi = 0.5f * (s0 * MOT[0]->shaft_angle + s1 * MOT[1]->shaft_angle);
     float w_rel_10 = w_rel_lib;
-    {
-        const int viejo = (s_f17_i + 1) % (F17_VEL_PASADAS + 1);
-        s_f17_phi[s_f17_i] = phi;
-        s_f17_t[s_f17_i] = ahora;
-        s_f17_i = viejo;
-        if (s_f17_n < F17_VEL_PASADAS + 1) s_f17_n++;
-        if (s_f17_n == F17_VEL_PASADAS + 1) {
-            const float dt10 = (float)(ahora - s_f17_t[viejo]) / US_POR_S;
-            if (dt10 > 0.0f) w_rel_10 = (phi - s_f17_phi[viejo]) / dt10;
-        }
+    const int viejo = (s_f17_i + 1) % (F17_VEL_PASADAS + 1);
+    s_f17_phi[s_f17_i] = phi;
+    s_f17_t[s_f17_i] = ahora;
+    s_f17_i = viejo;
+    if (s_f17_n < F17_VEL_PASADAS + 1) s_f17_n++;
+    if (s_f17_n == F17_VEL_PASADAS + 1) {
+        const float dt10 = (float)(ahora - s_f17_t[viejo]) / US_POR_S;
+        if (dt10 > 0.0f) w_rel_10 = (phi - s_f17_phi[viejo]) / dt10;
     }
-    const float w_rel = E->fric.vel10 ? w_rel_10 : w_rel_lib;
-    const float w_s = w_rel + f.gy;
-    if (!s_f17_pitch0_ok) { s_f17_pitch0_gr = f.pitch_gr; s_f17_pitch0_ok = true; }
-    const float x_cm = CM_POR_M * EQ_RUEDA_R_M * (0.5f * (av[0] + av[1]) + (f.pitch_gr - s_f17_pitch0_gr)) / RAD_A_GRADOS;
-    const float v_cms = CM_POR_M * EQ_RUEDA_R_M * w_rel_lib;
-    E->pos.x_cm = x_cm;
+    return w_rel_10;
+}
+
+/* Peticiones al termino de posicion: encender/apagar (X), fijar x_ref (R), escalon (E) */
+static void ley_pos_peticiones(int64_t ahora, float x_cm)
+{
     if (E->pos.pedido != E->pos.on) {
         if (E->pos.pedido) {
             E->pos.th0_base = E->eq.th0_gr;
@@ -1008,7 +976,11 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
             avisar(AV_EQ_RECHAZO, 'E', E->pos.on ? EQRZ_POS_SEG : EQRZ_POS_OFF, 0.0f);
         }
     }
-    seg_pasada(ahora, x_cm);
+}
+
+/* Mando: rampas de v y w pedidas, x_ref y rumbo que avanzan, corte por seguimiento. false = ha cortado */
+static bool ley_mando(int64_t ahora, float x_cm)
+{
     if (E->mando.modo) {
         if (s_md_ult_us < E->eq.t0_us) s_md_ult_us = ahora;
         float dt_md = (float)(ahora - s_md_ult_us) / US_POR_S;
@@ -1045,7 +1017,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
             if (s_md_seg_desde_us == 0) s_md_seg_desde_us = ahora;
             else if (ahora - s_md_seg_desde_us >= (int64_t)MANDO_SEG_CORTE_MS * 1000) {
                 cortar(-1, CORTE_SEGUIMIENTO, dx_md);
-                return;
+                return false;
             }
         } else {
             s_md_seg_desde_us = 0;
@@ -1055,69 +1027,65 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         E->mando.w_ref = 0.0f;
         g_md_enlace_lazo = false;
     }
-    alt_aplicar_tabla();
+    return true;
+}
+
+/* theta0 automatico (sin termino de posicion): se mueve contra la velocidad */
+static void ley_th0_auto(int64_t ahora, float frac, float w_s)
+{
+    if (s_eq_trim_ult_us < E->eq.t0_us) s_eq_trim_ult_us = ahora;
+    float dt_s = (float)(ahora - s_eq_trim_ult_us) / US_POR_S;
+    s_eq_trim_ult_us = ahora;
+    if (dt_s > DT_TOPE_S) dt_s = DT_TOPE_S;
+    const float k_trim = EQ_TRIM[E->eq.trim_idx];
+    if (!E->pos.on && k_trim > 0.0f && frac >= 1.0f) {
+        float th = E->eq.th0_gr - k_trim * w_s * dt_s;
+        const float ref = E->eq.th0_ref;
+        if (th > ref + EQ_TRIM_MAX_GR) th = ref + EQ_TRIM_MAX_GR;
+        if (th < ref - EQ_TRIM_MAX_GR) th = ref - EQ_TRIM_MAX_GR;
+        E->eq.th0_gr = th;
+    }
+}
+
+/* Termino de posicion: theta0 = base + Kx (x - xref) + Kxd v + integral, con tope. Devuelve si ha topado */
+static bool ley_pos_termino(int64_t ahora, float x_cm, float v_cms)
+{
     bool th0_tope = false;
-    {
-        if (s_eq_trim_ult_us < E->eq.t0_us) s_eq_trim_ult_us = ahora;
-        float dt_s = (float)(ahora - s_eq_trim_ult_us) / US_POR_S;
-        s_eq_trim_ult_us = ahora;
-        if (dt_s > DT_TOPE_S) dt_s = DT_TOPE_S;
-        const float k_trim = EQ_TRIM[E->eq.trim_idx];
-        if (!E->pos.on && k_trim > 0.0f && frac >= 1.0f) {
-            float th = E->eq.th0_gr - k_trim * w_s * dt_s;
-            const float ref = E->eq.th0_ref;
-            if (th > ref + EQ_TRIM_MAX_GR) th = ref + EQ_TRIM_MAX_GR;
-            if (th < ref - EQ_TRIM_MAX_GR) th = ref - EQ_TRIM_MAX_GR;
-            E->eq.th0_gr = th;
-        }
-    }
-    if (E->pos.on) {
-        float dv = (float)(ahora - s_pos_v_ult_us) / US_POR_S;
-        s_pos_v_ult_us = ahora;
-        if (dv < 0.0f) dv = 0.0f;
-        if (dv > POS_DT_TOPE_S) dv = POS_DT_TOPE_S;
-        if (E->pos.v_filt_cms != E->pos.v_filt_cms) E->pos.v_filt_cms = v_cms;
-        E->pos.v_filt_cms += (v_cms - E->pos.v_filt_cms) * (dv / (EQ_POS_TAU_V_S + dv));
-        float di = (float)(ahora - s_pos_i_ult_us) / US_POR_S;
-        s_pos_i_ult_us = ahora;
-        if (di < 0.0f) di = 0.0f;
-        if (di > POS_DT_TOPE_S) di = POS_DT_TOPE_S;
-        E->pos.int_gr += -(float)E->pos.signo * EQ_KX[E->pos.kx_idx] * (x_cm - E->pos.xref_cm) * di / EQ_POS_TI_S;
-        if (E->pos.int_gr >  EQ_POS_INT_MAX_GR) E->pos.int_gr =  EQ_POS_INT_MAX_GR;
-        if (E->pos.int_gr < -EQ_POS_INT_MAX_GR) E->pos.int_gr = -EQ_POS_INT_MAX_GR;
-        const float termino = EQ_KX[E->pos.kx_idx] * (x_cm - E->pos.xref_cm) + pos_kxd_actual() * E->pos.v_filt_cms;
-        float d = -(float)E->pos.signo * termino + E->pos.int_gr;
-        if (d >  EQ_POS_TH0_MAX_GR) { d =  EQ_POS_TH0_MAX_GR; th0_tope = true; }
-        if (d < -EQ_POS_TH0_MAX_GR) { d = -EQ_POS_TH0_MAX_GR; th0_tope = true; }
-        E->eq.th0_gr = E->pos.th0_base + d;
-    }
-    const float err_gr = f.pitch_gr - E->eq.th0_gr;
-    const float e_rad  = err_gr / RAD_A_GRADOS;
-    const float kp = EQ_KP[E->eq.kp_idx];
-    const float kd = E->eq.kd_v;
-    const float kv = EQ_KV[E->eq.kv_idx];
-    const float w_ref_md = E->mando.v_ref / EQ_RUEDA_R_M;
-    float u_avance = kp * e_rad + kd * f.gy + kv * (w_s - w_ref_md);
-    if (E->ensayos.pulso.estado == 1 && (ahora - E->ensayos.pulso.t0_us) < (int64_t)EQ_PULSO_MS * 1000) u_avance += E->ensayos.pulso.amp;
-    int lado = s_f17_lado;
-    if (w_rel_lib > F17_ZM_ENTRA_RAD_S)       lado = +1;
-    else if (w_rel_lib < -F17_ZM_ENTRA_RAD_S) lado = -1;
-    else if (fabsf(w_rel_lib) < F17_ZM_SALE_RAD_S) lado = 0;
-    const bool comp_on = (E->fric.comp_on != 0);
-    const bool comp_cambio = comp_on && (lado != s_f17_lado) && (lado != 0);
-    s_f17_lado = lado;
-    const float u_comp = comp_on ? E->fric.uf_v * (float)lado * frac : 0.0f;
-    const float u_pedida = u_avance + u_comp;
-    const float techo = EQ_TECHO_V * frac;
-    float u = u_pedida;
-    if (u >  techo) u =  techo;
-    if (u < -techo) u = -techo;
-    E->mando.u_abs = fabsf(u);
+    float dv = (float)(ahora - s_pos_v_ult_us) / US_POR_S;
+    s_pos_v_ult_us = ahora;
+    if (dv < 0.0f) dv = 0.0f;
+    if (dv > POS_DT_TOPE_S) dv = POS_DT_TOPE_S;
+    if (E->pos.v_filt_cms != E->pos.v_filt_cms) E->pos.v_filt_cms = v_cms;
+    E->pos.v_filt_cms += (v_cms - E->pos.v_filt_cms) * (dv / (EQ_POS_TAU_V_S + dv));
+    float di = (float)(ahora - s_pos_i_ult_us) / US_POR_S;
+    s_pos_i_ult_us = ahora;
+    if (di < 0.0f) di = 0.0f;
+    if (di > POS_DT_TOPE_S) di = POS_DT_TOPE_S;
+    E->pos.int_gr += -(float)E->pos.signo * EQ_KX[E->pos.kx_idx] * (x_cm - E->pos.xref_cm) * di / EQ_POS_TI_S;
+    if (E->pos.int_gr >  EQ_POS_INT_MAX_GR) E->pos.int_gr =  EQ_POS_INT_MAX_GR;
+    if (E->pos.int_gr < -EQ_POS_INT_MAX_GR) E->pos.int_gr = -EQ_POS_INT_MAX_GR;
+    const float termino = EQ_KX[E->pos.kx_idx] * (x_cm - E->pos.xref_cm) + pos_kxd_actual() * E->pos.v_filt_cms;
+    float d = -(float)E->pos.signo * termino + E->pos.int_gr;
+    if (d >  EQ_POS_TH0_MAX_GR) { d =  EQ_POS_TH0_MAX_GR; th0_tope = true; }
+    if (d < -EQ_POS_TH0_MAX_GR) { d = -EQ_POS_TH0_MAX_GR; th0_tope = true; }
+    E->eq.th0_gr = E->pos.th0_base + d;
+    return th0_tope;
+}
+
+/* Rumbo medido segun la fuente en vigor (gr) */
+static float ley_psi(const eq_imu_t &f, const float av[2])
+{
     const float a_d_gr = 0.5f * (av[0] - av[1]);
     float psi;
     if (E->giro.fuente_vigor == GIRO_FUENTE_GIRO)        psi = envolver180(f.yaw_g_gr);
     else if (E->giro.fuente_vigor == GIRO_FUENTE_RUEDAS) psi = envolver180((float)EQ_GIRO_SIGNO * EQ_GIRO_K_ODO * a_d_gr);
     else                                          psi = envolver180(f.yaw_gr);
+    return psi;
+}
+
+/* Rumbo: primera pasada y peticiones de cambio de referencia (teclas 0/3/4/5/6) */
+static void ley_rumbo_peticion(int64_t ahora, float psi)
+{
     if (!s_giro_ini) {
         s_giro_ini = true;
         s_giro_psi0 = psi;
@@ -1144,6 +1112,157 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
             avisar(AV_EQ_GIRO_REF, -1, 0, (float)s_giro_off);
         }
     }
+}
+
+/* u de giro: Kpsi e_psi + Kr (gz - w_ref), con su tope y el presupuesto que deja la ley */
+static float ley_u_giro(float e_psi, float gz, float frac, float techo, float u, bool *g_tope, bool *g_presu)
+{
+    float u_giro;
+    u_giro = -(float)EQ_GIRO_SIGNO * (EQ_GIRO_KPSI[E->giro.kpsi_idx] * e_psi / RAD_A_GRADOS
+                                      + EQ_GIRO_KR[E->giro.kr_idx] * (gz - E->mando.w_ref / RAD_A_GRADOS));
+    const float tope_g = EQ_GIRO_MAX_V * frac;
+    if (u_giro >  tope_g) { u_giro =  tope_g; *g_tope = true; }
+    if (u_giro < -tope_g) { u_giro = -tope_g; *g_tope = true; }
+    float presu = techo - fabsf(u);
+    if (presu < 0.0f) presu = 0.0f;
+    if (u_giro >  presu) { u_giro =  presu; *g_presu = true; }
+    if (u_giro < -presu) { u_giro = -presu; *g_presu = true; }
+    return u_giro;
+}
+
+/* Pulso de par T: registra la respuesta y lo cierra al acabar la ventana */
+static void ley_pulso_pasada(int64_t ahora, float err_gr, float u)
+{
+    const int64_t dtp = ahora - E->ensayos.pulso.t0_us;
+    if (E->ensayos.pulso.n < EQ_PULSO_N) {
+        E->ensayos.pulso.t_us[E->ensayos.pulso.n] = (uint32_t)dtp;
+        E->ensayos.pulso.err[E->ensayos.pulso.n]  = err_gr;
+        E->ensayos.pulso.n++;
+    }
+    if (fabsf(u) > E->ensayos.pulso.u_max) E->ensayos.pulso.u_max = fabsf(u);
+    if (fabsf(u) >= EQ_SAT_FRAC * EQ_TECHO_V) E->ensayos.pulso.n_sat++;
+    if (dtp >= (int64_t)EQ_PULSO_VENTANA_MS * 1000) {
+        portENTER_CRITICAL(&E->sync.mux_lazo);
+        E->ensayos.pulso.estado = 2;
+        portEXIT_CRITICAL(&E->sync.mux_lazo);
+        avisar(AV_EQ_PULSO_FIN, -1, 0, 0.0f);
+    }
+}
+
+/* Cortes del equilibrio: roll, caida, saturacion, recorrido, giro de las ruedas, rumbo */
+static void ley_cortes(int64_t ahora, const eq_imu_t &f, float err_gr, bool sat, const float av[2], float e_psi, float frac)
+{
+    if (fabsf(f.roll_gr) > EQ_ROLL_GR) { cortar(-1, CORTE_CAIDA_ROLL, f.roll_gr); return; }
+    if (fabsf(err_gr) > EQ_CAIDA_GR) {
+        if (g_eq_caida_desde_us == 0) g_eq_caida_desde_us = ahora;
+        else if (ahora - g_eq_caida_desde_us >= (int64_t)EQ_CAIDA_MS * 1000) {
+            cortar(-1, CORTE_CAIDA, err_gr);
+            return;
+        }
+    } else {
+        g_eq_caida_desde_us = 0;
+    }
+    if (sat) {
+        if (g_eq_sat_desde_us == 0) g_eq_sat_desde_us = ahora;
+        else if (ahora - g_eq_sat_desde_us >= (int64_t)EQ_SAT_MS * 1000) {
+            cortar(-1, CORTE_SATURACION, (float)(ahora - g_eq_sat_desde_us) / 1000.0f);
+            return;
+        }
+    } else {
+        g_eq_sat_desde_us = 0;
+    }
+    if (!E->mando.modo) {
+        for (int i = 0; i < 2; i++) {
+            if (fabsf(av[i]) > EQ_RECORRIDO_GR) { cortar(i, CORTE_RECORRIDO, av[i]); return; }
+        }
+        if (fabsf(av[0] - av[1]) > EQ_DIFERENCIA_GR) { cortar(-1, CORTE_GIRO, av[0] - av[1]); return; }
+    }
+    {
+        const float ae = fabsf(e_psi);
+        if (!E->giro.on || ae < s_giro_e_min) s_giro_e_min = ae;
+        if (E->giro.on && frac >= 1.0f && ae > s_giro_e_min + EQ_GIRO_CORTE_GR) {
+            if (s_giro_corte_desde_us == 0) s_giro_corte_desde_us = ahora;
+            else if (ahora - s_giro_corte_desde_us >= (int64_t)EQ_GIRO_CORTE_MS * 1000) {
+                cortar(-1, CORTE_RUMBO, e_psi);
+                return;
+            }
+        } else {
+            s_giro_corte_desde_us = 0;
+        }
+    }
+}
+
+/* Ley de equilibrio: una pasada, antes de loopFOC/move, con los cortes del equilibrio */
+static void eq_ley(int64_t ahora, eq_pasada_t *p)
+{
+    eq_imu_t f;
+    eq_foto(&f);
+    const uint32_t edad = eq_edad_us(&f, ahora);
+    uint32_t muestra;
+    {
+        const int64_t t_m = (f.t_rv_m_us < f.t_gyro_m_us) ? f.t_rv_m_us : f.t_gyro_m_us;
+        int64_t e = ahora - t_m;
+        if (e < 0) e = 0;
+        if (e > EDAD_TOPE_US) e = EDAD_TOPE_US;
+        muestra = (uint32_t)e;
+    }
+    const float s0 = (float)E->eq.signo[0];
+    const float s1 = (float)E->eq.signo[1];
+
+    float av[2];
+    for (int i = 0; i < 2; i++) {
+        av[i] = (float)E->eq.signo[i] * (MOT[i]->shaft_angle - g_eq_pos0[i]) * RAD_A_GRADOS;
+    }
+
+    if (!f.valida || edad > (uint32_t)EQ_IMU_EDAD_MAX_MS * 1000u) {
+        cortar(-1, CORTE_IMU, f.valida ? (float)edad / 1000.0f : -1.0f);
+        return;
+    }
+
+    float frac = (float)(ahora - E->eq.t0_us) / ((float)EQ_RAMPA_MS * 1000.0f);
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
+    const float w_rel_lib = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
+    const float phi = 0.5f * (s0 * MOT[0]->shaft_angle + s1 * MOT[1]->shaft_angle);
+    const float w_rel_10 = ley_vel10(ahora, phi, w_rel_lib);
+    const float w_rel = E->fric.vel10 ? w_rel_10 : w_rel_lib;
+    const float w_s = w_rel + f.gy;
+    if (!s_f17_pitch0_ok) { s_f17_pitch0_gr = f.pitch_gr; s_f17_pitch0_ok = true; }
+    const float x_cm = CM_POR_M * EQ_RUEDA_R_M * (0.5f * (av[0] + av[1]) + (f.pitch_gr - s_f17_pitch0_gr)) / RAD_A_GRADOS;
+    const float v_cms = CM_POR_M * EQ_RUEDA_R_M * w_rel_lib;
+    E->pos.x_cm = x_cm;
+    ley_pos_peticiones(ahora, x_cm);
+    seg_pasada(ahora, x_cm);
+    if (!ley_mando(ahora, x_cm)) return;
+    alt_aplicar_tabla();
+    bool th0_tope = false;
+    ley_th0_auto(ahora, frac, w_s);
+    if (E->pos.on) th0_tope = ley_pos_termino(ahora, x_cm, v_cms);
+    const float err_gr = f.pitch_gr - E->eq.th0_gr;
+    const float e_rad  = err_gr / RAD_A_GRADOS;
+    const float kp = EQ_KP[E->eq.kp_idx];
+    const float kd = E->eq.kd_v;
+    const float kv = EQ_KV[E->eq.kv_idx];
+    const float w_ref_md = E->mando.v_ref / EQ_RUEDA_R_M;
+    float u_avance = kp * e_rad + kd * f.gy + kv * (w_s - w_ref_md);
+    if (E->ensayos.pulso.estado == 1 && (ahora - E->ensayos.pulso.t0_us) < (int64_t)EQ_PULSO_MS * 1000) u_avance += E->ensayos.pulso.amp;
+    int lado = s_f17_lado;
+    if (w_rel_lib > F17_ZM_ENTRA_RAD_S)       lado = +1;
+    else if (w_rel_lib < -F17_ZM_ENTRA_RAD_S) lado = -1;
+    else if (fabsf(w_rel_lib) < F17_ZM_SALE_RAD_S) lado = 0;
+    const bool comp_on = (E->fric.comp_on != 0);
+    const bool comp_cambio = comp_on && (lado != s_f17_lado) && (lado != 0);
+    s_f17_lado = lado;
+    const float u_comp = comp_on ? E->fric.uf_v * (float)lado * frac : 0.0f;
+    const float u_pedida = u_avance + u_comp;
+    const float techo = EQ_TECHO_V * frac;
+    float u = u_pedida;
+    if (u >  techo) u =  techo;
+    if (u < -techo) u = -techo;
+    E->mando.u_abs = fabsf(u);
+    const float psi = ley_psi(f, av);
+    ley_rumbo_peticion(ahora, psi);
     const float ref = envolver180(s_giro_psi0 + (float)s_giro_off + s_md_psi_gr);
     E->giro.ref_gr = ref;
     const float e_psi = envolver180(psi - ref);   /* CAMINO CORTO: nunca mas de 180 gr */
@@ -1151,17 +1270,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     E->mando.epsi_gr = e_psi;
     float u_giro = 0.0f;
     bool g_tope = false, g_presu = false;
-    if (E->giro.on) {
-        u_giro = -(float)EQ_GIRO_SIGNO * (EQ_GIRO_KPSI[E->giro.kpsi_idx] * e_psi / RAD_A_GRADOS
-                                          + EQ_GIRO_KR[E->giro.kr_idx] * (f.gz - E->mando.w_ref / RAD_A_GRADOS));
-        const float tope_g = EQ_GIRO_MAX_V * frac;
-        if (u_giro >  tope_g) { u_giro =  tope_g; g_tope = true; }
-        if (u_giro < -tope_g) { u_giro = -tope_g; g_tope = true; }
-        float presu = techo - fabsf(u);
-        if (presu < 0.0f) presu = 0.0f;
-        if (u_giro >  presu) { u_giro =  presu; g_presu = true; }
-        if (u_giro < -presu) { u_giro = -presu; g_presu = true; }
-    }
+    if (E->giro.on) u_giro = ley_u_giro(e_psi, f.gz, frac, techo, u, &g_tope, &g_presu);
     float c0 = u + u_giro, c1 = u - u_giro;
     if (c0 >  techo) c0 =  techo;
     if (c0 < -techo) c0 = -techo;
@@ -1208,61 +1317,9 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     gir_pasada(ahora, e_psi, psi, err_gr, u, u_giro, sat, g_tope, g_presu, x_cm - E->pos.xref_cm);
     alt_seg_pasada(ahora, err_gr, f.pitch_gr, f.roll_gr, u, sat, x_cm - E->pos.xref_cm);
 
-    if (E->ensayos.pulso.estado == 1) {
-        const int64_t dtp = ahora - E->ensayos.pulso.t0_us;
-        if (E->ensayos.pulso.n < EQ_PULSO_N) {
-            E->ensayos.pulso.t_us[E->ensayos.pulso.n] = (uint32_t)dtp;
-            E->ensayos.pulso.err[E->ensayos.pulso.n]  = err_gr;
-            E->ensayos.pulso.n++;
-        }
-        if (fabsf(u) > E->ensayos.pulso.u_max) E->ensayos.pulso.u_max = fabsf(u);
-        if (fabsf(u) >= EQ_SAT_FRAC * EQ_TECHO_V) E->ensayos.pulso.n_sat++;
-        if (dtp >= (int64_t)EQ_PULSO_VENTANA_MS * 1000) {
-            portENTER_CRITICAL(&E->sync.mux_lazo);
-            E->ensayos.pulso.estado = 2;
-            portEXIT_CRITICAL(&E->sync.mux_lazo);
-            avisar(AV_EQ_PULSO_FIN, -1, 0, 0.0f);
-        }
-    }
+    if (E->ensayos.pulso.estado == 1) ley_pulso_pasada(ahora, err_gr, u);
 
-    if (fabsf(f.roll_gr) > EQ_ROLL_GR) { cortar(-1, CORTE_CAIDA_ROLL, f.roll_gr); return; }
-    if (fabsf(err_gr) > EQ_CAIDA_GR) {
-        if (g_eq_caida_desde_us == 0) g_eq_caida_desde_us = ahora;
-        else if (ahora - g_eq_caida_desde_us >= (int64_t)EQ_CAIDA_MS * 1000) {
-            cortar(-1, CORTE_CAIDA, err_gr);
-            return;
-        }
-    } else {
-        g_eq_caida_desde_us = 0;
-    }
-    if (sat) {
-        if (g_eq_sat_desde_us == 0) g_eq_sat_desde_us = ahora;
-        else if (ahora - g_eq_sat_desde_us >= (int64_t)EQ_SAT_MS * 1000) {
-            cortar(-1, CORTE_SATURACION, (float)(ahora - g_eq_sat_desde_us) / 1000.0f);
-            return;
-        }
-    } else {
-        g_eq_sat_desde_us = 0;
-    }
-    if (!E->mando.modo) {
-        for (int i = 0; i < 2; i++) {
-            if (fabsf(av[i]) > EQ_RECORRIDO_GR) { cortar(i, CORTE_RECORRIDO, av[i]); return; }
-        }
-        if (fabsf(av[0] - av[1]) > EQ_DIFERENCIA_GR) { cortar(-1, CORTE_GIRO, av[0] - av[1]); return; }
-    }
-    {
-        const float ae = fabsf(e_psi);
-        if (!E->giro.on || ae < s_giro_e_min) s_giro_e_min = ae;
-        if (E->giro.on && frac >= 1.0f && ae > s_giro_e_min + EQ_GIRO_CORTE_GR) {
-            if (s_giro_corte_desde_us == 0) s_giro_corte_desde_us = ahora;
-            else if (ahora - s_giro_corte_desde_us >= (int64_t)EQ_GIRO_CORTE_MS * 1000) {
-                cortar(-1, CORTE_RUMBO, e_psi);
-                return;
-            }
-        } else {
-            s_giro_corte_desde_us = 0;
-        }
-    }
+    ley_cortes(ahora, f, err_gr, sat, av, e_psi, frac);
 }
 
 /* Tecla q: entra en equilibrio si se cumplen las condiciones */
