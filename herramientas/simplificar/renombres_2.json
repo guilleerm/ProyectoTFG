@@ -1,0 +1,23 @@
+{
+ "imu.IMU": "imu.est",
+ "servo.SERVO_EST": "servo.pata",
+ "cal.CAL": "cal.initfoc",
+ "cal.LIN": "cal.lin",
+ "cal.EQR": "cal.signos",
+ "cal.EQE": "cal.th0_med",
+ "giro.GIR": "giro.seg",
+ "giro.GIR_ESC": "giro.seg_esc",
+ "giro.GIR_SOS": "giro.seg_sos",
+ "pos.SEG": "pos.seg",
+ "alt.ALR": "alt.rampa",
+ "alt.ALS": "alt.seg",
+ "alt.ALS_CAMBIO": "alt.seg_cambio",
+ "alt.ALS_QUIETO": "alt.seg_quieto",
+ "ensayos.ARR": "ensayos.arr",
+ "ensayos.PUL": "ensayos.pulso",
+ "ensayos.BLQ": "ensayos.bloqueo_med",
+ "medida.VENT": "medida.vent",
+ "medida.AC": "medida.periodos",
+ "medida.EQV": "medida.eq_vent",
+ "medida.EQF": "medida.eq_fin"
+}

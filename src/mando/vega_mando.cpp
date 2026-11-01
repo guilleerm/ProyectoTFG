@@ -102,7 +102,7 @@ static void md_abortar(const char *motivo, int64_t ahora)
     s_md_motivo = motivo;
     ESP_LOGE(TAG, "AUTO ABORTADO: %s (apaga y enciende, o PC)", motivo);
     if (E->robot.estado != EST_REPOSO) enviar(ORD_PARAR);
-    if (E->servo.SERVO_EST[0].activo || E->servo.SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
+    if (E->servo.pata[0].activo || E->servo.pata[1].activo) enviar(ORD_SERVO_ENGANCHAR);
     if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA3);
     md_cambiar(MD_ABORTADO, ahora);
 }
@@ -490,12 +490,12 @@ void mando_tick(int64_t ahora)
                 break;
             }
             ESP_LOGW(TAG, "AUTO paso i OK");
-            if (!E->servo.SERVO_EST[0].activo || !E->servo.SERVO_EST[1].activo) enviar(ORD_SERVO_ENGANCHAR);
-            else if (E->alt.post != ALT_NOMINAL && !E->alt.ALR.activo) enviar(ORD_ALT_IR_NOMINAL);
+            if (!E->servo.pata[0].activo || !E->servo.pata[1].activo) enviar(ORD_SERVO_ENGANCHAR);
+            else if (E->alt.post != ALT_NOMINAL && !E->alt.rampa.activo) enviar(ORD_ALT_IR_NOMINAL);
             prep_paso = 2;
             t_paso = ahora;
         } else {
-            const bool patas = E->servo.SERVO_EST[0].activo && E->servo.SERVO_EST[1].activo && !E->alt.ALR.activo && E->alt.post == ALT_NOMINAL;
+            const bool patas = E->servo.pata[0].activo && E->servo.pata[1].activo && !E->alt.rampa.activo && E->alt.post == ALT_NOMINAL;
             if (!patas || (ahora - t_paso) < (int64_t)AUTO_ESPERA_PATAS_MS * 1000) break;
             if (s_md_tt[1] < 0.0f) s_md_tt[1] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO paso s OK (NOMINAL)");
@@ -588,7 +588,7 @@ void mando_tick(int64_t ahora)
             break;
         }
         if (s_md == MD_ALTURA) {
-            if (en_est > (int64_t)AUTO_Q_ESPERA_MS * 1000 && !E->alt.ALR.activo) md_cambiar(MD_QUIETO, ahora);
+            if (en_est > (int64_t)AUTO_Q_ESPERA_MS * 1000 && !E->alt.rampa.activo) md_cambiar(MD_QUIETO, ahora);
         } else {
             const md_est_t e = (v_obj != 0.0f || w_obj != 0.0f) ? MD_CONDUCE : MD_QUIETO;
             if (e != s_md) { s_md = e; s_md_t_est = ahora; }

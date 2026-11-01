@@ -62,7 +62,7 @@ struct vega_pos_t {
     float          v_filt_cms;
     float          int_gr;
     volatile float aviso_x_cm = 0.0f;
-    eq_seg_t SEG;
+    eq_seg_t seg;
 };
 
 /* Seguidor de rumbo y sus seguimientos EQ GIRO */
@@ -78,14 +78,14 @@ struct vega_giro_t {
     volatile float ref_gr = 0.0f;
     volatile int   off_de = 0;
     volatile char  tecla = '0';
-    gir_t GIR;
-    gir_t GIR_ESC;
-    gir_t GIR_SOS;
+    gir_t seg;
+    gir_t seg_esc;
+    gir_t seg_sos;
 };
 
 /* Altura: rampa de las patas, postura, theta0 y Kd por postura, seguimiento EQ ALT */
 struct vega_alt_t {
-    alt_rampa_t ALR;
+    alt_rampa_t rampa;
     volatile int   rampa_activa = 0;
     volatile float lambda = 0.0f;
     volatile int   post = -1;
@@ -97,9 +97,9 @@ struct vega_alt_t {
     volatile int   kd_ok[ALT_N] = { 1, 1, 1 };
     volatile int   kd_mano[ALT_N] = { 1, 0, 1 };
     volatile int   e_post = -1;
-    alt_seg_t ALS;
-    alt_seg_t ALS_CAMBIO;
-    alt_seg_t ALS_QUIETO;
+    alt_seg_t seg;
+    alt_seg_t seg_cambio;
+    alt_seg_t seg_quieto;
     volatile float av_th0_de = 0.0f;
     volatile float av_th0_a = 0.0f;
     volatile float av_kd_de = 0.0f;
@@ -111,14 +111,14 @@ struct vega_alt_t {
 
 /* Los dos servos de las patas */
 struct vega_servo_t {
-    servo_est_t SERVO_EST[2];       /* lo ESCRIBE el lazo (ordenes) y lo lee/escribe el tick de control */
+    servo_est_t pata[2];       /* lo ESCRIBE el lazo (ordenes) y lo lee/escribe el tick de control */
     bool        ledc_ok = false;
 };
 
 /* IMU: ultima lectura, tasa y vigilante I2C */
 struct vega_imu_t {
     portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-    imu_est_t IMU;
+    imu_est_t est;
     volatile bool lista = false;
     volatile int hz_pedida = IMU_HZ_INICIAL;
     volatile int hz_aplicada = IMU_HZ_INICIAL;
@@ -166,11 +166,11 @@ struct vega_prod_t {
 
 /* Calibraciones (teclas c, x, l, r, e, 7): lo que miden */
 struct vega_cal_t {
-    cal_t CAL[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
-    float LIN[2][LIN_TRAMOS];        /* grados de eje medidos en cada tramo (con signo) */
+    cal_t initfoc[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
+    float lin[2][LIN_TRAMOS];        /* grados de eje medidos en cada tramo (con signo) */
     volatile bool  pend_activa = false;
-    eq_r_t EQR;
-    eq_e_t EQE;
+    eq_r_t signos;
+    eq_e_t th0_med;
     float LUTM_MAX[2] = { 0, 0 };    /* error maximo medido (rad) */
     int   LUTM_VACIOS[2] = { 0, 0 };
     float LUTM_VUELTA[2] = { 0, 0 }; /* recorrido del encoder en la ida (rad) */
@@ -180,20 +180,20 @@ struct vega_cal_t {
 struct vega_ensayos_t {
     volatile int  en_marcha = 0;
     volatile int64_t fin_us = 0;
-    bloqueo_t        BLQ;
+    bloqueo_t        bloqueo_med;
     volatile int     bloqueo = 0;
     uint32_t         bloqueos = 0;
     volatile int   ok = 0;      /* 1 desde que la consola pasa a MANUAL: solo entonces valen los ensayos y calibraciones */
-    arr_t ARR;
+    arr_t arr;
     volatile int arr_obj = ARR_OBJ_FOC1;
-    eq_pulso_t PUL;
+    eq_pulso_t pulso;
     volatile int pulso_idx = EQ_PULSO_INICIAL;
 };
 
 /* Medidas de carga y de las sesiones de equilibrio (lineas A, EQ, EQ FIN) */
 struct vega_medida_t {
-    vent_t VENT;
-    acum_t AC[N_PERIODOS] = {
+    vent_t vent;
+    acum_t periodos[N_PERIODOS] = {
         { 1, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
         { 2, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
         { 3, 0, 0, { 0, 0 }, { 0, 0 }, { 0, 0 }, 0, 0, 0, 0 },
@@ -201,8 +201,8 @@ struct vega_medida_t {
     };
 
     uint32_t pasadas_total = 0;
-    eqv_t EQV;
-    eqfin_t EQF;
+    eqv_t eq_vent;
+    eqfin_t eq_fin;
 };
 
 /* EL ESTADO COMPARTIDO entre modulos: una instancia (s_estado, en main.cpp), un grupo por subsistema */

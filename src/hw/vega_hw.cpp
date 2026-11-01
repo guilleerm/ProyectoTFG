@@ -317,8 +317,8 @@ void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
     case SH2_SHTP_EVENT:
         portENTER_CRITICAL(&E->imu.mux);
         if (pEvent->shtpEvent == SHTP_BAD_SN) {
-            E->imu.IMU.bad_sn_total++;
-            if (E->imu.IMU.primer_informe) E->imu.IMU.bad_sn_tras_1o++;
+            E->imu.est.bad_sn_total++;
+            if (E->imu.est.primer_informe) E->imu.est.bad_sn_tras_1o++;
         }
         portEXIT_CRITICAL(&E->imu.mux);
         ESP_LOGW(TAG, "IMU: evento de transporte SHTP %u", (unsigned)pEvent->shtpEvent);
@@ -332,16 +332,16 @@ void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
 static int64_t imu_hora_muestra(const sh2_SensorEvent_t *pEvent, int64_t t_llegada)
 {
     const int32_t lat_bno = (int32_t)(-pEvent->delay_uS);
-    if (E->imu.IMU.bno_lat_n == 0) {
-        E->imu.IMU.bno_lat_min_us = E->imu.IMU.bno_lat_max_us = lat_bno;
+    if (E->imu.est.bno_lat_n == 0) {
+        E->imu.est.bno_lat_min_us = E->imu.est.bno_lat_max_us = lat_bno;
     } else {
-        if (lat_bno < E->imu.IMU.bno_lat_min_us) E->imu.IMU.bno_lat_min_us = lat_bno;
-        if (lat_bno > E->imu.IMU.bno_lat_max_us) E->imu.IMU.bno_lat_max_us = lat_bno;
+        if (lat_bno < E->imu.est.bno_lat_min_us) E->imu.est.bno_lat_min_us = lat_bno;
+        if (lat_bno > E->imu.est.bno_lat_max_us) E->imu.est.bno_lat_max_us = lat_bno;
     }
-    E->imu.IMU.bno_lat_n++;
+    E->imu.est.bno_lat_n++;
     const uint32_t edad = (uint32_t)t_llegada - (uint32_t)pEvent->timestamp_uS;
     if (edad > (uint32_t)IMU_EDAD_MUESTRA_MAX_US) {
-        E->imu.IMU.muestra_invalida++;
+        E->imu.est.muestra_invalida++;
         return t_llegada;
     }
     return t_llegada - (int64_t)edad;
@@ -357,16 +357,16 @@ void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     if (v.sensorId == SH2_GYROSCOPE_CALIBRATED) {
         const int64_t t = esp_timer_get_time();
         portENTER_CRITICAL(&E->imu.mux);
-        E->imu.IMU.gx = v.un.gyroscope.x;
-        E->imu.IMU.gy = v.un.gyroscope.y;
-        E->imu.IMU.gz = v.un.gyroscope.z;
-        E->imu.IMU.gyro_total++;
-        E->imu.IMU.hay_gyro = true;
-        E->imu.IMU.t_gyro_us = t;
-        E->imu.IMU.t_gyro_m_us = imu_hora_muestra(pEvent, t);
+        E->imu.est.gx = v.un.gyroscope.x;
+        E->imu.est.gy = v.un.gyroscope.y;
+        E->imu.est.gz = v.un.gyroscope.z;
+        E->imu.est.gyro_total++;
+        E->imu.est.hay_gyro = true;
+        E->imu.est.t_gyro_us = t;
+        E->imu.est.t_gyro_m_us = imu_hora_muestra(pEvent, t);
         {
             static int64_t t_ant = 0;
-            const int64_t tm = E->imu.IMU.t_gyro_m_us;
+            const int64_t tm = E->imu.est.t_gyro_m_us;
             if (t_ant != 0) {
                 const float dt = (float)(tm - t_ant) / US_POR_S;
                 if (dt > 0.0f && dt < 0.1f) g_imu_yaw_g_rad += v.un.gyroscope.z * dt;
@@ -382,19 +382,19 @@ void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
     static bool    seq_ok   = false;
     const int64_t t = esp_timer_get_time();
     portENTER_CRITICAL(&E->imu.mux);
-    if (seq_ok && (uint8_t)(v.sequence - last_seq) != 1) E->imu.IMU.huecos++;
+    if (seq_ok && (uint8_t)(v.sequence - last_seq) != 1) E->imu.est.huecos++;
     last_seq = v.sequence;
     seq_ok   = true;
-    E->imu.IMU.rv_total++;
-    E->imu.IMU.primer_informe = true;
-    E->imu.IMU.qw = v.un.rotationVector.real;
-    E->imu.IMU.qi = v.un.rotationVector.i;
-    E->imu.IMU.qj = v.un.rotationVector.j;
-    E->imu.IMU.qk = v.un.rotationVector.k;
+    E->imu.est.rv_total++;
+    E->imu.est.primer_informe = true;
+    E->imu.est.qw = v.un.rotationVector.real;
+    E->imu.est.qi = v.un.rotationVector.i;
+    E->imu.est.qj = v.un.rotationVector.j;
+    E->imu.est.qk = v.un.rotationVector.k;
     g_imu_rv_acc_rad = v.un.rotationVector.accuracy;     /* precision que estima el BNO085 (rad) */
     g_imu_rv_cal = (int)(v.status & 0x03);               /* calidad 0-3 (bits 1-0 del estado, sh2_SensorValue.h:487) */
-    E->imu.IMU.t_rv_us = t;
-    E->imu.IMU.t_rv_m_us = imu_hora_muestra(pEvent, t);
+    E->imu.est.t_rv_us = t;
+    E->imu.est.t_rv_m_us = imu_hora_muestra(pEvent, t);
     portEXIT_CRITICAL(&E->imu.mux);
 }
 
@@ -404,13 +404,13 @@ bool imu_robot(imu_robot_t *r)
     float w0, i0, j0, k0, gxs, gys, gz;
     bool ok;
     portENTER_CRITICAL(&E->imu.mux);
-    w0 = E->imu.IMU.qw; i0 = E->imu.IMU.qi; j0 = E->imu.IMU.qj; k0 = E->imu.IMU.qk;
-    gxs = E->imu.IMU.gx; gys = E->imu.IMU.gy; gz = E->imu.IMU.gz;
-    ok = E->imu.IMU.primer_informe;
-    r->t_rv_us = E->imu.IMU.t_rv_us;
-    r->t_gyro_us = E->imu.IMU.t_gyro_us;
-    r->t_rv_m_us = E->imu.IMU.t_rv_m_us;
-    r->t_gyro_m_us = E->imu.IMU.t_gyro_m_us;
+    w0 = E->imu.est.qw; i0 = E->imu.est.qi; j0 = E->imu.est.qj; k0 = E->imu.est.qk;
+    gxs = E->imu.est.gx; gys = E->imu.est.gy; gz = E->imu.est.gz;
+    ok = E->imu.est.primer_informe;
+    r->t_rv_us = E->imu.est.t_rv_us;
+    r->t_gyro_us = E->imu.est.t_gyro_us;
+    r->t_rv_m_us = E->imu.est.t_rv_m_us;
+    r->t_gyro_m_us = E->imu.est.t_gyro_m_us;
     r->yaw_g = g_imu_yaw_g_rad * RAD_A_GRADOS;
     r->rv_acc = g_imu_rv_acc_rad * RAD_A_GRADOS;
     r->rv_cal = g_imu_rv_cal;
@@ -449,12 +449,12 @@ static void drain_pending_reports(bool medir)
     const bool nuevo = (flanco != ult_flanco);
     ult_flanco = flanco;
     portENTER_CRITICAL(&E->imu.mux);
-    E->imu.IMU.lecturas++;
+    E->imu.est.lecturas++;
     if (medir && nuevo && lat < 0x7FFFFFFF) {
-        if (lat > E->imu.IMU.lat_max_us) E->imu.IMU.lat_max_us = lat;
-        if (lat > E->imu.IMU.lat_max_arr_us) E->imu.IMU.lat_max_arr_us = lat;
-        E->imu.IMU.lat_sum_us += lat;
-        E->imu.IMU.lat_n++;
+        if (lat > E->imu.est.lat_max_us) E->imu.est.lat_max_us = lat;
+        if (lat > E->imu.est.lat_max_arr_us) E->imu.est.lat_max_arr_us = lat;
+        E->imu.est.lat_sum_us += lat;
+        E->imu.est.lat_n++;
         s_ult_lat_us = lat;
     }
     portEXIT_CRITICAL(&E->imu.mux);
@@ -521,7 +521,7 @@ void tarea_imu(void *arg)
         const bool flanco = (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) != 0);
         if (!flanco) {
             portENTER_CRITICAL(&E->imu.mux);
-            E->imu.IMU.sin_flancos_1s++;
+            E->imu.est.sin_flancos_1s++;
             portEXIT_CRITICAL(&E->imu.mux);
             ESP_LOGW(TAG, "IMU: 1 s sin flanco en H_INTN (¿sensor parado o interrupcion perdida?)");
         }
@@ -607,7 +607,7 @@ bool servo_ledc_init(void)
 /* Saca el pulso actual del servo i */
 void servo_aplicar(int i)
 {
-    servo_est_t *e = &E->servo.SERVO_EST[i];
+    servo_est_t *e = &E->servo.pata[i];
     if (e->activo) e->actual_us = servo_us_limitado(i, e->actual_us);
     const uint32_t d = e->activo ? us_a_duty(e->actual_us) : 0;
     if (d == e->duty) return;
@@ -625,7 +625,7 @@ void servo_aplicar(int i)
 void servo_control_tick(void)
 {
     for (int i = 0; i < 2; i++) {
-        servo_est_t *e = &E->servo.SERVO_EST[i];
+        servo_est_t *e = &E->servo.pata[i];
         if (!e->activo) { servo_aplicar(i); continue; }
 
         if (e->modo != SERVO_PARADO) {

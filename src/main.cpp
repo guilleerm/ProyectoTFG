@@ -206,11 +206,11 @@ extern "C" void app_main(void)
                 ESP_LOGE(TAG, "IMU: no se ha podido activar el giroscopo calibrado (las velocidades saldran a 0)");
             }
             int64_t t0 = esp_timer_get_time();
-            while (!E->imu.IMU.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
+            while (!E->imu.est.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
                 sh2_service();
                 vTaskDelay(1);
             }
-            if (!E->imu.IMU.primer_informe) {
+            if (!E->imu.est.primer_informe) {
                 ESP_LOGE(TAG, "IMU: ningun informe de rotacion en %d s: el sensor no se ha activado",
                          (int)(IMU_ESPERA_PRIMER_US / 1000000));
             } else {
