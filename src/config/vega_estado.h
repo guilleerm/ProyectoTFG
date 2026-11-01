@@ -91,6 +91,7 @@ typedef struct vega_estado {
     gir_t GIR_ESC;
     gir_t GIR_SOS;
     alt_rampa_t ALR;
+    volatile int   ensayos_ok = 0;      /* 1 desde que la consola pasa a MANUAL: solo entonces valen los ensayos y calibraciones */
     volatile int   alt_rampa_activa = 0;
     volatile float alt_lambda = 0.0f;
     volatile int   alt_post = -1;

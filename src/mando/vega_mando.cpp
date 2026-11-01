@@ -90,6 +90,7 @@ static void md_cambiar(md_est_t e, int64_t ahora)
     s_md = e;
     s_md_t_est = ahora;
     E->md_modo = (e != MD_VENTANA && e != MD_MANUAL);
+    if (e == MD_MANUAL) E->ensayos_ok = 1;
 }
 
 /* Si los motores estan sin par */

@@ -1605,9 +1605,26 @@ static void medir_tabla(int m)
 }
 
 /* Ejecuta una orden del teclado o del mando (en la tarea del lazo) */
+/* Ordenes del programa final (mando y arranque autonomo): las unicas que valen fuera de MANUAL */
+static bool orden_del_final(orden_t o)
+{
+    switch (o) {
+    case ORD_ARMAR: case ORD_ARRANCAR: case ORD_PARAR: case ORD_SERVO_ENGANCHAR: case ORD_EQ_Q:
+    case ORD_ALT_IR_BAJA: case ORD_ALT_IR_NOMINAL: case ORD_ALT_IR_ALTA:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = E->estado;
+
+    if (!E->ensayos_ok && !orden_del_final(o)) {
+        avisar(AV_RECHAZO, -1, RZ_NO_MANUAL, 0);
+        return;
+    }
 
     if (s_eq_sesion) {
         switch (o) {

@@ -194,6 +194,7 @@ static const char *texto_rechazo(uint8_t m)
     case RZ_NO_LAZO:         return "el lazo no esta cerrado: pulsa g";
     case RZ_TECHO:           return "ya esta en el escalon mas alto (4,2 V, limite de pico)";
     case RZ_SUELO:           return "ya esta en el escalon mas bajo (2,0 V)";
+    case RZ_NO_MANUAL:       return "orden de ensayo o calibracion fuera del modo MANUAL (no deberia pasar)";
     case RZ_P_TECHO:         return "la P ya esta en el valor del test oficial (0,9)";
     case RZ_P_SUELO:         return "la P ya esta en el escalon mas bajo (0,15)";
     case RZ_ENSAYO:          return "el ensayo de 10 min esta en marcha: paralo con ESPACIO";
@@ -1488,11 +1489,11 @@ static void tecla(char c)
     case 'N': enviar(ORD_BORRAR_NVS); break;
     case 'c': enviar(ORD_CALIBRAR); break;
     case 'k': enviar(ORD_GRABAR_CAL); break;
-    case 'u': tecla_captura(); break;
+    case 'u': if (E->ensayos_ok) tecla_captura(); break;
     case 'x': enviar(ORD_LINEALIDAD); break;
     case 'l': enviar(ORD_MEDIR_TABLA); break;
     case 'L': enviar(ORD_GRABAR_TABLA); break;
-    case 'P': tecla_panico(); break;
+    case 'P': if (E->ensayos_ok) tecla_panico(); break;
     case 'p': enviar(ORD_P_BAJA); break;
     case 'o': enviar(ORD_P_SUBE); break;
     case 'r': enviar(ORD_EQ_SIGNOS); break;
@@ -1692,7 +1693,7 @@ static void tecla(char c)
     case '<': enviar(ORD_ALT_BAJA); break;
     case '>': enviar(ORD_ALT_SUBE); break;
     case '=': enviar(ORD_ALT_QUIETO); break;
-    case '7': tecla_pendulo(); break;
+    case '7': if (E->ensayos_ok) tecla_pendulo(); break;
     case '*':
         if (E->alt_rampa_activa) {
             ESP_LOGW(TAG, "ALT * RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
