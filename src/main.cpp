@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/i2c_master.h"
 #include "driver/ledc.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
@@ -18,10 +17,8 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_attr.h"
 #include "esp_chip_info.h"
-#include "esp_heap_caps.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_rom_crc.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -39,7 +36,6 @@ extern "C" {
 #include "sh2_err.h"
 #include "sh2_SensorValue.h"
 #include "mando_bp32.h"
-#include "shtp.h"
 }
 
 static_assert(configTICK_RATE_HZ >= 1000,

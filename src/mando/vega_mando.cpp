@@ -7,19 +7,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
-#include "driver/i2c_master.h"
-#include "driver/ledc.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
-#include "esp_adc/adc_cali.h"
-#include "esp_adc/adc_cali_scheme.h"
-#include "esp_adc/adc_oneshot.h"
 #include "esp_attr.h"
-#include "esp_chip_info.h"
 #include "esp_heap_caps.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_rom_crc.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -30,12 +23,7 @@
 #include "nvs_flash.h"
 #include "esp_simplefoc.h"
 extern "C" {
-#include "bno08x_hal_spi.h"
-#include "sh2.h"
-#include "sh2_err.h"
-#include "sh2_SensorValue.h"
 #include "mando_bp32.h"
-#include "shtp.h"
 }
 
 #include "vega_config.h"
