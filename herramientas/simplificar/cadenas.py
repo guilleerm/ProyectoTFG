@@ -6,6 +6,8 @@ import subprocess, re, collections, sys, os
 sys.path.insert(0, os.path.dirname(__file__)); import agrupar
 rev = sys.argv[1] if len(sys.argv) > 1 else 'HEAD'
 def lits(t):
+    t = re.sub(r'(?m)^\s*#\s*include[^\n]*', '', t)
+    t = t.replace('extern "C"', '')
     m = agrupar.mascara(t)
     return [x.group(0) for x in re.finditer(r'"(?:[^"\\\n]|\\.)*"', t) if m[x.start()] == ' ']
 def todas(leer, fs):

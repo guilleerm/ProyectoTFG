@@ -166,6 +166,7 @@ struct vega_prod_t {
 
 /* Calibraciones (teclas c, x, l, r, e, 7): lo que miden */
 struct vega_cal_t {
+    volatile int dir_r[2] = { EQ_SIGNO_DIR_INICIAL[0], EQ_SIGNO_DIR_INICIAL[1] };  /* sentido de cada encoder visto en la medida r */
     cal_t initfoc[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
     float lin[2][LIN_TRAMOS];        /* grados de eje medidos en cada tramo (con signo) */
     volatile bool  pend_activa = false;
