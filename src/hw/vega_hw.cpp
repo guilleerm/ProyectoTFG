@@ -290,7 +290,7 @@ uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
     const int64_t t_viejo = (f->t_rv_us < f->t_gyro_us) ? f->t_rv_us : f->t_gyro_us;
     int64_t e = ahora - t_viejo;
     if (e < 0) e = 0;
-    if (e > 0x7FFFFFFF) e = 0x7FFFFFFF;
+    if (e > EDAD_TOPE_US) e = EDAD_TOPE_US;
     return (uint32_t)e;
 }
 
@@ -368,7 +368,7 @@ void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
             static int64_t t_ant = 0;
             const int64_t tm = E->IMU.t_gyro_m_us;
             if (t_ant != 0) {
-                const float dt = (float)(tm - t_ant) / 1e6f;
+                const float dt = (float)(tm - t_ant) / US_POR_S;
                 if (dt > 0.0f && dt < 0.1f) g_imu_yaw_g_rad += v.un.gyroscope.z * dt;
             }
             t_ant = tm;

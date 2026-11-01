@@ -81,7 +81,7 @@ static bool s_tramo_abierto = false;
 static int64_t s_tramo_cero_desde = 0;
 
 /* Segundos desde t */
-static float md_t_s(int64_t t) { return (float)t / 1e6f; }
+static float md_t_s(int64_t t) { return (float)t / US_POR_S; }
 
 /* Cambia el estado del mando y lo dice */
 static void md_cambiar(md_est_t e, int64_t ahora)
@@ -302,7 +302,7 @@ bool mando_filtrar_tecla(char c, int64_t ahora)
 void mando_tick(int64_t ahora)
 {
     static int64_t t_prev = 0;
-    const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / 1e6f;
+    const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / US_POR_S;
     t_prev = ahora;
 
     {
@@ -524,7 +524,7 @@ void mando_tick(int64_t ahora)
         }
         if (E->estado != EST_ARMADO) break;
         const bool emparejando = mando_bp32_emparejando();
-        const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / 1e6f : 0.0f;
+        const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / US_POR_S : 0.0f;
         if (cada_s)
             ESP_LOGI(TAG, "AUTO esperando erguido: pitch-th0 %+.1f roll %+.1f gy %+.0f stick %s quieto %.1f/2,0 s%s",
                      (double)dp, (double)rl, (double)gyg, !enlace ? "sin mando" : (centrado ? "centrado" : "NO centrado"),

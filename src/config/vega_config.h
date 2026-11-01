@@ -374,3 +374,10 @@ static constexpr BaseType_t  TAREA_PERRO_NUCLEO    = 1;
 static constexpr uint32_t    TAREA_VIGILANTE_STACK = 3072;
 static constexpr UBaseType_t TAREA_VIGILANTE_PRIO  = 1;
 static constexpr BaseType_t  TAREA_VIGILANTE_NUCLEO = 1;
+
+/* Conversiones de unidad */
+static constexpr auto US_POR_S        = 1e6f;  /* microsegundos en un segundo */
+static constexpr auto CM_POR_M        = 100.0f;  /* centimetros en un metro */
+static constexpr auto MEDIA_VUELTA_GR = 180.0f;  /* grados */
+static constexpr auto VUELTA_GR       = 360.0f;  /* grados */
+static constexpr auto EDAD_TOPE_US    = 0x7FFFFFFF;  /* tope de una edad en us (cabe en uint32) */

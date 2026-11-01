@@ -339,7 +339,7 @@ static void imprimir_bloqueo(bool final)
         const float ib = (b.ub - media) * kv / R_FASE_OHM;
         const float ic = (b.uc - media) * kv / R_FASE_OHM;
         const float uqr = fabsf(b.uq) * kv;
-        const float t_s = (float)(esp_timer_get_time() - b.t0_us) / 1e6f;
+        const float t_s = (float)(esp_timer_get_time() - b.t0_us) / US_POR_S;
         ESP_LOGW(TAG, "BLOQUEO %s t %.2f s | Uq %+.2f V (saturada %" PRIu32 " de %" PRIu32 " pasadas) | eje %+.1f gr | "
                       "CALCULADO: Ifase a/b/c %+.2f/%+.2f/%+.2f A (pico %.2f A) Ibat %.2f A con V_bat %.2f V | "
                       "-> lee el multimetro",
@@ -399,7 +399,7 @@ static void imprimir_pulso(void)
             else if (E->PUL.err[i] < -EQ_CRUCE_HIST_GR) { if (lado_c > 0) cruces++; lado_c = -1; }
         }
         const bool vuelve = (ult_fuera < (int)n - 1);
-        const float t_vuelta = (ult_fuera < 0) ? 0.0f : (float)E->PUL.t_us[ult_fuera] / 1e6f;
+        const float t_vuelta = (ult_fuera < 0) ? 0.0f : (float)E->PUL.t_us[ult_fuera] / US_POR_S;
         const float ba = (a > 0.0f) ? b / a : 0.0f;
         if (E->PUL.interrumpido)          veredicto = "INTERRUMPIDO por el fin de la tirada: no cuenta";
         else if (a < EQ_PULSO_A_MIN_GR) veredicto = "A PEQUENO (< 2 gr): no cuenta para B/A, sube la amplitud con U";
@@ -412,7 +412,7 @@ static void imprimir_pulso(void)
                  E->PUL.k, (double)E->PUL.amp, EQ_PULSO_MS, (double)E->PUL.t_entrada_s, (double)e0,
                  lado < 0.0f ? "atras (err -)" : "delante (err +)",
                  (double)a, (double)E->PUL.t_us[i_a] / 1e6, (double)b, (double)E->PUL.t_us[i_b] / 1e6, (double)ba,
-                 vuelve ? "en " : "NO (sigue fuera a los ", (double)(vuelve ? t_vuelta : (float)E->PUL.t_us[n - 1] / 1e6f),
+                 vuelve ? "en " : "NO (sigue fuera a los ", (double)(vuelve ? t_vuelta : (float)E->PUL.t_us[n - 1] / US_POR_S),
                  cruces, (double)E->PUL.u_max, E->PUL.n_sat, (double)E->PUL.kp, (double)E->PUL.kd, (double)E->PUL.kv,
                  (double)E->PUL.trim, (double)E->PUL.th0_ini, E->PUL.imu_hz, n, (double)E->PUL.t_us[n - 1] / 1e6, veredicto);
         if (E->PUL.interrumpido) {
@@ -1222,7 +1222,7 @@ static void imu_tick(void)
     if (E->pend_activa) {
         if (r.t_gyro_m_us != g_pend_ult_us && g_pend_n < PEND_N) {
             g_pend_ult_us = r.t_gyro_m_us;
-            g_pend_t[g_pend_n]  = (float)(r.t_gyro_m_us - g_pend_t0_us) / 1e6f;
+            g_pend_t[g_pend_n]  = (float)(r.t_gyro_m_us - g_pend_t0_us) / US_POR_S;
             g_pend_gy[g_pend_n] = r.gy;
             g_pend_pitch_s += r.pitch;
             g_pend_n++;
@@ -1241,8 +1241,8 @@ static void imu_tick(void)
     g_cap_activa = false;
     const imu_robot_t &a = g_cap_ini;
     float dyaw = g_cap_ini_ok ? (r.yaw - a.yaw) : 0.0f;
-    while (dyaw > 180.0f) dyaw -= 360.0f;
-    while (dyaw < -180.0f) dyaw += 360.0f;
+    while (dyaw > MEDIA_VUELTA_GR) dyaw -= VUELTA_GR;
+    while (dyaw < -MEDIA_VUELTA_GR) dyaw += VUELTA_GR;
     ESP_LOGW(TAG, "IMU u %" PRIu32 " | FINAL pitch %+.1f roll %+.1f yaw %+.1f gr | CAMBIO pitch %+.1f roll %+.1f gr"
                   " | PICO gx %+.3f gy %+.3f gz %+.3f rad/s | montaje IMU %d gr | esperado: morro abajo -> pitch + y gy +;"
                   " ladeado a la izquierda -> roll - y gx - | CAMBIO yaw %+.1f gr yaw_g %+.1f gr | esperado (fase 18):"
@@ -1312,10 +1312,10 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
     const bno08x_hal_spi_stats_t *st = bno08x_hal_spi_stats();
 
     static uint32_t rv_prev = 0;
-    const float hz_imu = (ventana_us > 0) ? (float)(im.rv_total - rv_prev) * 1e6f / (float)ventana_us : 0.0f;
+    const float hz_imu = (ventana_us > 0) ? (float)(im.rv_total - rv_prev) * US_POR_S / (float)ventana_us : 0.0f;
     rv_prev = im.rv_total;
 
-    const float hz = (ventana_us > 0) ? (float)v.n * 1e6f / (float)ventana_us : 0.0f;
+    const float hz = (ventana_us > 0) ? (float)v.n * US_POR_S / (float)ventana_us : 0.0f;
     const uint32_t periodo_us = (uint32_t)PERIODO_MS[E->periodo] * 1000u;
     const uint32_t calc = v.calc_max;
     const char *cabe = (calc <= (uint32_t)(MARGEN_CABE * periodo_us)) ? "CABE"
@@ -1353,7 +1353,7 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
 
     imu_robot_t ir;
     static uint32_t gyro_prev = 0;
-    const float hz_gyro = (ventana_us > 0) ? (float)(im.gyro_total - gyro_prev) * 1e6f / (float)ventana_us : 0.0f;
+    const float hz_gyro = (ventana_us > 0) ? (float)(im.gyro_total - gyro_prev) * US_POR_S / (float)ventana_us : 0.0f;
     gyro_prev = im.gyro_total;
     if (imu_robot(&ir)) {
         ESP_LOGI(TAG, "I n %" PRIu32 " | pitch %+.2f [%+.2f %+.2f] roll %+.2f yaw %+.1f gr | gx %+.3f gy %+.3f gz %+.3f rad/s"
