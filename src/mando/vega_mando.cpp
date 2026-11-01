@@ -75,6 +75,9 @@ static void md_tramo_tick(int64_t ahora, float dt);
 static void md_volcar(void);
 
 static volatile uint32_t g_md_matar = 0;
+static bool s_md_enganchado = false;    /* el stick vale: se engancha tras 1 s centrado */
+static bool s_md_avisado = false;       /* ya se ha dicho que el stick no esta centrado */
+static int64_t s_md_centrado_desde = 0;
 static const char *const MD_NOMBRE[MD_N] = { "VENTANA", "COMPROBAR", "PREPARAR", "ESPERA_ERGUIDO", "MOTORES",
                                              "ENTRAR", "QUIETO", "CONDUCE", "ALTURA", "CORTADO", "ABORTADO",
                                              "MANUAL" };
@@ -311,34 +314,31 @@ bool mando_filtrar_tecla(char c, int64_t ahora)
     return false;
 }
 
-/* Maquina de estados del mando y del arranque autonomo (tarea de informe) */
-void mando_tick(int64_t ahora)
+/* Lineas de los eventos del enlace BLE (conectado, emparejado...) */
+static void md_eventos(void)
 {
-    static int64_t t_prev = 0;
-    const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / US_POR_S;
-    t_prev = ahora;
-
-    {
-        uint8_t mac[6];
-        char t[20];
-        int ev;
-        while ((ev = mando_bp32_evento(mac)) != ME_NADA) {
-            md_mac_txt(mac, t);
-            switch (ev) {
-            case ME_CONECTADO:       ESP_LOGW(TAG, "MANDO conectado %s", t); break;
-            case ME_DESCONECTADO:    ESP_LOGW(TAG, "MANDO desconectado %s", t); break;
-            case ME_EMPAREJADO:      ESP_LOGW(TAG, "MANDO emparejado %s", t); break;
-            case ME_EMPAREJAR_ABRE:  ESP_LOGW(TAG, "MANDO emparejar 60 s: enciende el mando y manten 3 s su boton de emparejar"); break;
-            case ME_EMPAREJAR_NADIE: ESP_LOGW(TAG, "MANDO emparejar: nadie en 60 s"); break;
-            case ME_OLVIDADO:        ESP_LOGW(TAG, "MANDO olvidado"); break;
-            case ME_RECHAZADO:       ESP_LOGW(TAG, "MANDO RECHAZADO %s: no es el emparejado (# para emparejar otro)", t); break;
-            default: break;
-            }
-            if (ev == ME_CONECTADO && s_md == MD_ABORTADO) mando_bp32_vibrar(MV_LARGA3);
+    uint8_t mac[6];
+    char t[20];
+    int ev;
+    while ((ev = mando_bp32_evento(mac)) != ME_NADA) {
+        md_mac_txt(mac, t);
+        switch (ev) {
+        case ME_CONECTADO:       ESP_LOGW(TAG, "MANDO conectado %s", t); break;
+        case ME_DESCONECTADO:    ESP_LOGW(TAG, "MANDO desconectado %s", t); break;
+        case ME_EMPAREJADO:      ESP_LOGW(TAG, "MANDO emparejado %s", t); break;
+        case ME_EMPAREJAR_ABRE:  ESP_LOGW(TAG, "MANDO emparejar 60 s: enciende el mando y manten 3 s su boton de emparejar"); break;
+        case ME_EMPAREJAR_NADIE: ESP_LOGW(TAG, "MANDO emparejar: nadie en 60 s"); break;
+        case ME_OLVIDADO:        ESP_LOGW(TAG, "MANDO olvidado"); break;
+        case ME_RECHAZADO:       ESP_LOGW(TAG, "MANDO RECHAZADO %s: no es el emparejado (# para emparejar otro)", t); break;
+        default: break;
         }
+        if (ev == ME_CONECTADO && s_md == MD_ABORTADO) mando_bp32_vibrar(MV_LARGA3);
     }
-    md_nvs_tick();
+}
 
+/* LB+RB visto desde el hilo BLE: lo dice y corta la maquina */
+static void md_matar_tick(int64_t ahora)
+{
     static uint32_t matar_visto = 0;
     if (g_md_matar != matar_visto) {
         matar_visto = g_md_matar;
@@ -346,7 +346,18 @@ void mando_tick(int64_t ahora)
         if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
         if (s_md != MD_ABORTADO && s_md != MD_MANUAL && s_md != MD_VENTANA) md_cambiar(MD_CORTADO, ahora);
     }
+}
 
+/* Lo que da el stick en esta vuelta */
+typedef struct {
+    mando_foto_t mf;
+    bool enlace, centrado;
+    float nx, ny, v_obj, w_obj;
+} md_stick_t;
+
+/* Stick: limita, engancha tras 1 s centrado y calcula la velocidad y el giro pedidos */
+static void md_leer_stick(int64_t ahora, md_stick_t *st)
+{
     mando_foto_t mf;
     mando_bp32_foto(&mf);
     const bool enlace = mando_bp32_enlazado() && mf.t_us != 0;
@@ -356,34 +367,45 @@ void mando_tick(int64_t ahora)
     if (ny > 1.0f) ny = 1.0f;
     if (ny < -1.0f) ny = -1.0f;
     const bool centrado = fabsf(nx) < MANDO_CENTRADO && fabsf(ny) < MANDO_CENTRADO;
-    static bool enganchado = false, enlace_prev = false, avisado = false;
-    static int64_t centrado_desde = 0;
-    if (enlace && !enlace_prev) { enganchado = false; avisado = false; centrado_desde = 0; }
+    static bool enlace_prev = false;
+    if (enlace && !enlace_prev) { s_md_enganchado = false; s_md_avisado = false; s_md_centrado_desde = 0; }
     enlace_prev = enlace;
-    if (!enlace) { enganchado = false; centrado_desde = 0; }
-    else if (!enganchado) {
+    if (!enlace) { s_md_enganchado = false; s_md_centrado_desde = 0; }
+    else if (!s_md_enganchado) {
         if (centrado) {
-            if (centrado_desde == 0) centrado_desde = ahora;
-            else if (ahora - centrado_desde >= (int64_t)MANDO_CENTRADO_MS * 1000) { enganchado = true; avisado = false; }
+            if (s_md_centrado_desde == 0) s_md_centrado_desde = ahora;
+            else if (ahora - s_md_centrado_desde >= (int64_t)MANDO_CENTRADO_MS * 1000) { s_md_enganchado = true; s_md_avisado = false; }
         } else {
-            centrado_desde = 0;
-            if (!avisado) {
-                avisado = true;
+            s_md_centrado_desde = 0;
+            if (!s_md_avisado) {
+                s_md_avisado = true;
                 mando_bp32_vibrar(MV_CORTA3);
                 ESP_LOGW(TAG, "MANDO stick no centrado: ignorado hasta soltarlo 1 s");
             }
         }
     }
     float v_obj = 0.0f, w_obj = 0.0f;
-    if (enlace && enganchado && (s_md == MD_QUIETO || s_md == MD_CONDUCE)) {
+    if (enlace && s_md_enganchado && (s_md == MD_QUIETO || s_md == MD_CONDUCE)) {
         v_obj = (float)MANDO_SIGNO_V * (-md_zona_muerta(ny)) * MANDO_V_MAX_M_S;
         w_obj = (float)MANDO_SIGNO_W * (-md_zona_muerta(nx)) * MANDO_W_MAX_GRS;
     }
     E->mando.v_obj = v_obj;
     E->mando.w_obj = w_obj;
+    st->mf = mf;
+    st->enlace = enlace;
+    st->centrado = centrado;
+    st->nx = nx;
+    st->ny = ny;
+    st->v_obj = v_obj;
+    st->w_obj = w_obj;
+}
 
+/* Botones: lineas con los motores sin par y X/Y/B para la altura */
+static void md_botones(int64_t ahora, const md_stick_t &st, uint16_t b)
+{
+    const bool enlace = st.enlace;
+    const float nx = st.nx, ny = st.ny, v_obj = st.v_obj, w_obj = st.w_obj;
     static uint16_t b_prev = 0;
-    const uint16_t b = enlace ? mf.botones : 0;
     const uint16_t pulsa = (uint16_t)(b & ~b_prev);
     b_prev = b;
     if (md_motores_sin_par() && pulsa) {
@@ -415,7 +437,11 @@ void mando_tick(int64_t ahora)
             md_cambiar(MD_ALTURA, ahora);
         }
     }
+}
 
+/* Boton BOOT: en la ventana pasa a MANUAL; mantenido 5 s, empareja */
+static void md_boot(int64_t ahora)
+{
     static int64_t boot_desde = 0;
     static bool boot_hecho = false;
     if (gpio_get_level(BOOT_GPIO) == 0) {
@@ -436,6 +462,26 @@ void mando_tick(int64_t ahora)
     } else {
         boot_desde = 0;
     }
+}
+
+/* Maquina de estados del mando y del arranque autonomo (tarea de informe) */
+void mando_tick(int64_t ahora)
+{
+    static int64_t t_prev = 0;
+    const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / US_POR_S;
+    t_prev = ahora;
+
+    md_eventos();
+    md_nvs_tick();
+    md_matar_tick(ahora);
+
+    md_stick_t st;
+    md_leer_stick(ahora, &st);
+    const bool enlace = st.enlace, centrado = st.centrado;
+    const float v_obj = st.v_obj, w_obj = st.w_obj;
+    const uint16_t b = enlace ? st.mf.botones : 0;
+    md_botones(ahora, st, b);
+    md_boot(ahora);
 
     const int64_t en_est = ahora - s_md_t_est;
     static int64_t erg_desde = 0, no_erg_desde = 0, q_t = 0, t_cada_s = 0, a_desde = 0;
@@ -578,8 +624,8 @@ void mando_tick(int64_t ahora)
         } else if (E->eq.on) {
             if (s_md_tt[4] < 0.0f) s_md_tt[4] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO EQUILIBRIO a los %.1f s del arranque", (double)md_t_s(ahora));
-            enganchado = false;                          /* el stick se vuelve a enganchar: 1 s centrado */
-            centrado_desde = 0;
+            s_md_enganchado = false;                          /* el stick se vuelve a enganchar: 1 s centrado */
+            s_md_centrado_desde = 0;
             md_cambiar(MD_QUIETO, ahora);
         } else if (ahora - q_t >= (int64_t)AUTO_Q_ESPERA_MS * 1000) {
             s_md_rechazos++;
@@ -613,9 +659,9 @@ void mando_tick(int64_t ahora)
             else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
                 ESP_LOGW(TAG, "MANDO A: re-armar (patas a NOMINAL, luego sujetalo erguido)");
                 a_desde = 0;
-                enganchado = false;
-                centrado_desde = 0;
-                avisado = false;
+                s_md_enganchado = false;
+                s_md_centrado_desde = 0;
+                s_md_avisado = false;
                 prep_paso = 0;
                 md_cambiar(MD_PREPARAR, ahora);
             }
