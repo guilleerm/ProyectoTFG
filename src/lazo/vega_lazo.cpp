@@ -1635,6 +1635,483 @@ static bool orden_del_final(orden_t o)
     }
 }
 
+/* r: empieza la medida de los signos de las ruedas */
+static void orden_eq_signos(int est)
+{
+    if (est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0); return; }
+    if (E->cal.signos.activo)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_YA, 0); return; }
+    if (!E->prod.ok)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_SIN_NVS, 0); return; }
+    for (int i = 0; i < 2; i++) {
+        ENC[i]->update();
+        E->cal.signos.a0[i]  = ENC[i]->getAngle();
+        E->cal.signos.dir[i] = (int)E->prod.nvs.sentido[i];
+    }
+    E->cal.signos.t0_us  = esp_timer_get_time();
+    E->cal.signos.activo = 1;
+    avisar(AV_EQ_R_INICIO, -1, 0, 0.0f);
+}
+
+/* e: empieza la medida de theta0 */
+static void orden_eq_th0(int est)
+{
+    if (s_eq_sesion) {
+        if (!E->eq.on)                                 { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); return; }
+        if (E->cal.th0_med.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); return; }
+        if (E->alt.rampa.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_RAMPA, 0); return; }
+        if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)    { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_SEG, 0); return; }
+        if (E->alt.post < 0)                        { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_POSTURA, 0); return; }
+        eq_imu_t f;
+        eq_foto(&f);
+        memset(&E->cal.th0_med, 0, sizeof(E->cal.th0_med));
+        E->cal.th0_med.en_eq    = 1;
+        E->cal.th0_med.post     = E->alt.post;
+        E->cal.th0_med.ult_t_rv = f.t_rv_us;
+        E->cal.th0_med.t0_us    = esp_timer_get_time();
+        E->cal.th0_med.activo   = 1;
+        E->alt.e_post = E->cal.th0_med.post;
+        avisar(AV_EQ_E_INICIO, -1, 1, 0.0f);
+        return;
+    }
+    if (est != EST_ARMADO && est != EST_LAZO) { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); return; }
+    if (E->cal.th0_med.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); return; }
+    eq_imu_t f;
+    eq_foto(&f);
+    E->eq.th0_ok = false;
+    memset(&E->cal.th0_med, 0, sizeof(E->cal.th0_med));
+    E->cal.th0_med.ult_t_rv = f.t_rv_us;
+    E->cal.th0_med.t0_us    = esp_timer_get_time();
+    E->cal.th0_med.activo   = 1;
+    avisar(AV_EQ_E_INICIO, -1, 0, 0.0f);
+}
+
+/* q: entra en equilibrio o sale */
+static void orden_eq_q(int est)
+{
+    if (s_eq_sesion) { eq_cerrar(EQM_TECLA_Q); return; }
+    float valor = 0.0f;
+    const uint8_t rz = eq_entrar(est, &valor);
+    if (rz != 0) avisar(AV_EQ_RECHAZO, 'q', rz, valor);
+}
+
+/* T: pulso de par en equilibrio */
+static void orden_eq_pulso(void)
+{
+    if (!s_eq_sesion || !E->eq.on) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_NO_EQ, 0); return; }
+    if (E->ensayos.pulso.estado != 0)       { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_YA, 0); return; }
+    const int64_t ahora = esp_timer_get_time();
+    const float desde_s = (float)(ahora - E->eq.t0_us) / US_POR_S;
+    if (desde_s < (float)EQ_PULSO_ESPERA_MS / 1000.0f) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_ESPERA, desde_s); return; }
+    eq_imu_t f;
+    eq_foto(&f);
+    const float err = f.pitch_gr - E->eq.th0_gr;
+    if (fabsf(err) >= EQ_PULSO_ERR_INI_GR) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_ERR, err); return; }
+    E->ensayos.pulso.k++;
+    E->ensayos.pulso.amp = EQ_PULSO_V[E->ensayos.pulso_idx];
+    E->ensayos.pulso.t_entrada_s = desde_s;
+    E->ensayos.pulso.n = 0;
+    E->ensayos.pulso.u_max = 0.0f;
+    E->ensayos.pulso.n_sat = 0;
+    E->ensayos.pulso.th0_ini = E->eq.th0_gr;
+    E->ensayos.pulso.interrumpido = false;
+    E->ensayos.pulso.motivo_fin = 0;
+    E->ensayos.pulso.kp = EQ_KP[E->eq.kp_idx];
+    E->ensayos.pulso.kd = E->eq.kd_v;
+    E->ensayos.pulso.kv = EQ_KV[E->eq.kv_idx];
+    E->ensayos.pulso.trim = EQ_TRIM[E->eq.trim_idx];
+    E->ensayos.pulso.imu_hz = IMU_HZ_ESC[E->imu.hz_aplicada];
+    E->ensayos.pulso.t0_us = ahora;
+    portENTER_CRITICAL(&E->sync.mux_lazo);
+    E->ensayos.pulso.estado = 1;
+    portEXIT_CRITICAL(&E->sync.mux_lazo);
+    avisar(AV_EQ_PULSO_INI, -1, 0, desde_s);
+    if (E->pos.seg.estado == 0) seg_empezar(1, E->ensayos.pulso.k, ahora, E->pos.x_cm, E->pos.xref_cm);
+}
+
+/* f/F d/D y/Y: ganancias de la ley */
+static void orden_eq_ganancias(orden_t o)
+{
+    volatile int *idx;
+    int n;
+    const bool sube = (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KD_SUBE || o == ORD_EQ_KV_SUBE);
+    if (o == ORD_EQ_KD_SUBE || o == ORD_EQ_KD_BAJA) {
+        const float kv_ahora = E->eq.kd_v;
+        int k = -1;
+        if (sube) { for (int j = 0; j < EQ_N_KD; j++)      if (EQ_KD[j] > kv_ahora + 1e-3f) { k = j; return; } }
+        else      { for (int j = EQ_N_KD - 1; j >= 0; j--) if (EQ_KD[j] < kv_ahora - 1e-3f) { k = j; return; } }
+        if (k < 0) return;
+        g_eq_kd_idx = k;
+        E->eq.kd_v = EQ_KD[k];
+        const int p = E->alt.post;
+        if (p >= 0 && !E->alt.rampa.activo) {
+            E->alt.kd[p] = EQ_KD[k];
+            E->alt.kd_ok[p] = 1;
+            E->alt.kd_mano[p] = 1;
+        }
+        avisar(AV_EQ_GANANCIAS, -1, 0, 0.0f);
+        return;
+    }
+    if (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KP_BAJA) { idx = &E->eq.kp_idx; n = EQ_N_KP; }
+    else                                            { idx = &E->eq.kv_idx; n = EQ_N_KV; }
+    const int k = *idx + (sube ? 1 : -1);
+    if (k < 0 || k >= n) return;
+    *idx = k;
+    avisar(AV_EQ_GANANCIAS, -1, 0, 0.0f);
+}
+
+/* l: mide la tabla de correccion del encoder */
+static void orden_medir_tabla(int est)
+{
+    if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
+    if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
+    avisar(AV_TABLA_AVISO, -1, 0, (float)ESPERA_CAL_MS);
+    vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
+    nvs_marcha(1);
+    medir_tabla(0);
+    medir_tabla(1);
+    nvs_marcha(0);
+}
+
+/* L: graba la tabla en la NVS */
+static void orden_grabar_tabla(int est)
+{
+    if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
+        avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return;
+    }
+    if (!E->hw.lut_on[0] || !E->hw.lut_on[1]) { avisar(AV_TABLA_NVS, -1, 0, 0); return; }
+    const esp_err_t r = grabar_tablas();
+    avisar(AV_TABLA_NVS, -1, (uint8_t)(r == ESP_OK ? 1 : 2), (float)r);
+}
+
+/* x: prueba de linealidad del encoder */
+static void orden_linealidad(int est)
+{
+    if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
+    if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
+    avisar(AV_LIN_AVISO, -1, 0, (float)ESPERA_CAL_MS);
+    vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
+    nvs_marcha(1);
+    linealidad(0);
+    linealidad(1);
+    nvs_marcha(0);
+}
+
+/* c: busqueda de initFOC */
+static void orden_calibrar(int est)
+{
+    if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
+    if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
+    avisar(AV_CAL_AVISO, -1, 0, (float)ESPERA_CAL_MS);
+    vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
+    nvs_marcha(1);
+    calibrar(0);
+    calibrar(1);
+    nvs_marcha(0);
+}
+
+/* k: graba el resultado de c */
+static void orden_grabar_cal(int est)
+{
+    if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
+        avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return;
+    }
+    if (E->cal.initfoc[0].hecha != 1 || E->cal.initfoc[1].hecha != 1) { avisar(AV_RECHAZO, -1, RZ_SIN_CAL, 0); return; }
+    const float  cero[2]    = { E->cal.initfoc[0].cero, E->cal.initfoc[1].cero };
+    const int8_t sentido[2] = { (int8_t)E->cal.initfoc[0].sentido, (int8_t)E->cal.initfoc[1].sentido };
+    const esp_err_t r = grabar_nvs_valores(cero, sentido);
+    avisar(AV_NVS, -1, (uint8_t)(r == ESP_OK ? NVS_GRABADO : NVS_GRABADO_FALLO), (float)r);
+}
+
+/* i: arma (drivers, encoders, motores sin par) */
+static void orden_armar(int est)
+{
+    if (est != EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_YA_ARMADO, 0); return; }
+    uint8_t fallos = 0;
+    for (int i = 0; i < 2; i++) {
+        gpio_set_level((gpio_num_t)FOC[i].en, 0);
+        DRV[i]->voltage_power_supply = V_ALIM_DECLARADA;
+        DRV[i]->voltage_limit        = V_LIMITE_DRIVER;
+        if (DRV[i]->init(FOC[i].grupo_mcpwm) != 1 || !DRV[i]->initialized) {
+            fallos |= (uint8_t)(1u << i);
+        }
+        DRV[i]->disable();
+        BLDCMotor *m = MOT[i];
+        m->linkDriver(DRV[i]);
+        m->linkSensor(ENC[i]);
+        m->controller        = MotionControlType::angle;
+        m->torque_controller = TorqueControlType::voltage;
+        m->foc_modulation    = FOCModulationType::SinePWM;
+        m->PID_velocity.P    = P_VEL_ESCALON[E->robot.p_idx];
+        m->PID_velocity.I    = I_VEL;
+        m->PID_velocity.D    = 0.0f;
+        m->LPF_velocity.Tf   = TF_VEL_S;
+        m->P_angle.P         = P_ANG;
+        m->P_angle.D         = D_ANG;
+        m->velocity_limit    = VEL_LIMITE_RAD_S;
+        m->voltage_sensor_align = V_ALINEACION;
+        fijar_uq_max(m, UQ_ESCALON[ESCALON_ARRANQUE]);
+        m->useMonitoring(consola);
+    }
+    if (fallos == 0) {
+        E->robot.estado = EST_ARMADO;
+        avisar(AV_ARMADO, -1, 0, 0);
+    } else {
+        avisar(AV_ARMADO_FALLO, -1, fallos, 0);
+    }
+}
+
+/* g: arranque de produccion */
+static void orden_arrancar(int est)
+{
+    if (est == EST_REPOSO)  { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
+    if (est != EST_ARMADO)  { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
+    if (!E->prod.ok)         { avisar(AV_RECHAZO, -1, RZ_SIN_NVS, 0); return; }
+    avisar(AV_ARRANCANDO, -1, 0, 0);
+    arrancar_produccion();
+}
+
+/* a: objetivo +20 grados en modo angulo */
+static void orden_obj(int est)
+{
+    if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); return; }
+    if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); return; }
+    if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); return; }
+    E->robot.obj_20 = !E->robot.obj_20;
+    for (int i = 0; i < 2; i++) {
+        MOT[i]->target = g_base[i] + (E->robot.obj_20 ? OBJ_AMPLITUD_RAD : 0.0f);
+    }
+    avisar(AV_OBJ, -1, 0, 0);
+}
+
+/* +/-: escalon de tension */
+static void orden_escalon_uq(orden_t o, int est, int64_t *t_pico_us)
+{
+    if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); return; }
+    if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); return; }   /* el bloqueo va SIEMPRE a 2,8 V */
+    const int e = E->robot.escalon + (o == ORD_SUBIR ? 1 : -1);
+    if (e >= N_ESCALONES) { avisar(AV_RECHAZO, -1, RZ_TECHO, 0); return; }
+    if (e < 0)            { avisar(AV_RECHAZO, -1, RZ_SUELO, 0); return; }
+    E->robot.escalon = e;
+    fijar_uq_max(MOT[0], UQ_ESCALON[e]);
+    fijar_uq_max(MOT[1], UQ_ESCALON[e]);
+    if (e == N_ESCALONES - 1) *t_pico_us = esp_timer_get_time();
+    else                      E->robot.pico_queda_s = 0;
+    avisar(AV_UQ, -1, 0, 0);
+}
+
+/* t: periodo del lazo */
+static void orden_periodo(int est)
+{
+    if (est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
+    E->robot.periodo = (E->robot.periodo + 1) % N_PERIODOS;
+    avisar(AV_PERIODO, -1, 0, 0);
+}
+
+/* b: ensayo de 10 minutos */
+static void orden_ensayo(int est)
+{
+    if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); return; }
+    if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); return; }
+    if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); return; }
+    g_ensayo_t0_us  = esp_timer_get_time();
+    E->ensayos.fin_us = g_ensayo_t0_us + (int64_t)ENSAYO_S * 1000000;
+    E->ensayos.en_marcha = 1;
+    E->robot.obj_20 = 0;
+    for (int i = 0; i < 2; i++) MOT[i]->target = g_base[i];
+    avisar(AV_ENSAYO, -1, 0, (float)ENSAYO_S);
+}
+
+/* s/v/w: patas enganchadas, barrido lento o rapido */
+static void orden_servos(orden_t o, int est)
+{
+    if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_PATAS_LAZO, 0); return; }
+    if (o == ORD_SERVO_RAPIDO) { avisar(AV_RECHAZO, -1, RZ_SIN_RAPIDO, 0); return; }
+    if (E->alt.rampa.activo) { avisar(AV_RECHAZO, -1, RZ_ALT_RAMPA, 0); return; }
+    if (o == ORD_SERVO_ENGANCHAR) {
+        for (int i = 0; i < 2; i++) {
+            E->servo.pata[i].activo   = !E->servo.pata[i].activo;
+            if (E->servo.pata[i].activo) {
+                E->servo.pata[i].objetivo_us = SERVO_NOMINAL_US[i];
+                E->servo.pata[i].actual_us   = SERVO_NOMINAL_US[i];
+                E->servo.pata[i].espera_ms   = 0;
+                E->servo.pata[i].modo        = SERVO_PARADO;
+            } else {
+                E->servo.pata[i].modo = SERVO_PARADO;
+            }
+        }
+        E->alt.post = (E->servo.pata[0].activo && E->servo.pata[1].activo) ? ALT_NOMINAL : -1;
+    } else {
+        for (int i = 0; i < 2; i++) {
+            if (!E->servo.pata[i].activo) {
+                E->servo.pata[i].activo      = true;
+                E->servo.pata[i].objetivo_us = SERVO_NOMINAL_US[i];
+                E->servo.pata[i].actual_us   = SERVO_NOMINAL_US[i];
+            }
+            if (E->servo.pata[i].modo == SERVO_LENTO) {
+                E->servo.pata[i].modo = SERVO_PARADO;
+                E->servo.pata[i].objetivo_us = SERVO_NOMINAL_US[i];
+            } else {
+                E->servo.pata[i].modo = SERVO_LENTO;
+            }
+            E->servo.pata[i].espera_ms = 0;
+        }
+        E->alt.post = (E->servo.pata[0].modo == SERVO_LENTO) ? -1 : ALT_NOMINAL;
+    }
+    avisar(AV_SERVO, -1, 0, 0);
+}
+
+/* z: vigilante I2C */
+static void orden_vigilante(void)
+{
+    E->imu.vigilante = !E->imu.vigilante;
+    avisar(AV_VIGILANTE, -1, 0, 0);
+}
+
+/* < > y X/Y/B del mando: cambio de postura */
+static void orden_altura(orden_t o, int est)
+{
+    const bool sube = (o == ORD_ALT_SUBE);
+    const int ir = (o == ORD_ALT_IR_BAJA) ? ALT_BAJA : (o == ORD_ALT_IR_NOMINAL) ? ALT_NOMINAL
+                 : (o == ORD_ALT_IR_ALTA) ? ALT_ALTA : -1;
+    const int tecla_c = (o == ORD_ALT_IR_BAJA) ? 'X' : (o == ORD_ALT_IR_NOMINAL) ? 'Y'
+                      : (o == ORD_ALT_IR_ALTA) ? 'B' : (sube ? '>' : '<');
+    const bool en_eq = s_eq_sesion && E->eq.on;
+    const int64_t ahora = esp_timer_get_time();
+    if (s_eq_sesion && !E->eq.on)                          { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); return; }
+    if (!en_eq && est != EST_REPOSO && est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); return; }
+    if (E->alt.rampa.activo)                                    { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_RAMPA, 0); return; }
+    if (E->cal.pend_activa)                                 { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_OCUPADO, 0); return; }
+    bool patas_ok = E->servo.ledc_ok;
+    for (int i = 0; i < 2; i++) {
+        if (!E->servo.pata[i].activo || E->servo.pata[i].modo != SERVO_PARADO ||
+            E->servo.pata[i].actual_us != E->servo.pata[i].objetivo_us) patas_ok = false;
+    }
+    if (!patas_ok)                                     { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_PATAS, 0); return; }
+    if (en_eq) {
+        if (ir >= 0 && (E->alt.seg.estado == 1 || E->alt.seg.estado == 2) && !E->alt.rampa.activo) alt_seg_cerrar(true, 253);
+        if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)        { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_SEG, 0); return; }
+        if (E->ensayos.pulso.estado != 0 || E->giro.seg.estado == 1 || E->cal.th0_med.activo ||
+            (ahora - E->eq.t0_us) < (int64_t)EQ_RAMPA_MS * 1000) {
+            avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_OCUPADO, 0);
+            return;
+        }
+    }
+    const int a = (ir >= 0) ? ((ir == E->alt.post) ? -1 : ir) : alt_destino(sube ? 1 : 0);
+    if (a < 0)                                         { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_TOPE, 0); return; }
+    const int de = E->alt.post;
+    if (en_eq) {
+        if (E->alt.seg.estado == 3) alt_seg_cerrar(true, 253);
+        if (E->alt.tabla_modo == ALT_TABLA_INTERP) {
+            const float b = alt_base_actual();
+            if (E->pos.on) { E->pos.th0_base = b; E->pos.int_gr = 0.0f; }
+            s_alt_i_th0_0 = b;
+            s_alt_i_kd0 = E->eq.kd_v;
+        }
+    }
+    alt_rampa_empezar(a, ahora);
+    if (en_eq) alt_seg_empezar(0, ahora, de, a, E->alt.rampa.dur_s);
+}
+
+/* =: 30 s quieto */
+static void orden_alt_quieto(void)
+{
+    if (!(s_eq_sesion && E->eq.on))                        { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_NO_EQ, 0); return; }
+    if (E->alt.rampa.activo)                                    { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_RAMPA, 0); return; }
+    if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)            { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_SEG, 0); return; }
+    if (E->alt.seg.estado == 3) alt_seg_cerrar(true, 253);
+    alt_seg_empezar(1, esp_timer_get_time(), E->alt.post, E->alt.post, 0.0f);
+}
+
+/* M: serie del ensayo de arranque */
+static void orden_arr(int est)
+{
+    if (est != EST_LAZO || s_eq_sesion || E->ensayos.en_marcha || E->ensayos.bloqueo) { avisar(AV_RECHAZO, -1, RZ_ARR_ESTADO, 0); return; }
+    E->robot.escalon = ESCALON_CONTINUO;                    /* fuera el pico de 4,2 V si lo hubiera */
+    E->robot.pico_queda_s = 0;
+    portENTER_CRITICAL(&E->sync.mux_lazo);
+    memset((void *)&E->ensayos.arr, 0, sizeof(E->ensayos.arr));
+    E->ensayos.arr.objetivo = E->ensayos.arr_obj;
+    portEXIT_CRITICAL(&E->sync.mux_lazo);
+    for (int i = 0; i < 2; i++) {
+        BLDCMotor *m = MOT[i];
+        fijar_uq_max(m, UQ_ESCALON[ESCALON_CONTINUO]);   /* 2,8 V: la rampa nunca pasa de 1,5 */
+        if (!arr_usa(i)) continue;
+        m->target = 0.0f;                            /* 0 V antes de cambiar de modo: sin golpe */
+        m->controller = MotionControlType::torque;
+    }
+    E->ensayos.arr.a_serie = arr_angulo();
+    E->ensayos.arr.fase = 0;
+    E->ensayos.arr.t_fase_us = esp_timer_get_time();
+    E->ensayos.arr.activo = 1;
+    avisar(AV_ARR_INI, E->ensayos.arr.objetivo, 0, 0.0f);
+}
+
+/* 1/2: prueba de motor bloqueado */
+static void orden_bloqueo(orden_t o, int est)
+{
+    if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); return; }
+    if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); return; }
+    if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); return; }
+    const int k = (o == ORD_BLOQUEO1) ? 0 : 1;
+    E->robot.escalon = ESCALON_CONTINUO;
+    fijar_uq_max(MOT[0], UQ_ESCALON[ESCALON_CONTINUO]);
+    fijar_uq_max(MOT[1], UQ_ESCALON[ESCALON_CONTINUO]);
+    E->robot.pico_queda_s = 0;
+    portENTER_CRITICAL(&E->sync.mux_lazo);
+    memset(&E->ensayos.bloqueo_med, 0, sizeof(E->ensayos.bloqueo_med));
+    E->ensayos.bloqueo_med.activo = 1;
+    E->ensayos.bloqueo_med.motor  = k;
+    E->ensayos.bloqueo_med.t0_us  = esp_timer_get_time();
+    E->ensayos.bloqueo_med.base   = MOT[k]->shaft_angle;
+    portEXIT_CRITICAL(&E->sync.mux_lazo);
+    MOT[k]->target = E->ensayos.bloqueo_med.base + BLOQUEO_OBJ_RAD;
+    E->ensayos.bloqueo = 1;
+    E->ensayos.bloqueos++;
+    avisar(AV_BLOQUEO, k, 0, E->ensayos.bloqueo_med.base * RAD_A_GRADOS);
+}
+
+/* n/N: graba o borra los datos de produccion */
+static void orden_nvs(orden_t o, int est)
+{
+    if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
+    const esp_err_t r = (o == ORD_GRABAR_NVS) ? grabar_nvs_produccion() : borrar_nvs_produccion();
+    const nvs_res_t res = (o == ORD_GRABAR_NVS) ? (r == ESP_OK ? NVS_GRABADO : NVS_GRABADO_FALLO)
+                                                : (r == ESP_OK ? NVS_BORRADO : NVS_BORRADO_FALLO);
+    avisar(AV_NVS, -1, (uint8_t)res, (float)r);
+}
+
+/* p/o: ganancia P del lazo de velocidad */
+static void orden_p_vel(orden_t o, int est)
+{
+    if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
+    const int k = E->robot.p_idx + (o == ORD_P_BAJA ? 1 : -1);
+    if (k >= N_P_VEL) { avisar(AV_RECHAZO, -1, RZ_P_SUELO, 0); return; }
+    if (k < 0)        { avisar(AV_RECHAZO, -1, RZ_P_TECHO, 0); return; }
+    E->robot.p_idx = k;
+    motor1.PID_velocity.P = P_VEL_ESCALON[k];
+    motor2.PID_velocity.P = P_VEL_ESCALON[k];
+    avisar(AV_P, -1, 0, 0);
+}
+
+/* ESPACIO: quita el par y vuelve a ARMADO */
+static void orden_parar(int est)
+{
+    if (est == EST_REPOSO) {
+        alt_rampa_parar(EQM_ESPACIO);
+        avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0);
+        return;
+    }
+    if (s_eq_sesion) eq_cerrar(EQM_ESPACIO);
+    alt_rampa_parar(EQM_ESPACIO);
+    parar_todo();
+    E->ensayos.en_marcha = 0;
+    for (int i = 0; i < 2; i++) {
+        E->servo.pata[i].modo = SERVO_PARADO;
+        E->servo.pata[i].objetivo_us = E->servo.pata[i].actual_us;
+    }
+    E->robot.estado = EST_ARMADO;
+    avisar(AV_PARA, -1, 0, 0);
+}
+
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = E->robot.estado;
@@ -1671,457 +2148,43 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
     }
 
     switch (o) {
-    case ORD_EQ_SIGNOS:
-        if (est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0); break; }
-        if (E->cal.signos.activo)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_YA, 0); break; }
-        if (!E->prod.ok)        { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_SIN_NVS, 0); break; }
-        for (int i = 0; i < 2; i++) {
-            ENC[i]->update();
-            E->cal.signos.a0[i]  = ENC[i]->getAngle();
-            E->cal.signos.dir[i] = (int)E->prod.nvs.sentido[i];
-        }
-        E->cal.signos.t0_us  = esp_timer_get_time();
-        E->cal.signos.activo = 1;
-        avisar(AV_EQ_R_INICIO, -1, 0, 0.0f);
-        break;
-
-    case ORD_EQ_TH0: {
-        if (s_eq_sesion) {
-            if (!E->eq.on)                                 { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); break; }
-            if (E->cal.th0_med.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); break; }
-            if (E->alt.rampa.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_RAMPA, 0); break; }
-            if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)    { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_SEG, 0); break; }
-            if (E->alt.post < 0)                        { avisar(AV_EQ_RECHAZO, 'e', EQRZ_ALT_POSTURA, 0); break; }
-            eq_imu_t f;
-            eq_foto(&f);
-            memset(&E->cal.th0_med, 0, sizeof(E->cal.th0_med));
-            E->cal.th0_med.en_eq    = 1;
-            E->cal.th0_med.post     = E->alt.post;
-            E->cal.th0_med.ult_t_rv = f.t_rv_us;
-            E->cal.th0_med.t0_us    = esp_timer_get_time();
-            E->cal.th0_med.activo   = 1;
-            E->alt.e_post = E->cal.th0_med.post;
-            avisar(AV_EQ_E_INICIO, -1, 1, 0.0f);
-            break;
-        }
-        if (est != EST_ARMADO && est != EST_LAZO) { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_ESTADO, 0); break; }
-        if (E->cal.th0_med.activo)                            { avisar(AV_EQ_RECHAZO, 'e', EQRZ_E_YA, 0); break; }
-        eq_imu_t f;
-        eq_foto(&f);
-        E->eq.th0_ok = false;
-        memset(&E->cal.th0_med, 0, sizeof(E->cal.th0_med));
-        E->cal.th0_med.ult_t_rv = f.t_rv_us;
-        E->cal.th0_med.t0_us    = esp_timer_get_time();
-        E->cal.th0_med.activo   = 1;
-        avisar(AV_EQ_E_INICIO, -1, 0, 0.0f);
-        break;
-    }
-
-    case ORD_EQ_Q: {
-        if (s_eq_sesion) { eq_cerrar(EQM_TECLA_Q); break; }
-        float valor = 0.0f;
-        const uint8_t rz = eq_entrar(est, &valor);
-        if (rz != 0) avisar(AV_EQ_RECHAZO, 'q', rz, valor);
-        break;
-    }
-
-    case ORD_EQ_PULSO: {
-        if (!s_eq_sesion || !E->eq.on) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_NO_EQ, 0); break; }
-        if (E->ensayos.pulso.estado != 0)       { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_YA, 0); break; }
-        const int64_t ahora = esp_timer_get_time();
-        const float desde_s = (float)(ahora - E->eq.t0_us) / US_POR_S;
-        if (desde_s < (float)EQ_PULSO_ESPERA_MS / 1000.0f) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_ESPERA, desde_s); break; }
-        eq_imu_t f;
-        eq_foto(&f);
-        const float err = f.pitch_gr - E->eq.th0_gr;
-        if (fabsf(err) >= EQ_PULSO_ERR_INI_GR) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_ERR, err); break; }
-        E->ensayos.pulso.k++;
-        E->ensayos.pulso.amp = EQ_PULSO_V[E->ensayos.pulso_idx];
-        E->ensayos.pulso.t_entrada_s = desde_s;
-        E->ensayos.pulso.n = 0;
-        E->ensayos.pulso.u_max = 0.0f;
-        E->ensayos.pulso.n_sat = 0;
-        E->ensayos.pulso.th0_ini = E->eq.th0_gr;
-        E->ensayos.pulso.interrumpido = false;
-        E->ensayos.pulso.motivo_fin = 0;
-        E->ensayos.pulso.kp = EQ_KP[E->eq.kp_idx];
-        E->ensayos.pulso.kd = E->eq.kd_v;
-        E->ensayos.pulso.kv = EQ_KV[E->eq.kv_idx];
-        E->ensayos.pulso.trim = EQ_TRIM[E->eq.trim_idx];
-        E->ensayos.pulso.imu_hz = IMU_HZ_ESC[E->imu.hz_aplicada];
-        E->ensayos.pulso.t0_us = ahora;
-        portENTER_CRITICAL(&E->sync.mux_lazo);
-        E->ensayos.pulso.estado = 1;
-        portEXIT_CRITICAL(&E->sync.mux_lazo);
-        avisar(AV_EQ_PULSO_INI, -1, 0, desde_s);
-        if (E->pos.seg.estado == 0) seg_empezar(1, E->ensayos.pulso.k, ahora, E->pos.x_cm, E->pos.xref_cm);
-        break;
-    }
-
+    case ORD_EQ_SIGNOS: orden_eq_signos(est); break;
+    case ORD_EQ_TH0: orden_eq_th0(est); break;
+    case ORD_EQ_Q: orden_eq_q(est); break;
+    case ORD_EQ_PULSO: orden_eq_pulso(); break;
     case ORD_EQ_KP_SUBE: case ORD_EQ_KP_BAJA:
     case ORD_EQ_KD_SUBE: case ORD_EQ_KD_BAJA:
-    case ORD_EQ_KV_SUBE: case ORD_EQ_KV_BAJA: {
-        volatile int *idx;
-        int n;
-        const bool sube = (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KD_SUBE || o == ORD_EQ_KV_SUBE);
-        if (o == ORD_EQ_KD_SUBE || o == ORD_EQ_KD_BAJA) {
-            const float kv_ahora = E->eq.kd_v;
-            int k = -1;
-            if (sube) { for (int j = 0; j < EQ_N_KD; j++)      if (EQ_KD[j] > kv_ahora + 1e-3f) { k = j; break; } }
-            else      { for (int j = EQ_N_KD - 1; j >= 0; j--) if (EQ_KD[j] < kv_ahora - 1e-3f) { k = j; break; } }
-            if (k < 0) break;
-            g_eq_kd_idx = k;
-            E->eq.kd_v = EQ_KD[k];
-            const int p = E->alt.post;
-            if (p >= 0 && !E->alt.rampa.activo) {
-                E->alt.kd[p] = EQ_KD[k];
-                E->alt.kd_ok[p] = 1;
-                E->alt.kd_mano[p] = 1;
-            }
-            avisar(AV_EQ_GANANCIAS, -1, 0, 0.0f);
-            break;
-        }
-        if (o == ORD_EQ_KP_SUBE || o == ORD_EQ_KP_BAJA) { idx = &E->eq.kp_idx; n = EQ_N_KP; }
-        else                                            { idx = &E->eq.kv_idx; n = EQ_N_KV; }
-        const int k = *idx + (sube ? 1 : -1);
-        if (k < 0 || k >= n) break;
-        *idx = k;
-        avisar(AV_EQ_GANANCIAS, -1, 0, 0.0f);
-        break;
-    }
-
-    case ORD_MEDIR_TABLA:
-        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
-        if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
-        avisar(AV_TABLA_AVISO, -1, 0, (float)ESPERA_CAL_MS);
-        vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
-        nvs_marcha(1);
-        medir_tabla(0);
-        medir_tabla(1);
-        nvs_marcha(0);
-        break;
-
-    case ORD_GRABAR_TABLA: {
-        if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
-            avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break;
-        }
-        if (!E->hw.lut_on[0] || !E->hw.lut_on[1]) { avisar(AV_TABLA_NVS, -1, 0, 0); break; }
-        const esp_err_t r = grabar_tablas();
-        avisar(AV_TABLA_NVS, -1, (uint8_t)(r == ESP_OK ? 1 : 2), (float)r);
-        break;
-    }
-
-    case ORD_LINEALIDAD:
-        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
-        if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
-        avisar(AV_LIN_AVISO, -1, 0, (float)ESPERA_CAL_MS);
-        vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
-        nvs_marcha(1);
-        linealidad(0);
-        linealidad(1);
-        nvs_marcha(0);
-        break;
-
-    case ORD_CALIBRAR:
-        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
-        if (est != EST_ARMADO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
-        avisar(AV_CAL_AVISO, -1, 0, (float)ESPERA_CAL_MS);
-        vTaskDelay(pdMS_TO_TICKS(ESPERA_CAL_MS));
-        nvs_marcha(1);
-        calibrar(0);
-        calibrar(1);
-        nvs_marcha(0);
-        break;
-
-    case ORD_GRABAR_CAL: {
-        if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
-            avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break;
-        }
-        if (E->cal.initfoc[0].hecha != 1 || E->cal.initfoc[1].hecha != 1) { avisar(AV_RECHAZO, -1, RZ_SIN_CAL, 0); break; }
-        const float  cero[2]    = { E->cal.initfoc[0].cero, E->cal.initfoc[1].cero };
-        const int8_t sentido[2] = { (int8_t)E->cal.initfoc[0].sentido, (int8_t)E->cal.initfoc[1].sentido };
-        const esp_err_t r = grabar_nvs_valores(cero, sentido);
-        avisar(AV_NVS, -1, (uint8_t)(r == ESP_OK ? NVS_GRABADO : NVS_GRABADO_FALLO), (float)r);
-        break;
-    }
-    case ORD_ARMAR: {
-        if (est != EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_YA_ARMADO, 0); break; }
-        uint8_t fallos = 0;
-        for (int i = 0; i < 2; i++) {
-            gpio_set_level((gpio_num_t)FOC[i].en, 0);
-            DRV[i]->voltage_power_supply = V_ALIM_DECLARADA;
-            DRV[i]->voltage_limit        = V_LIMITE_DRIVER;
-            if (DRV[i]->init(FOC[i].grupo_mcpwm) != 1 || !DRV[i]->initialized) {
-                fallos |= (uint8_t)(1u << i);
-            }
-            DRV[i]->disable();
-            BLDCMotor *m = MOT[i];
-            m->linkDriver(DRV[i]);
-            m->linkSensor(ENC[i]);
-            m->controller        = MotionControlType::angle;
-            m->torque_controller = TorqueControlType::voltage;
-            m->foc_modulation    = FOCModulationType::SinePWM;
-            m->PID_velocity.P    = P_VEL_ESCALON[E->robot.p_idx];
-            m->PID_velocity.I    = I_VEL;
-            m->PID_velocity.D    = 0.0f;
-            m->LPF_velocity.Tf   = TF_VEL_S;
-            m->P_angle.P         = P_ANG;
-            m->P_angle.D         = D_ANG;
-            m->velocity_limit    = VEL_LIMITE_RAD_S;
-            m->voltage_sensor_align = V_ALINEACION;
-            fijar_uq_max(m, UQ_ESCALON[ESCALON_ARRANQUE]);
-            m->useMonitoring(consola);
-        }
-        if (fallos == 0) {
-            E->robot.estado = EST_ARMADO;
-            avisar(AV_ARMADO, -1, 0, 0);
-        } else {
-            avisar(AV_ARMADO_FALLO, -1, fallos, 0);
-        }
-        break;
-    }
-
-    case ORD_ARRANCAR:
-        if (est == EST_REPOSO)  { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
-        if (est != EST_ARMADO)  { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
-        if (!E->prod.ok)         { avisar(AV_RECHAZO, -1, RZ_SIN_NVS, 0); break; }
-        avisar(AV_ARRANCANDO, -1, 0, 0);
-        arrancar_produccion();
-        break;
-
-    case ORD_OBJ:
-        if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); break; }
-        if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); break; }
-        if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); break; }
-        E->robot.obj_20 = !E->robot.obj_20;
-        for (int i = 0; i < 2; i++) {
-            MOT[i]->target = g_base[i] + (E->robot.obj_20 ? OBJ_AMPLITUD_RAD : 0.0f);
-        }
-        avisar(AV_OBJ, -1, 0, 0);
-        break;
-
+    case ORD_EQ_KV_SUBE: case ORD_EQ_KV_BAJA: orden_eq_ganancias(o); break;
+    case ORD_MEDIR_TABLA: orden_medir_tabla(est); break;
+    case ORD_GRABAR_TABLA: orden_grabar_tabla(est); break;
+    case ORD_LINEALIDAD: orden_linealidad(est); break;
+    case ORD_CALIBRAR: orden_calibrar(est); break;
+    case ORD_GRABAR_CAL: orden_grabar_cal(est); break;
+    case ORD_ARMAR: orden_armar(est); break;
+    case ORD_ARRANCAR: orden_arrancar(est); break;
+    case ORD_OBJ: orden_obj(est); break;
     case ORD_SUBIR:
-    case ORD_BAJAR: {
-        if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); break; }
-        if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); break; }   /* el bloqueo va SIEMPRE a 2,8 V */
-        const int e = E->robot.escalon + (o == ORD_SUBIR ? 1 : -1);
-        if (e >= N_ESCALONES) { avisar(AV_RECHAZO, -1, RZ_TECHO, 0); break; }
-        if (e < 0)            { avisar(AV_RECHAZO, -1, RZ_SUELO, 0); break; }
-        E->robot.escalon = e;
-        fijar_uq_max(MOT[0], UQ_ESCALON[e]);
-        fijar_uq_max(MOT[1], UQ_ESCALON[e]);
-        if (e == N_ESCALONES - 1) *t_pico_us = esp_timer_get_time();
-        else                      E->robot.pico_queda_s = 0;
-        avisar(AV_UQ, -1, 0, 0);
-        break;
-    }
-
-    case ORD_PERIODO:
-        if (est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
-        E->robot.periodo = (E->robot.periodo + 1) % N_PERIODOS;
-        avisar(AV_PERIODO, -1, 0, 0);
-        break;
-
-    case ORD_ENSAYO:
-        if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); break; }
-        if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); break; }
-        if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); break; }
-        g_ensayo_t0_us  = esp_timer_get_time();
-        E->ensayos.fin_us = g_ensayo_t0_us + (int64_t)ENSAYO_S * 1000000;
-        E->ensayos.en_marcha = 1;
-        E->robot.obj_20 = 0;
-        for (int i = 0; i < 2; i++) MOT[i]->target = g_base[i];
-        avisar(AV_ENSAYO, -1, 0, (float)ENSAYO_S);
-        break;
-
+    case ORD_BAJAR: orden_escalon_uq(o, est, t_pico_us); break;
+    case ORD_PERIODO: orden_periodo(est); break;
+    case ORD_ENSAYO: orden_ensayo(est); break;
     case ORD_SERVO_ENGANCHAR:
     case ORD_SERVO_LENTO:
-    case ORD_SERVO_RAPIDO:
-        if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_PATAS_LAZO, 0); break; }
-        if (o == ORD_SERVO_RAPIDO) { avisar(AV_RECHAZO, -1, RZ_SIN_RAPIDO, 0); break; }
-        if (E->alt.rampa.activo) { avisar(AV_RECHAZO, -1, RZ_ALT_RAMPA, 0); break; }
-        if (o == ORD_SERVO_ENGANCHAR) {
-            for (int i = 0; i < 2; i++) {
-                E->servo.pata[i].activo   = !E->servo.pata[i].activo;
-                if (E->servo.pata[i].activo) {
-                    E->servo.pata[i].objetivo_us = SERVO_NOMINAL_US[i];
-                    E->servo.pata[i].actual_us   = SERVO_NOMINAL_US[i];
-                    E->servo.pata[i].espera_ms   = 0;
-                    E->servo.pata[i].modo        = SERVO_PARADO;
-                } else {
-                    E->servo.pata[i].modo = SERVO_PARADO;
-                }
-            }
-            E->alt.post = (E->servo.pata[0].activo && E->servo.pata[1].activo) ? ALT_NOMINAL : -1;
-        } else {
-            for (int i = 0; i < 2; i++) {
-                if (!E->servo.pata[i].activo) {
-                    E->servo.pata[i].activo      = true;
-                    E->servo.pata[i].objetivo_us = SERVO_NOMINAL_US[i];
-                    E->servo.pata[i].actual_us   = SERVO_NOMINAL_US[i];
-                }
-                if (E->servo.pata[i].modo == SERVO_LENTO) {
-                    E->servo.pata[i].modo = SERVO_PARADO;
-                    E->servo.pata[i].objetivo_us = SERVO_NOMINAL_US[i];
-                } else {
-                    E->servo.pata[i].modo = SERVO_LENTO;
-                }
-                E->servo.pata[i].espera_ms = 0;
-            }
-            E->alt.post = (E->servo.pata[0].modo == SERVO_LENTO) ? -1 : ALT_NOMINAL;
-        }
-        avisar(AV_SERVO, -1, 0, 0);
-        break;
-
-    case ORD_VIGILANTE:
-        E->imu.vigilante = !E->imu.vigilante;
-        avisar(AV_VIGILANTE, -1, 0, 0);
-        break;
-
+    case ORD_SERVO_RAPIDO: orden_servos(o, est); break;
+    case ORD_VIGILANTE: orden_vigilante(); break;
     case ORD_ALT_BAJA:
     case ORD_ALT_SUBE:
     case ORD_ALT_IR_BAJA:
     case ORD_ALT_IR_NOMINAL:
-    case ORD_ALT_IR_ALTA: {
-        const bool sube = (o == ORD_ALT_SUBE);
-        const int ir = (o == ORD_ALT_IR_BAJA) ? ALT_BAJA : (o == ORD_ALT_IR_NOMINAL) ? ALT_NOMINAL
-                     : (o == ORD_ALT_IR_ALTA) ? ALT_ALTA : -1;
-        const int tecla_c = (o == ORD_ALT_IR_BAJA) ? 'X' : (o == ORD_ALT_IR_NOMINAL) ? 'Y'
-                          : (o == ORD_ALT_IR_ALTA) ? 'B' : (sube ? '>' : '<');
-        const bool en_eq = s_eq_sesion && E->eq.on;
-        const int64_t ahora = esp_timer_get_time();
-        if (s_eq_sesion && !E->eq.on)                          { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); break; }
-        if (!en_eq && est != EST_REPOSO && est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_ESTADO, 0); break; }
-        if (E->alt.rampa.activo)                                    { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_RAMPA, 0); break; }
-        if (E->cal.pend_activa)                                 { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_OCUPADO, 0); break; }
-        bool patas_ok = E->servo.ledc_ok;
-        for (int i = 0; i < 2; i++) {
-            if (!E->servo.pata[i].activo || E->servo.pata[i].modo != SERVO_PARADO ||
-                E->servo.pata[i].actual_us != E->servo.pata[i].objetivo_us) patas_ok = false;
-        }
-        if (!patas_ok)                                     { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_PATAS, 0); break; }
-        if (en_eq) {
-            if (ir >= 0 && (E->alt.seg.estado == 1 || E->alt.seg.estado == 2) && !E->alt.rampa.activo) alt_seg_cerrar(true, 253);
-            if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)        { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_SEG, 0); break; }
-            if (E->ensayos.pulso.estado != 0 || E->giro.seg.estado == 1 || E->cal.th0_med.activo ||
-                (ahora - E->eq.t0_us) < (int64_t)EQ_RAMPA_MS * 1000) {
-                avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_OCUPADO, 0);
-                break;
-            }
-        }
-        const int a = (ir >= 0) ? ((ir == E->alt.post) ? -1 : ir) : alt_destino(sube ? 1 : 0);
-        if (a < 0)                                         { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_TOPE, 0); break; }
-        const int de = E->alt.post;
-        if (en_eq) {
-            if (E->alt.seg.estado == 3) alt_seg_cerrar(true, 253);
-            if (E->alt.tabla_modo == ALT_TABLA_INTERP) {
-                const float b = alt_base_actual();
-                if (E->pos.on) { E->pos.th0_base = b; E->pos.int_gr = 0.0f; }
-                s_alt_i_th0_0 = b;
-                s_alt_i_kd0 = E->eq.kd_v;
-            }
-        }
-        alt_rampa_empezar(a, ahora);
-        if (en_eq) alt_seg_empezar(0, ahora, de, a, E->alt.rampa.dur_s);
-        break;
-    }
-
-    case ORD_ALT_QUIETO: {
-        if (!(s_eq_sesion && E->eq.on))                        { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_NO_EQ, 0); break; }
-        if (E->alt.rampa.activo)                                    { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_RAMPA, 0); break; }
-        if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)            { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_SEG, 0); break; }
-        if (E->alt.seg.estado == 3) alt_seg_cerrar(true, 253);
-        alt_seg_empezar(1, esp_timer_get_time(), E->alt.post, E->alt.post, 0.0f);
-        break;
-    }
-
-    case ORD_ARR: {
-        if (est != EST_LAZO || s_eq_sesion || E->ensayos.en_marcha || E->ensayos.bloqueo) { avisar(AV_RECHAZO, -1, RZ_ARR_ESTADO, 0); break; }
-        E->robot.escalon = ESCALON_CONTINUO;                    /* fuera el pico de 4,2 V si lo hubiera */
-        E->robot.pico_queda_s = 0;
-        portENTER_CRITICAL(&E->sync.mux_lazo);
-        memset((void *)&E->ensayos.arr, 0, sizeof(E->ensayos.arr));
-        E->ensayos.arr.objetivo = E->ensayos.arr_obj;
-        portEXIT_CRITICAL(&E->sync.mux_lazo);
-        for (int i = 0; i < 2; i++) {
-            BLDCMotor *m = MOT[i];
-            fijar_uq_max(m, UQ_ESCALON[ESCALON_CONTINUO]);   /* 2,8 V: la rampa nunca pasa de 1,5 */
-            if (!arr_usa(i)) continue;
-            m->target = 0.0f;                            /* 0 V antes de cambiar de modo: sin golpe */
-            m->controller = MotionControlType::torque;
-        }
-        E->ensayos.arr.a_serie = arr_angulo();
-        E->ensayos.arr.fase = 0;
-        E->ensayos.arr.t_fase_us = esp_timer_get_time();
-        E->ensayos.arr.activo = 1;
-        avisar(AV_ARR_INI, E->ensayos.arr.objetivo, 0, 0.0f);
-        break;
-    }
-
+    case ORD_ALT_IR_ALTA: orden_altura(o, est); break;
+    case ORD_ALT_QUIETO: orden_alt_quieto(); break;
+    case ORD_ARR: orden_arr(est); break;
     case ORD_BLOQUEO1:
-    case ORD_BLOQUEO2: {
-        if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); break; }
-        if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); break; }
-        if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); break; }
-        const int k = (o == ORD_BLOQUEO1) ? 0 : 1;
-        E->robot.escalon = ESCALON_CONTINUO;
-        fijar_uq_max(MOT[0], UQ_ESCALON[ESCALON_CONTINUO]);
-        fijar_uq_max(MOT[1], UQ_ESCALON[ESCALON_CONTINUO]);
-        E->robot.pico_queda_s = 0;
-        portENTER_CRITICAL(&E->sync.mux_lazo);
-        memset(&E->ensayos.bloqueo_med, 0, sizeof(E->ensayos.bloqueo_med));
-        E->ensayos.bloqueo_med.activo = 1;
-        E->ensayos.bloqueo_med.motor  = k;
-        E->ensayos.bloqueo_med.t0_us  = esp_timer_get_time();
-        E->ensayos.bloqueo_med.base   = MOT[k]->shaft_angle;
-        portEXIT_CRITICAL(&E->sync.mux_lazo);
-        MOT[k]->target = E->ensayos.bloqueo_med.base + BLOQUEO_OBJ_RAD;
-        E->ensayos.bloqueo = 1;
-        E->ensayos.bloqueos++;
-        avisar(AV_BLOQUEO, k, 0, E->ensayos.bloqueo_med.base * RAD_A_GRADOS);
-        break;
-    }
-
+    case ORD_BLOQUEO2: orden_bloqueo(o, est); break;
     case ORD_GRABAR_NVS:
-    case ORD_BORRAR_NVS: {
-        if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); break; }
-        const esp_err_t r = (o == ORD_GRABAR_NVS) ? grabar_nvs_produccion() : borrar_nvs_produccion();
-        const nvs_res_t res = (o == ORD_GRABAR_NVS) ? (r == ESP_OK ? NVS_GRABADO : NVS_GRABADO_FALLO)
-                                                    : (r == ESP_OK ? NVS_BORRADO : NVS_BORRADO_FALLO);
-        avisar(AV_NVS, -1, (uint8_t)res, (float)r);
-        break;
-    }
-
+    case ORD_BORRAR_NVS: orden_nvs(o, est); break;
     case ORD_P_BAJA:
-    case ORD_P_SUBE: {
-        if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); break; }
-        const int k = E->robot.p_idx + (o == ORD_P_BAJA ? 1 : -1);
-        if (k >= N_P_VEL) { avisar(AV_RECHAZO, -1, RZ_P_SUELO, 0); break; }
-        if (k < 0)        { avisar(AV_RECHAZO, -1, RZ_P_TECHO, 0); break; }
-        E->robot.p_idx = k;
-        motor1.PID_velocity.P = P_VEL_ESCALON[k];
-        motor2.PID_velocity.P = P_VEL_ESCALON[k];
-        avisar(AV_P, -1, 0, 0);
-        break;
-    }
-
-    case ORD_PARAR:
-        if (est == EST_REPOSO) {
-            alt_rampa_parar(EQM_ESPACIO);
-            avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0);
-            break;
-        }
-        if (s_eq_sesion) eq_cerrar(EQM_ESPACIO);
-        alt_rampa_parar(EQM_ESPACIO);
-        parar_todo();
-        E->ensayos.en_marcha = 0;
-        for (int i = 0; i < 2; i++) {
-            E->servo.pata[i].modo = SERVO_PARADO;
-            E->servo.pata[i].objetivo_us = E->servo.pata[i].actual_us;
-        }
-        E->robot.estado = EST_ARMADO;
-        avisar(AV_PARA, -1, 0, 0);
-        break;
+    case ORD_P_SUBE: orden_p_vel(o, est); break;
+    case ORD_PARAR: orden_parar(est); break;
     }
 }
 
