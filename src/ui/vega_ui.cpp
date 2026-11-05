@@ -155,7 +155,7 @@ static void resumen(const char *quien, uint32_t segundos)
                   " fallos | vigilante: 0x36 contesto %" PRIu32 " (ENC1) y %" PRIu32 " (ENC2) de %" PRIu32
                   " tandas de 5 s | SIN barridos del bus (fase 12)",
              enc1.lecturas, enc1.errores, enc2.lecturas, enc2.errores,
-             E->imu.vig_0x36[0], E->imu.vig_0x36[1], E->imu.vig_tandas);
+             E->vig.resp_0x36[0], E->vig.resp_0x36[1], E->vig.tandas);
     ESP_LOGW(TAG, "bateria (divisor, ratio %.4f): min %.2f V, max %.2f V | pin max %d mV | lecturas saturadas %" PRIu32
                   " | errores %" PRIu32 " | avisos < %.1f V: %" PRIu32,
              (double)BAT_RATIO, (double)g_bat_min, (double)g_bat_max, g_pin_max_mv, g_bat_sat, g_bat_err,
@@ -350,7 +350,7 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
              E->servo.pata[0].err_ledc, E->servo.pata[1].err_ledc, E->servo.ledc_ok ? ledc_get_freq(SERVO_MODO, SERVO_TIMER) : 0u,
              bat_txt,
              (double)g_bat_min, (double)g_bat_max, l->mv_pin, g_bat_sat, g_bat_err,
-             E->imu.vig_0x36[0], E->imu.vig_0x36[1], E->imu.vig_tandas,
+             E->vig.resp_0x36[0], E->vig.resp_0x36[1], E->vig.tandas,
              E->robot.cortes, g_marcas, g_teclas, g_descartados, esp_get_minimum_free_heap_size(),
              E->prod.ok ? "OK" : "NO", E->prod.arranques,
              E->prod.apagado_en_marcha == 1 ? "LAZO" : (E->prod.apagado_en_marcha == 0 ? "parado" : "?"),

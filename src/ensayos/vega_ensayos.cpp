@@ -313,7 +313,7 @@ void orden_ensayo(int est)
 /* z: vigilante I2C */
 void orden_vigilante(void)
 {
-    E->imu.vigilante = !E->imu.vigilante;
+    E->vig.on = !E->vig.on;
     avisar(AV_VIGILANTE, -1, 0, 0);
 }
 

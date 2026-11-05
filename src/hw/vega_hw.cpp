@@ -131,9 +131,9 @@ static void vigilante_tanda(void)
     for (int b = 0; b < 2; b++) {
         i2c_master_bus_handle_t h = g_bus_master[b];
         if (h == NULL) { g_vig_err[b] = g_vig_err[b] + 1; continue; }
-        if (i2c_master_probe(h, 0x36, pdMS_TO_TICKS(VIGILANTE_TIMEOUT_MS)) == ESP_OK) E->imu.vig_0x36[b] = E->imu.vig_0x36[b] + 1;
+        if (i2c_master_probe(h, 0x36, pdMS_TO_TICKS(VIGILANTE_TIMEOUT_MS)) == ESP_OK) E->vig.resp_0x36[b] = E->vig.resp_0x36[b] + 1;
     }
-    E->imu.vig_tandas = E->imu.vig_tandas + 1;
+    E->vig.tandas = E->vig.tandas + 1;
 }
 
 /* Tarea del vigilante I2C (tecla z) */
@@ -142,7 +142,7 @@ void tarea_vigilante(void *arg)
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(VIGILANTE_MS));
-        if (E->imu.vigilante) vigilante_tanda();
+        if (E->vig.on) vigilante_tanda();
     }
 }
 

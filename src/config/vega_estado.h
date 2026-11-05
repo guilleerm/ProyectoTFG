@@ -116,17 +116,20 @@ struct vega_servo_t {
     bool        ledc_ok = false;
 };
 
-/* IMU: ultima lectura, tasa y vigilante I2C. Propietario: hw (tarea imu, bajo imu.mux). Tambien: ui (H: hz_pedida; reinicia las latencias bajo imu.mux), ensayos (z: vigilante), main (lista). */
+/* IMU: ultima lectura y tasa. Propietario: hw (tarea imu, bajo imu.mux). Tambien: ui (H: hz_pedida; reinicia las latencias bajo imu.mux), main (lista). */
 struct vega_imu_t {
     portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
     imu_est_t est;
     volatile bool lista = false;
     volatile int hz_pedida = IMU_HZ_INICIAL;
     volatile int hz_aplicada = IMU_HZ_INICIAL;
+};
 
-    volatile int      vigilante = 1;
-    volatile uint32_t vig_tandas = 0;
-    volatile uint32_t vig_0x36[2] = { 0, 0 };
+/* Vigilante I2C de los encoders (tecla z): si esta encendido y cuantas veces contesto 0x36. Propietario: hw (tarea vigilante). Tambien: ensayos (z: on). */
+struct vega_vig_t {
+    volatile int      on = 1;
+    volatile uint32_t tandas = 0;
+    volatile uint32_t resp_0x36[2] = { 0, 0 };
 };
 
 /* Tabla de correccion de los encoders y teclado USB. Escriben: hw (NVS al arrancar), calibracion (l; tarea lazo), main (teclado_ok). */
@@ -218,6 +221,7 @@ typedef struct vega_estado {
     vega_alt_t alt;
     vega_servo_t servo;
     vega_imu_t imu;
+    vega_vig_t vig;
     vega_hw_t hw;
     vega_mando_t mando;
     vega_prod_t prod;

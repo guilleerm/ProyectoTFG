@@ -558,7 +558,7 @@ static void avisos_ensayos(const aviso_t &a, const char *mot)
         break;
     case AV_VIGILANTE:
         ESP_LOGW(TAG, "vigilante I2C (0x36 cada %d s) -> %s", VIGILANTE_MS / 1000,
-                 E->imu.vigilante ? "ON" : "OFF");
+                 E->vig.on ? "ON" : "OFF");
         break;
     case AV_BLOQUEO:
         ESP_LOGW(TAG, "BLOQUEO %s EN MARCHA durante %d s: objetivo +90 grados desde %+.1f gr con el eje SUJETO. "
