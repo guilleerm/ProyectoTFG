@@ -163,6 +163,46 @@ esp_err_t grabar_tablas(void)
     return r;
 }
 
+/* Direccion del mando emparejado: la lee (true si hay una valida de 6 bytes) */
+bool nvs_mando_leer(uint8_t mac[6])
+{
+    size_t tam = 6;
+    nvs_handle_t h;
+    bool ok = false;
+    if (nvs_open(NVS_ESPACIO, NVS_READONLY, &h) == ESP_OK) {
+        ok = (nvs_get_blob(h, NVS_CLAVE_MANDO, mac, &tam) == ESP_OK && tam == 6);
+        nvs_close(h);
+    }
+    return ok;
+}
+
+/* Graba la direccion del mando (solo con los motores sin par: lo comprueba quien llama) */
+esp_err_t nvs_mando_grabar(const uint8_t mac[6])
+{
+    nvs_handle_t h;
+    esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
+    if (r == ESP_OK) {
+        r = nvs_set_blob(h, NVS_CLAVE_MANDO, mac, 6);
+        if (r == ESP_OK) r = nvs_commit(h);
+        nvs_close(h);
+    }
+    return r;
+}
+
+/* Borra la direccion del mando (no estar ya es OK) */
+esp_err_t nvs_mando_borrar(void)
+{
+    nvs_handle_t h;
+    esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
+    if (r == ESP_OK) {
+        r = nvs_erase_key(h, NVS_CLAVE_MANDO);
+        if (r == ESP_ERR_NVS_NOT_FOUND) r = ESP_OK;
+        if (r == ESP_OK) r = nvs_commit(h);
+        nvs_close(h);
+    }
+    return r;
+}
+
 /* Recibe el estado compartido (desde app_main) */
 void vega_nvs_iniciar(vega_estado_t *e)
 {

@@ -11,3 +11,6 @@ esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2]);
 esp_err_t grabar_nvs_produccion(void);
 esp_err_t borrar_nvs_produccion(void);
 esp_err_t grabar_tablas(void);
+bool nvs_mando_leer(uint8_t mac[6]);
+esp_err_t nvs_mando_grabar(const uint8_t mac[6]);
+esp_err_t nvs_mando_borrar(void);

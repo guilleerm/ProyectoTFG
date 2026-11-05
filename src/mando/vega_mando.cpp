@@ -31,6 +31,7 @@ extern "C" {
 #include "vega_estado.h"
 #include "vega_hw.h"
 #include "vega_imu.h"
+#include "vega_nvs.h"
 #include "vega_lazo.h"
 #include "vega_mando.h"
 
@@ -142,13 +143,7 @@ static void md_mac_txt(const uint8_t *m, char *b) { sprintf(b, "%02X:%02X:%02X:%
 void md_nvs_leer_mac(void)
 {
     uint8_t mac[6] = { 0 };
-    size_t tam = sizeof(mac);
-    nvs_handle_t h;
-    bool ok = false;
-    if (nvs_open(NVS_ESPACIO, NVS_READONLY, &h) == ESP_OK) {
-        ok = (nvs_get_blob(h, NVS_CLAVE_MANDO, mac, &tam) == ESP_OK && tam == sizeof(mac));
-        nvs_close(h);
-    }
+    const bool ok = nvs_mando_leer(mac);
     mando_bp32_poner_mac(mac, ok);
     char t[20];
     md_mac_txt(mac, t);
@@ -161,27 +156,14 @@ static void md_nvs_tick(void)
     if (!md_motores_sin_par()) return;
     uint8_t mac[6];
     if (mando_bp32_mac_pendiente(mac)) {
-        nvs_handle_t h;
-        esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
-        if (r == ESP_OK) {
-            r = nvs_set_blob(h, NVS_CLAVE_MANDO, mac, sizeof(mac));
-            if (r == ESP_OK) r = nvs_commit(h);
-            nvs_close(h);
-        }
+        const esp_err_t r = nvs_mando_grabar(mac);
         char t[20];
         md_mac_txt(mac, t);
         ESP_LOGW(TAG, "MANDO: %s grabado en la NVS: %s", t, esp_err_to_name(r));
         mando_bp32_mac_grabada();
     }
     if (mando_bp32_borrado_pendiente()) {
-        nvs_handle_t h;
-        esp_err_t r = nvs_open(NVS_ESPACIO, NVS_READWRITE, &h);
-        if (r == ESP_OK) {
-            r = nvs_erase_key(h, NVS_CLAVE_MANDO);
-            if (r == ESP_ERR_NVS_NOT_FOUND) r = ESP_OK;
-            if (r == ESP_OK) r = nvs_commit(h);
-            nvs_close(h);
-        }
+        const esp_err_t r = nvs_mando_borrar();
         ESP_LOGW(TAG, "MANDO: direccion borrada de la NVS: %s", esp_err_to_name(r));
         mando_bp32_borrado_hecho();
     }
