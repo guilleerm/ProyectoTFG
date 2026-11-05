@@ -27,6 +27,7 @@ extern "C" {
 #include "vega_tipos.h"
 #include "vega_estado.h"
 #include "vega_hw.h"
+#include "vega_imu.h"
 #include "vega_lazo.h"
 #include "vega_mando.h"
 #include "vega_ui.h"

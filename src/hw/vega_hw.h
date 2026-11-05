@@ -8,10 +8,6 @@
 #include "vega_estado.h"
 #include "esp_system.h"
 #include "esp_simplefoc.h"
-extern "C" {
-#include "sh2.h"
-#include "sh2_SensorValue.h"
-}
 
 class AS5600Seguro : public AS5600 {
 public:
@@ -41,13 +37,7 @@ void nvs_marcha(uint8_t v);
 esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2]);
 esp_err_t grabar_nvs_produccion(void);
 esp_err_t borrar_nvs_produccion(void);
-void eq_foto(eq_imu_t *f);
-uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora);
 esp_err_t grabar_tablas(void);
-void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent);
-void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent);
-bool imu_robot(imu_robot_t *r);
-void tarea_imu(void *arg);
 void tarea_vigilante(void *arg);
 float duty_a_us(uint32_t d);
 int servo_us_limitado(int i, int us);
