@@ -26,6 +26,9 @@ extern "C" {
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
 
+static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent);
+static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent);
+
 static eq_imu_t g_eq_imu = { 0.0f, 0.0f, 0.0f, 0, 0, false, 0, 0, 0, 0.0f, 0.0f, 0.0f };
 static float g_imu_yaw_g_rad = 0.0f;
 static float g_imu_rv_acc_rad = 0.0f;
@@ -49,7 +52,7 @@ uint32_t eq_edad_us(const eq_imu_t *f, int64_t ahora)
     return (uint32_t)e;
 }
 
-void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
+static void sh2_event_cb(void *cookie, sh2_AsyncEvent_t *pEvent)
 {
     (void)cookie;
     switch (pEvent->eventId) {
@@ -90,7 +93,7 @@ static int64_t imu_hora_muestra(const sh2_SensorEvent_t *pEvent, int64_t t_llega
 }
 
 /* Informe de la IMU: guarda vector de rotacion y giroscopo con su hora de muestra */
-void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
+static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
 {
     (void)cookie;
     sh2_SensorValue_t v;
@@ -271,6 +274,59 @@ void tarea_imu(void *arg)
         eq_foto_publicar();
         const int pedida = E->imu.hz_pedida;
         if (pedida != E->imu.hz_aplicada && !E->eq.on) imu_aplicar_tasa(pedida);
+    }
+}
+
+/* Arranque de la IMU: SPI, SH2, los dos informes y espera al primero (app_main, antes de las tareas) */
+void vega_imu_arrancar(void)
+{
+    bno08x_hal_spi_config_t cfg = {
+        .host     = IMU_SPI_HOST,
+        .sck_pin  = IMU_SCK_GPIO,
+        .miso_pin = IMU_MISO_GPIO,
+        .mosi_pin = IMU_MOSI_GPIO,
+        .cs_pin   = IMU_CS_GPIO,
+        .intn_pin = IMU_INT_GPIO,
+        .rst_pin  = IMU_RST_GPIO,
+        .clock_hz = IMU_SPI_CLOCK_HZ,
+    };
+    sh2_Hal_t *hal = bno08x_hal_spi_init(&cfg);
+    if (hal == nullptr) {
+        ESP_LOGE(TAG, "IMU: no se ha podido inicializar el bus SPI");
+    } else if (sh2_open(hal, sh2_event_cb, nullptr) != SH2_OK) {
+        ESP_LOGE(TAG, "IMU: sh2_open ha fallado: el modulo no da senales de vida");
+    } else {
+        sh2_setSensorCallback(on_sensor, nullptr);
+        sh2_SensorConfig_t rv = {};
+        rv.reportInterval_us = IMU_RV_PERIOD_US;
+        if (sh2_setSensorConfig(SH2_ROTATION_VECTOR, &rv) != SH2_OK) {
+            ESP_LOGE(TAG, "IMU: no se ha podido activar el vector de rotacion");
+        } else {
+            sh2_SensorConfig_t gy = {};
+            gy.reportInterval_us = IMU_GYRO_PERIOD_US;
+            if (sh2_setSensorConfig(SH2_GYROSCOPE_CALIBRATED, &gy) != SH2_OK) {
+                ESP_LOGE(TAG, "IMU: no se ha podido activar el giroscopo calibrado (las velocidades saldran a 0)");
+            }
+            int64_t t0 = esp_timer_get_time();
+            while (!E->imu.est.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
+                sh2_service();
+                vTaskDelay(1);
+            }
+            if (!E->imu.est.primer_informe) {
+                ESP_LOGE(TAG, "IMU: ningun informe de rotacion en %d s: el sensor no se ha activado",
+                         (int)(IMU_ESPERA_PRIMER_US / US_POR_S_ENTERO));
+            } else {
+                ESP_LOGI(TAG, "IMU: primer informe %lld ms despues de activar el sensor",
+                         (esp_timer_get_time() - t0) / 1000);
+                sh2_ProductIds_t ids;
+                if (sh2_getProdIds(&ids) == SH2_OK && ids.numEntries > 0) {
+                    ESP_LOGI(TAG, "IMU: SW v%u.%u.%u, parte 0x%08" PRIX32 ", causa de reset %u",
+                             ids.entry[0].swVersionMajor, ids.entry[0].swVersionMinor,
+                             ids.entry[0].swVersionPatch, ids.entry[0].swPartNumber, ids.entry[0].resetCause);
+                }
+                E->imu.lista = true;
+            }
+        }
     }
 }
 

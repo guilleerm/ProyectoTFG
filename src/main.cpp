@@ -31,10 +31,6 @@
 #include "esp_simplefoc.h"
 
 extern "C" {
-#include "bno08x_hal_spi.h"
-#include "sh2.h"
-#include "sh2_err.h"
-#include "sh2_SensorValue.h"
 #include "mando_bp32.h"
 }
 
@@ -180,54 +176,7 @@ extern "C" void app_main(void)
     md_nvs_leer_mac();
     ESP_LOGI(TAG, "teclado por el USB nativo: %s", E->hw.teclado_ok ? "OK" : "NO");
 
-    bno08x_hal_spi_config_t cfg = {
-        .host     = IMU_SPI_HOST,
-        .sck_pin  = IMU_SCK_GPIO,
-        .miso_pin = IMU_MISO_GPIO,
-        .mosi_pin = IMU_MOSI_GPIO,
-        .cs_pin   = IMU_CS_GPIO,
-        .intn_pin = IMU_INT_GPIO,
-        .rst_pin  = IMU_RST_GPIO,
-        .clock_hz = IMU_SPI_CLOCK_HZ,
-    };
-    sh2_Hal_t *hal = bno08x_hal_spi_init(&cfg);
-    if (hal == nullptr) {
-        ESP_LOGE(TAG, "IMU: no se ha podido inicializar el bus SPI");
-    } else if (sh2_open(hal, sh2_event_cb, nullptr) != SH2_OK) {
-        ESP_LOGE(TAG, "IMU: sh2_open ha fallado: el modulo no da senales de vida");
-    } else {
-        sh2_setSensorCallback(on_sensor, nullptr);
-        sh2_SensorConfig_t rv = {};
-        rv.reportInterval_us = IMU_RV_PERIOD_US;
-        if (sh2_setSensorConfig(SH2_ROTATION_VECTOR, &rv) != SH2_OK) {
-            ESP_LOGE(TAG, "IMU: no se ha podido activar el vector de rotacion");
-        } else {
-            sh2_SensorConfig_t gy = {};
-            gy.reportInterval_us = IMU_GYRO_PERIOD_US;
-            if (sh2_setSensorConfig(SH2_GYROSCOPE_CALIBRATED, &gy) != SH2_OK) {
-                ESP_LOGE(TAG, "IMU: no se ha podido activar el giroscopo calibrado (las velocidades saldran a 0)");
-            }
-            int64_t t0 = esp_timer_get_time();
-            while (!E->imu.est.primer_informe && (esp_timer_get_time() - t0) < IMU_ESPERA_PRIMER_US) {
-                sh2_service();
-                vTaskDelay(1);
-            }
-            if (!E->imu.est.primer_informe) {
-                ESP_LOGE(TAG, "IMU: ningun informe de rotacion en %d s: el sensor no se ha activado",
-                         (int)(IMU_ESPERA_PRIMER_US / US_POR_S_ENTERO));
-            } else {
-                ESP_LOGI(TAG, "IMU: primer informe %lld ms despues de activar el sensor",
-                         (esp_timer_get_time() - t0) / 1000);
-                sh2_ProductIds_t ids;
-                if (sh2_getProdIds(&ids) == SH2_OK && ids.numEntries > 0) {
-                    ESP_LOGI(TAG, "IMU: SW v%u.%u.%u, parte 0x%08" PRIX32 ", causa de reset %u",
-                             ids.entry[0].swVersionMajor, ids.entry[0].swVersionMinor,
-                             ids.entry[0].swVersionPatch, ids.entry[0].swPartNumber, ids.entry[0].resetCause);
-                }
-                E->imu.lista = true;
-            }
-        }
-    }
+    vega_imu_arrancar();
 
     ayuda();
     ESP_LOGW(TAG, "SEGURIDAD: ESPACIO quita el par, NO la tension. Si un motor acelera solo, algo huele, "
