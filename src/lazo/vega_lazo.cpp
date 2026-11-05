@@ -1252,8 +1252,8 @@ static void orden_eq_ganancias(orden_t o)
     if (o == ORD_EQ_KD_SUBE || o == ORD_EQ_KD_BAJA) {
         const float kv_ahora = E->eq.kd_v;
         int k = -1;
-        if (sube) { for (int j = 0; j < EQ_N_KD; j++)      if (EQ_KD[j] > kv_ahora + 1e-3f) { k = j; return; } }
-        else      { for (int j = EQ_N_KD - 1; j >= 0; j--) if (EQ_KD[j] < kv_ahora - 1e-3f) { k = j; return; } }
+        if (sube) { for (int j = 0; j < EQ_N_KD; j++)      if (EQ_KD[j] > kv_ahora + 1e-3f) { k = j; break; } }
+        else      { for (int j = EQ_N_KD - 1; j >= 0; j--) if (EQ_KD[j] < kv_ahora - 1e-3f) { k = j; break; } }
         if (k < 0) return;
         g_eq_kd_idx = k;
         E->eq.kd_v = EQ_KD[k];
