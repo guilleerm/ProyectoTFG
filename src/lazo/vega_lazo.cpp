@@ -79,7 +79,6 @@ static bool           s_eq_sesion = false;
 ConsolaUSB &lazo_consola(void) { return consola; }
 bool lazo_sesion_eq(void) { return s_eq_sesion; }
 float *lazo_base(void) { return g_base; }
-static volatile int   g_eq_kd_idx = EQ_KD_INICIAL;
 static uint32_t       s_giro_off_visto = 0;
 static int            s_giro_off = 0;
 static bool           s_giro_ini = false;
@@ -787,7 +786,7 @@ static uint8_t eq_entrar(int est, float *valor)
     {
         const int p = E->alt.post;
         if (E->alt.tabla_modo != ALT_TABLA_OFF && p >= 0 && E->alt.kd_ok[p]) E->eq.kd_v = E->alt.kd[p];
-        else                                                               E->eq.kd_v = EQ_KD[g_eq_kd_idx];
+        else                                                               E->eq.kd_v = EQ_KD[E->eq.kd_idx];
         E->alt.seg.estado = 0;
     }
     E->robot.escalon = ESCALON_CONTINUO;                        /* el techo es 2,8 V */
@@ -915,7 +914,7 @@ static void orden_eq_ganancias(orden_t o)
         if (sube) { for (int j = 0; j < EQ_N_KD; j++)      if (EQ_KD[j] > kv_ahora + 1e-3f) { k = j; break; } }
         else      { for (int j = EQ_N_KD - 1; j >= 0; j--) if (EQ_KD[j] < kv_ahora - 1e-3f) { k = j; break; } }
         if (k < 0) return;
-        g_eq_kd_idx = k;
+        E->eq.kd_idx = k;
         E->eq.kd_v = EQ_KD[k];
         const int p = E->alt.post;
         if (p >= 0 && !E->alt.rampa.activo) {

@@ -29,6 +29,7 @@ struct vega_robot_t {
 struct vega_eq_t {
     volatile int   on = 0;
     volatile int   kp_idx = EQ_KP_INICIAL;
+    volatile int   kd_idx = EQ_KD_INICIAL;
     volatile int   kv_idx = EQ_KV_INICIAL;
     volatile float th0_gr = 0.0f;           /* theta0 = punto de equilibrio (tecla e), grados */
     volatile float th0_ref = 0.0f;          /* el theta0 de la ultima e aceptada */
