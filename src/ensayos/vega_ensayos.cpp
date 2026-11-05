@@ -28,6 +28,8 @@
 #include "vega_lazo_interno.h"
 #include "vega_ensayos.h"
 
+/* Solo para las lineas de u y P, que corren en la tarea de informe; lo del lazo va por la cola de avisos */
+static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
 static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
 static BLDCMotor &motor1 = *vega_hw_motor(0);
@@ -418,4 +420,83 @@ void lazo_bloqueo(int64_t t0)
 void vega_ensayos_iniciar(vega_estado_t *e)
 {
     E = e;
+}
+
+static bool        g_cap_activa = false;
+static int64_t     g_cap_fin_us = 0;
+static uint32_t    g_cap_n = 0;
+static bool        g_cap_ini_ok = false;
+static imu_robot_t g_cap_ini;
+static float       g_cap_pico[3];
+static volatile uintptr_t s_dir_panico = 0;
+
+void ens_captura_tecla(void)
+{
+    if (g_cap_activa) { ESP_LOGW(TAG, "PRUEBA DE SIGNOS: ya hay una en marcha"); return; }
+    g_cap_ini_ok = imu_robot(&g_cap_ini);
+    g_cap_pico[0] = g_cap_pico[1] = g_cap_pico[2] = 0.0f;
+    g_cap_fin_us = esp_timer_get_time() + (int64_t)IMU_CAPTURA_MS * 1000;
+    g_cap_n++;
+    g_cap_activa = true;
+    ESP_LOGW(TAG, "PRUEBA DE SIGNOS u %" PRIu32 ": %d s de captura YA. Inclina el robot a la postura y quedate quieto "
+                  "en ella hasta que salga la linea 'IMU u %" PRIu32 "'", g_cap_n, IMU_CAPTURA_MS / 1000, g_cap_n);
+}
+
+/* Tecla u, cada tick: picos de la prueba de signos y, al acabar, la linea IMU u */
+void ens_captura_tick(const imu_robot_t &r)
+{
+    if (!g_cap_activa) return;
+
+    const float g[3] = { r.gx, r.gy, r.gz };
+    for (int k = 0; k < 3; k++) if (fabsf(g[k]) > fabsf(g_cap_pico[k])) g_cap_pico[k] = g[k];
+    if (esp_timer_get_time() < g_cap_fin_us) return;
+
+    g_cap_activa = false;
+    const imu_robot_t &a = g_cap_ini;
+    float dyaw = g_cap_ini_ok ? (r.yaw - a.yaw) : 0.0f;
+    while (dyaw > MEDIA_VUELTA_GR) dyaw -= VUELTA_GR;
+    while (dyaw < -MEDIA_VUELTA_GR) dyaw += VUELTA_GR;
+    ESP_LOGW(TAG, "IMU u %" PRIu32 " | FINAL pitch %+.1f roll %+.1f yaw %+.1f gr | CAMBIO pitch %+.1f roll %+.1f gr"
+                  " | PICO gx %+.3f gy %+.3f gz %+.3f rad/s | montaje IMU %d gr | esperado: morro abajo -> pitch + y gy +;"
+                  " ladeado a la izquierda -> roll - y gx - | CAMBIO yaw %+.1f gr yaw_g %+.1f gr | esperado (fase 18):"
+                  " girado a SU izquierda (antihorario visto desde arriba) -> yaw + y gz +",
+             g_cap_n, (double)r.pitch, (double)r.roll, (double)r.yaw,
+             g_cap_ini_ok ? (double)(r.pitch - a.pitch) : 0.0, g_cap_ini_ok ? (double)(r.roll - a.roll) : 0.0,
+             (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], (int)IMU_GIRO_MONTAJE_GRADOS,
+             (double)dyaw, g_cap_ini_ok ? (double)(r.yaw_g - a.yaw_g) : 0.0);
+}
+
+static void __attribute__((noinline)) panico_de_prueba(void)
+{
+    volatile uint32_t *const p = (volatile uint32_t *)s_dir_panico;
+    *p = 0xDEADBEEFu;
+}
+
+/* Tecla P P: panico de prueba con los motores parados */
+void ens_panico_tecla(void)
+{
+    static int64_t t_primera = 0;
+    const int est = E->robot.estado;
+    if (est == EST_LAZO || est == EST_ARRANCANDO) {
+        ESP_LOGW(TAG, "PANICO DE PRUEBA rechazado: solo con los motores DESHABILITADOS (ESPACIO primero). "
+                      "En un panico el MCPWM seguiria sacando la ultima Uq hasta el reinicio");
+        t_primera = 0;
+        return;
+    }
+    const int64_t ahora = esp_timer_get_time();
+    const int64_t dt = ahora - t_primera;
+    if (t_primera == 0 || dt < (int64_t)PANICO_SEPARACION_MS * 1000 || dt > (int64_t)PANICO_VENTANA_MS * 1000) {
+        t_primera = ahora;
+        ESP_LOGW(TAG, "PANICO DE PRUEBA: pulsa P OTRA VEZ antes de %d s para provocarlo (la placa se reiniciara)",
+                 PANICO_VENTANA_MS / 1000);
+        return;
+    }
+    for (int i = 0; i < 2; i++) { E->servo.pata[i].activo = false; E->servo.pata[i].modo = SERVO_PARADO; servo_aplicar(i); }
+    ESP_LOGE(TAG, "PANICO DE PRUEBA EN 1 s: escritura deliberada en la direccion 0 desde panico_de_prueba(). "
+                  "Tiene que salir 'Guru Meditation Error', los registros y un Backtrace que el monitor traduce a "
+                  "funcion y linea; despues, reinicio y 'reset 4 (PANIC)' en cada linea. Arranque n. %" PRIu32,
+             E->prod.arranques);
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    panico_de_prueba();
 }

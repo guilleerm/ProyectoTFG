@@ -31,6 +31,8 @@
 #include "vega_lazo_interno.h"
 #include "vega_calibracion.h"
 
+/* Solo para las lineas de la tecla 7, que corre en la tarea de informe; lo del lazo va por la cola de avisos */
+static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
 static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
 static BLDCDriver3PWM *const DRV[2] = { vega_hw_driver(0), vega_hw_driver(1) };
@@ -401,4 +403,149 @@ void orden_nvs(orden_t o, int est)
 void vega_calibracion_iniciar(vega_estado_t *e)
 {
     E = e;
+}
+
+static volatile float g_alt_T[ALT_N] = { 0.0f, 0.0f, 0.0f };     /* periodo del pendulo (s), 0 = sin medir */
+static int64_t  g_pend_t0_us = 0, g_pend_fin_us = 0, g_pend_ult_us = 0;
+static uint32_t g_pend_k = 0, g_pend_n = 0;
+static int      g_pend_post = -1;
+static float    g_pend_t[PEND_N];             /* s desde la tecla */
+static float    g_pend_gy[PEND_N];            /* rad/s */
+static float    g_pend_pitch_s = 0.0f;
+
+/* Tecla 7: captura del pendulo colgado */
+void cal_pendulo_tecla(void)
+{
+    const int est = E->robot.estado;
+    if (E->cal.pend_activa) { ESP_LOGW(TAG, "PEND 7 RECHAZADO: ya hay una captura en marcha (12 s)"); return; }
+    if (est != EST_REPOSO && est != EST_ARMADO) {
+        ESP_LOGW(TAG, "PEND 7 RECHAZADO: el pendulo va con los motores SIN par (REPOSO o ARMADO): ESPACIO primero");
+        return;
+    }
+    if (E->alt.rampa_activa || E->alt.post < 0 || !E->servo.pata[0].activo || !E->servo.pata[1].activo) {
+        ESP_LOGW(TAG, "PEND 7 RECHAZADO: las patas tienen que estar enganchadas y quietas en una postura (s, y < o >)");
+        return;
+    }
+    g_pend_k++;
+    g_pend_post = E->alt.post;
+    g_pend_n = 0;
+    g_pend_pitch_s = 0.0f;
+    g_pend_ult_us = 0;
+    g_pend_t0_us = esp_timer_get_time();
+    g_pend_fin_us = g_pend_t0_us + (int64_t)PEND_MS * 1000;
+    E->cal.pend_activa = true;
+    ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s (L %d R %d us) | %d s de captura YA: robot boca abajo cogido por las DOS "
+                  "ruedas, empuja el cuerpo unos 10 gr, SUELTALO y no lo toques hasta la linea 'PEND %" PRIu32 " |'",
+             g_pend_k, ALT_NOMBRE[g_pend_post], E->servo.pata[0].actual_us, E->servo.pata[1].actual_us, PEND_MS / 1000, g_pend_k);
+}
+
+/* Periodo del pendulo medido con 7 en la postura p (s; 0 = sin medir en este arranque) */
+float cal_pendulo_T(int p)
+{
+    return g_alt_T[p];
+}
+
+/* Cuenta los pasos por cero de gy y saca T */
+static void pend_analizar(void)
+{
+    const uint32_t n = g_pend_n;
+    static float tc[PEND_MAX_CRUCES];                 /* hora de cada paso por cero confirmado (s) */
+    static float pk[PEND_MAX_CRUCES];
+    int nc = 0, lado = 0;
+    float t_z = -1.0f, pico = 0.0f;
+    for (uint32_t j = 1; j < n && nc < PEND_MAX_CRUCES; j++) {
+        const float g0 = g_pend_gy[j - 1], g1 = g_pend_gy[j];
+        if (((g0 < 0.0f) != (g1 < 0.0f)) && g1 != g0) {
+            t_z = g_pend_t[j - 1] + (0.0f - g0) * (g_pend_t[j] - g_pend_t[j - 1]) / (g1 - g0);
+        }
+        if (fabsf(g1) > pico) pico = fabsf(g1);
+        int nuevo = lado;
+        if (g1 > PEND_HIST_RAD_S)       nuevo = +1;
+        else if (g1 < -PEND_HIST_RAD_S) nuevo = -1;
+        if (nuevo != lado) {
+            if (lado != 0 && t_z >= 0.0f) {
+                tc[nc] = t_z;
+                pk[nc] = pico;
+                nc++;
+                pico = 0.0f;
+            } else if (lado == 0) {
+                pico = fabsf(g1);
+            }
+            lado = nuevo;
+        }
+    }
+    int mejor_i0 = -1, mejor_len = 0, i0 = -1, len = 0;
+    for (int i = 1; i < nc; i++) {
+        if (pk[i] >= PEND_PICO_MIN_RAD_S) {
+            if (len == 0) i0 = i;
+            len++;
+            if (len > mejor_len) { mejor_len = len; mejor_i0 = i0; }
+        } else {
+            len = 0;
+        }
+    }
+    const int p = g_pend_post;
+    const float hz = (n > 1) ? (float)(n - 1) / (g_pend_t[n - 1] - g_pend_t[0] + 1e-6f) : 0.0f;
+    const float pitch_m = n ? g_pend_pitch_s / (float)n : 0.0f;
+    if (mejor_len > PEND_MIN_MEDIAS) { mejor_i0++; mejor_len--; }
+    if (mejor_len < PEND_MIN_MEDIAS) {
+        ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s | NO VALE: %d medias oscilaciones con pico >= %.2f rad/s seguidas "
+                      "(hacen falta %d; pasos por cero %d) | muestras %" PRIu32 " (%.0f Hz) | empujalo algo mas (~10 gr), "
+                      "sueltalo y repite 7",
+                 g_pend_k, ALT_NOMBRE[p >= 0 ? p : 1], mejor_len, (double)PEND_PICO_MIN_RAD_S, PEND_MIN_MEDIAS, nc, n,
+                 (double)hz);
+        return;
+    }
+    const int a = mejor_i0 - 1, b = mejor_i0 + mejor_len - 1;
+    const float T = 2.0f * (tc[b] - tc[a]) / (float)mejor_len;
+    float hmin = 1e9f, hmax = 0.0f;
+    for (int i = mejor_i0; i <= b; i++) {
+        const float h = tc[i] - tc[i - 1];
+        if (h < hmin) hmin = h;
+        if (h > hmax) hmax = h;
+    }
+    const float w0 = 2.0f * (float)M_PI / T;
+    const float l = EQ_G_MS2 / (w0 * w0);
+    if (p >= 0) g_alt_T[p] = T;
+    char kdtxt[120];
+    if (g_alt_T[ALT_NOMINAL] > 0.0f) {
+        for (int q = 0; q < ALT_N; q++) {
+            if (q == ALT_NOMINAL || g_alt_T[q] <= 0.0f || E->alt.kd_mano[q]) continue;
+            float kd = ALT_KD_REF * g_alt_T[q] / g_alt_T[ALT_NOMINAL];
+            if (kd < ALT_KD_MIN) kd = ALT_KD_MIN;
+            if (kd > ALT_KD_MAX) kd = ALT_KD_MAX;
+            E->alt.kd[q] = kd;
+            E->alt.kd_ok[q] = 1;
+        }
+        if (p == ALT_NOMINAL) snprintf(kdtxt, sizeof(kdtxt), "NOMINAL: Kd %.2f de referencia", (double)ALT_KD_REF);
+        else if (E->alt.kd_mano[p]) snprintf(kdtxt, sizeof(kdtxt), "Kd %s %.2f puesto a mano con d/D: no se cambia", ALT_NOMBRE[p], (double)E->alt.kd[p]);
+        else snprintf(kdtxt, sizeof(kdtxt), "Kd %s = %.2f x T / T_nominal = %.2f x %.3f / %.3f = %.2f", ALT_NOMBRE[p],
+                      (double)ALT_KD_REF, (double)ALT_KD_REF, (double)T, (double)g_alt_T[ALT_NOMINAL], (double)E->alt.kd[p]);
+    } else {
+        snprintf(kdtxt, sizeof(kdtxt), "falta T de la NOMINAL en este arranque para el Kd de %s", ALT_NOMBRE[p]);
+    }
+    ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s | medias oscilaciones %d (pasos por cero %d) | T %.3f s (media oscilacion "
+                  "%.3f..%.3f s) | omega0 %.2f rad/s | l = g/omega0^2 %.3f m | pico gy %.2f -> %.2f rad/s | pitch medio %+.1f gr "
+                  "| muestras %" PRIu32 " (%.0f Hz) | %s | diseno 1,4 Kp_min/omega0 = %.2f..%.2f (calculo)",
+             g_pend_k, ALT_NOMBRE[p >= 0 ? p : 1], mejor_len, nc, (double)T, (double)hmin, (double)hmax, (double)w0,
+             (double)l, (double)pk[mejor_i0], (double)pk[b], (double)pitch_m, n, (double)hz, kdtxt,
+             (double)(1.4f * 7.7f / w0), (double)(1.4f * 12.9f / w0));
+}
+
+/* Tecla 7, cada tick: guarda la muestra del pendulo y, al acabar, lo analiza */
+void cal_pendulo_tick(const imu_robot_t &r)
+{
+    if (E->cal.pend_activa) {
+        if (r.t_gyro_m_us != g_pend_ult_us && g_pend_n < PEND_N) {
+            g_pend_ult_us = r.t_gyro_m_us;
+            g_pend_t[g_pend_n]  = (float)(r.t_gyro_m_us - g_pend_t0_us) / US_POR_S;
+            g_pend_gy[g_pend_n] = r.gy;
+            g_pend_pitch_s += r.pitch;
+            g_pend_n++;
+        }
+        if (esp_timer_get_time() >= g_pend_fin_us) {
+            E->cal.pend_activa = false;
+            pend_analizar();
+        }
+    }
 }
