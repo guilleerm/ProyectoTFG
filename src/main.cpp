@@ -48,6 +48,7 @@ static const char *TAG = "robot";
 #include "vega_ensayos.h"
 #include "vega_hw.h"
 #include "vega_imu.h"
+#include "vega_nvs.h"
 static vega_estado_t s_estado;
 static vega_estado_t *const E = &s_estado;
 static AS5600Seguro &enc1 = *vega_hw_encoder(0);
@@ -60,6 +61,7 @@ extern "C" void app_main(void)
 {
     vega_hw_iniciar(&s_estado);
     vega_imu_iniciar(&s_estado);
+    vega_nvs_iniciar(&s_estado);
     vega_lazo_iniciar(&s_estado);
     vega_calibracion_iniciar(&s_estado);
     vega_ensayos_iniciar(&s_estado);

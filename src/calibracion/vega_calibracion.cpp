@@ -27,6 +27,7 @@
 #include "vega_estado.h"
 #include "vega_hw.h"
 #include "vega_imu.h"
+#include "vega_nvs.h"
 #include "vega_lazo_interno.h"
 #include "vega_calibracion.h"
 
