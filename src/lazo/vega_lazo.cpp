@@ -745,13 +745,13 @@ static void ley_pos_peticiones(int64_t ahora, float x_cm)
             E->eq.th0_gr = E->pos.th0_base;
         }
         E->pos.on = E->pos.pedido;
-        seg_cerrar(true, 255);
+        seg_cerrar(true, EQM_POS_CAMBIO);
         E->pos.aviso_x_cm = x_cm;
         avisar(AV_EQ_POS_MODO, -1, (uint8_t)E->pos.on, 0.0f);
     }
     if (E->pos.ref_pide != s_pos_ref_visto) {
         s_pos_ref_visto = E->pos.ref_pide;
-        seg_cerrar(true, 255);
+        seg_cerrar(true, EQM_POS_CAMBIO);
         E->pos.xref_cm = x_cm;
         E->pos.int_gr = 0.0f;
         E->pos.aviso_x_cm = x_cm;
@@ -895,7 +895,7 @@ static void ley_rumbo_peticion(int64_t ahora, float psi)
         } else if (E->giro.seg.estado == 1) {
             avisar(AV_EQ_RECHAZO, (int)E->giro.tecla, EQRZ_GIRO_SEG, 0.0f);
         } else {
-            gir_cerrar(true, 254);
+            gir_cerrar(true, EQM_GIRO_OTRA_REF);
             const int de = s_giro_off;
             s_giro_off = E->giro.off_pedido;
             const float ref_n = envolver180(s_giro_psi0 + (float)s_giro_off + s_md_psi_gr);
@@ -1381,7 +1381,7 @@ static void orden_altura(orden_t o, int est)
     }
     if (!patas_ok)                                     { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_PATAS, 0); return; }
     if (en_eq) {
-        if (ir >= 0 && (E->alt.seg.estado == 1 || E->alt.seg.estado == 2) && !E->alt.rampa.activo) alt_seg_cerrar(true, 253);
+        if (ir >= 0 && (E->alt.seg.estado == 1 || E->alt.seg.estado == 2) && !E->alt.rampa.activo) alt_seg_cerrar(true, EQM_ALT_OTRA_POSTURA);
         if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)        { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_SEG, 0); return; }
         if (E->ensayos.pulso.estado != 0 || E->giro.seg.estado == 1 || E->cal.th0_med.activo ||
             (ahora - E->eq.t0_us) < (int64_t)EQ_RAMPA_MS * 1000) {
@@ -1393,7 +1393,7 @@ static void orden_altura(orden_t o, int est)
     if (a < 0)                                         { avisar(AV_EQ_RECHAZO, tecla_c, EQRZ_ALT_TOPE, 0); return; }
     const int de = E->alt.post;
     if (en_eq) {
-        if (E->alt.seg.estado == 3) alt_seg_cerrar(true, 253);
+        if (E->alt.seg.estado == 3) alt_seg_cerrar(true, EQM_ALT_OTRA_POSTURA);
         if (E->alt.tabla_modo == ALT_TABLA_INTERP) {
             const float b = alt_base_actual();
             if (E->pos.on) { E->pos.th0_base = b; E->pos.int_gr = 0.0f; }
@@ -1411,7 +1411,7 @@ static void orden_alt_quieto(void)
     if (!(s_eq_sesion && E->eq.on))                        { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_NO_EQ, 0); return; }
     if (E->alt.rampa.activo)                                    { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_RAMPA, 0); return; }
     if (E->alt.seg.estado == 1 || E->alt.seg.estado == 2)            { avisar(AV_EQ_RECHAZO, '=', EQRZ_ALT_SEG, 0); return; }
-    if (E->alt.seg.estado == 3) alt_seg_cerrar(true, 253);
+    if (E->alt.seg.estado == 3) alt_seg_cerrar(true, EQM_ALT_OTRA_POSTURA);
     alt_seg_empezar(1, esp_timer_get_time(), E->alt.post, E->alt.post, 0.0f);
 }
 
@@ -1568,7 +1568,7 @@ static void lazo_pico(int64_t t0, int64_t t_pico_us)
             E->robot.pico_queda_s = 0;
             avisar(AV_PICO_FIN, -1, 0, 0);
         } else {
-            E->robot.pico_queda_s = (int)((queda_us + 999999) / 1000000);
+            E->robot.pico_queda_s = (int)((queda_us + US_POR_S_ENTERO - 1) / US_POR_S_ENTERO);
         }
     }
 }

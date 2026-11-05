@@ -228,11 +228,11 @@ static void md_tramo_tick(int64_t ahora, float dt)
     const float v = E->mando.v_ref, u = E->mando.u_abs, dx = fabsf(E->mando.dx_cm);
     t->dur_s = md_t_s(ahora) - t->t0_s;
     t->tope = MANDO_V_MAX_M_S;
-    if (fabsf(v) >= 0.95f * t->tope) { t->v_suma += v; t->n_v++; }
+    if (fabsf(v) >= MANDO_TRAMO_TOPE_FRAC * t->tope) { t->v_suma += v; t->n_v++; }
     t->u_suma += u;
     t->n++;
     if (u > t->u_max) t->u_max = u;
-    if (u >= 0.9f * EQ_TECHO_V) t->n_sat++;
+    if (u >= MANDO_TRAMO_SAT_FRAC * EQ_TECHO_V) t->n_sat++;
     if (dx > t->dx_max) t->dx_max = dx;
     t->psi_gr += E->mando.w_ref * dt;
     if (!en_eq) { md_tramo_cerrar(); return; }
@@ -416,7 +416,7 @@ static void md_botones(int64_t ahora, const md_stick_t &st, uint16_t b)
         const int dest = (pulsa & MB_X) ? ALT_BAJA : (pulsa & MB_Y) ? ALT_NOMINAL : ALT_ALTA;
         if (s_md != MD_QUIETO && s_md != MD_CONDUCE) {
             if (s_md != MD_MANUAL && !md_motores_sin_par()) ESP_LOGW(TAG, "MANDO altura RECHAZADO: no esta equilibrando quieto (estado %s)", MD_NOMBRE[s_md]);
-        } else if (s_md == MD_CONDUCE || ref0_desde == 0 || (ahora - ref0_desde) < 1000000) {
+        } else if (s_md == MD_CONDUCE || ref0_desde == 0 || (ahora - ref0_desde) < MANDO_ALTURA_REF0_US) {
             ESP_LOGW(TAG, "MANDO altura RECHAZADO: conduciendo (suelta el stick 1 s)");
         } else if (dest == E->alt.post) {
             ESP_LOGW(TAG, "MANDO altura: ya esta en esa postura");
@@ -478,7 +478,7 @@ void mando_tick(int64_t ahora)
     const bool erg = md_erguido(ahora, enlace, centrado, &dp, &rl, &gyg);
     if (erg) { if (erg_desde == 0) erg_desde = ahora; no_erg_desde = 0; }
     else     { erg_desde = 0; if (no_erg_desde == 0) no_erg_desde = ahora; }
-    const bool cada_s = (ahora - t_cada_s) >= 1000000;
+    const bool cada_s = (ahora - t_cada_s) >= AUTO_LINEA_CADA_US;
     if (cada_s) t_cada_s = ahora;
 
     switch (s_md) {
@@ -491,7 +491,7 @@ void mando_tick(int64_t ahora)
         }
         const int64_t queda = (int64_t)AUTO_VENTANA_MS * 1000 - (ahora - s_md_t_est);
         if (cada_s && queda > 0)
-            ESP_LOGW(TAG, "AUTO ventana: quedan %d s (tecla o BOOT = modo manual)", (int)((queda + 999999) / 1000000));
+            ESP_LOGW(TAG, "AUTO ventana: quedan %d s (tecla o BOOT = modo manual)", (int)((queda + US_POR_S_ENTERO - 1) / US_POR_S_ENTERO));
         if (queda <= 0) { s_md_tt[0] = md_t_s(ahora); md_cambiar(MD_COMPROBAR, ahora); }
         break;
     }

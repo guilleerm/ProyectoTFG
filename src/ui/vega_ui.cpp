@@ -300,7 +300,7 @@ static void resumen(const char *quien, uint32_t segundos)
              E->prod.ok ? "" : "NO VALIDOS: ", E->prod.motivo, E->prod.arranques,
              E->prod.apagado_en_marcha == 1 ? "CON EL LAZO CERRADO" : (E->prod.apagado_en_marcha == 0 ? "con los motores parados" : "desconocido"));
     ESP_LOGW(TAG, "reset %d (%s) | uptime %" PRId64 " s | ESP-IDF %s",
-             (int)motivo, nombre_reset(motivo), esp_timer_get_time() / 1000000, esp_get_idf_version());
+             (int)motivo, nombre_reset(motivo), esp_timer_get_time() / US_POR_S_ENTERO, esp_get_idf_version());
     ESP_LOGW(TAG, "comprobaciones de riel (sustituyen al osciloscopio): si el campo reset de las lineas "
                   "hubiera cambiado a 9 (BROWNOUT), el riel bajo de 2,80 V +- 0,05 V (fase 3); "
                   "pulsa m y apunta el minimo que vea el multimetro en el pin 3V3 de la ESP32");
@@ -433,7 +433,7 @@ static void imprimir_seg(void)
     portEXIT_CRITICAL(&E->sync.mux_lazo);
     char pos[144];
     texto_pos(pos, sizeof(pos), s.pos_on, s.kx, s.kxd, s.signo, E->fric.comp_on, E->fric.uf_v, E->fric.vel10);
-    const char *motivo = (s.motivo_fin == 255) ? "cambio de modo o de referencia (X o R)" : texto_eq_motivo(s.motivo_fin);
+    const char *motivo = (s.motivo_fin == EQM_POS_CAMBIO) ? "cambio de modo o de referencia (X o R)" : texto_eq_motivo(s.motivo_fin);
     if (s.tipo == 0) {
         const char *ver;
         if (s.interrumpido)                            ver = "INTERRUMPIDO: no cuenta";
@@ -937,7 +937,7 @@ static void avisos_giro(const aviso_t &a)
         else                                     snprintf(asienta, sizeof(asienta), "NO (fuera al final)");
         const bool cumple = g.t_llega_s >= 0.0f && g.t_llega_s <= 3.0f && (esc < 0.5f || sob_pc <= 10.0f);
         if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO a %.1f s (%s)", (double)g.dur_s,
-                                     g.motivo_fin == 254 ? "otra referencia" : texto_eq_motivo(g.motivo_fin));
+                                     g.motivo_fin == EQM_GIRO_OTRA_REF ? "otra referencia" : texto_eq_motivo(g.motivo_fin));
         else                snprintf(fin, sizeof(fin), "%s", cumple ? "CUMPLE" : "NO CUMPLE");
         ESP_LOGW(TAG, "EQ GIRO %" PRIu32 " | escalon %+.0f gr (desfase %+d -> %+d) | t %.1f s | fuente %s Kpsi %.1f Kr %.2f | "
                       "llega a 2 gr %s | asentado en 2 gr %s | sobrepaso %.1f gr (%.0f %%) | cruza 180 %s | e fin %+.1f gr | "
@@ -960,7 +960,7 @@ static void avisos_giro(const aviso_t &a)
         const float sost = g.dur_s - EQ_GIRO_FASE1_S;
         char fin[64];
         if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO (%s)",
-                                     g.motivo_fin == 254 ? "otra referencia" : texto_eq_motivo(g.motivo_fin));
+                                     g.motivo_fin == EQM_GIRO_OTRA_REF ? "otra referencia" : texto_eq_motivo(g.motivo_fin));
         else                snprintf(fin, sizeof(fin), "%s", g.e2_max <= 3.0f ? "CUMPLE" : "NO CUMPLE");
         ESP_LOGW(TAG, "EQ GIRO %" PRIu32 " SOSTENIDO | %.1f s de %.0f | desfase %+d gr | fuente %s Kpsi %.1f Kr %.2f | "
                       "e max %.1f rms %.2f media %+.2f gr | cruza 180 %s | pitch rms %.2f gr | sat %.1f %% presu %.1f %% | "
@@ -1039,7 +1039,7 @@ static void avisos_altura(const aviso_t &a)
         const float asienta = (g.t_fuera_s < 0.0f) ? 0.0f : g.t_fuera_s;
         char fin[72];
         if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO (%s)",
-                                     g.motivo_fin == 253 ? "otra postura" : texto_eq_motivo(g.motivo_fin));
+                                     g.motivo_fin == EQM_ALT_OTRA_POSTURA ? "otra postura" : texto_eq_motivo(g.motivo_fin));
         else snprintf(fin, sizeof(fin), "%s", (err_max <= ALT_ERR_MAX_GR && asienta <= ALT_ASIENTA_MAX_S) ? "CUMPLE" : "NO CUMPLE");
         ESP_LOGW(TAG, "EQ ALT %" PRIu32 " | %s -> %s | rampa %.2f s | t %.1f s | tabla %s | err max rampa %.2f despues %.2f gr | "
                       "asentado en %.0f gr a %.2f s | pitch %+.2f -> %+.2f gr | th0 base %+.2f -> %+.2f gr (salto %+.2f) | "
@@ -1064,7 +1064,7 @@ static void avisos_altura(const aviso_t &a)
         const float rms = sqrtf(g.e3_sum2 / n3);
         char fin[72];
         if (g.interrumpido) snprintf(fin, sizeof(fin), "INTERRUMPIDO a %.1f s (%s)", (double)g.dur_q_s,
-                                     g.motivo_fin == 253 ? "otra postura" : texto_eq_motivo(g.motivo_fin));
+                                     g.motivo_fin == EQM_ALT_OTRA_POSTURA ? "otra postura" : texto_eq_motivo(g.motivo_fin));
         else snprintf(fin, sizeof(fin), "%s", (rms <= ALT_QUIETO_RMS_GR && g.dx3_max <= ALT_QUIETO_DX_CM) ? "CUMPLE" : "NO CUMPLE");
         ESP_LOGW(TAG, "EQ ALT %" PRIu32 " QUIETO | %.1f s de %.0f | postura %s (%s) | Kd %.2f | pitch rms %.2f max %.2f gr | "
                       "dx max %.2f rms %.2f cm | roll medio %+.1f gr | sat %.1f %% | %s (rms <= %.1f gr y dx max <= %.2f cm)",
@@ -1740,7 +1740,7 @@ static void tecla_parar(void)
 /* 0/3/4/5/6: rumbo mandado respecto al de entrada */
 static void tecla_giro_rumbo(char c)
 {
-    const int off = (c == '3') ? 15 : (c == '4') ? -15 : (c == '5') ? 45 : (c == '6') ? -45 : 0;
+    const int off = (c == '3') ? GIRO_PASO_CORTO_GR : (c == '4') ? -GIRO_PASO_CORTO_GR : (c == '5') ? GIRO_PASO_LARGO_GR : (c == '6') ? -GIRO_PASO_LARGO_GR : 0;
     E->giro.tecla = c;
     if (!E->eq.on) {
         ESP_LOGW(TAG, "EQ %c RECHAZADO: el rumbo solo se manda en equilibrio (q primero); al entrar, la referencia "
@@ -1816,7 +1816,7 @@ static void tecla_alt_tabla(void)
     if (E->alt.rampa_activa) {
         ESP_LOGW(TAG, "ALT / RECHAZADO: las patas se estan moviendo; espera a la linea 'ALT llega'");
     } else {
-        E->alt.tabla_modo = (E->alt.tabla_modo + 1) % 3;
+        E->alt.tabla_modo = (E->alt.tabla_modo + 1) % ALT_N_TABLA;
         ESP_LOGW(TAG, "ALT tabla | modo %s | th0: BAJA %+.2f (%d tomas) NOMINAL %+.2f (%d) ALTA %+.2f (%d) gr | "
                       "T: BAJA %.3f NOMINAL %.3f ALTA %.3f s | Kd: BAJA %s%.2f NOMINAL %s%.2f ALTA %s%.2f",
                  ALT_TABLA_TXT[E->alt.tabla_modo], (double)E->alt.th0[0], E->alt.th0_n[0], (double)E->alt.th0[1],
@@ -1910,7 +1910,7 @@ static void tecla(char c)
     case 'P': if (E->ensayos.ok) tecla_panico(); break;
     /* Consola */
     case 'm': marca(); break;
-    case 'j': resumen("a peticion", (uint32_t)(esp_timer_get_time() / 1000000)); break;
+    case 'j': resumen("a peticion", (uint32_t)(esp_timer_get_time() / US_POR_S_ENTERO)); break;
     case 'h':
     case '?': ayuda(); break;
     case '\r':

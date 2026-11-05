@@ -149,8 +149,8 @@ extern "C" void app_main(void)
              (int)IMU_MOSI_GPIO, (int)IMU_CS_GPIO, (int)IMU_INT_GPIO, (int)IMU_RST_GPIO, IMU_HZ_ESC[IMU_HZ_INICIAL]);
     ESP_LOGW(TAG, "REPOSO: EN1 (GPIO4) y EN2 (GPIO15) SIN TOCAR hasta pulsar i; los motores giran libres a mano");
 
-    E->sync.q_orden = xQueueCreate(8, sizeof(orden_t));
-    E->sync.q_aviso = xQueueCreate(16, sizeof(aviso_t));
+    E->sync.q_orden = xQueueCreate(COLA_ORDENES_N, sizeof(orden_t));
+    E->sync.q_aviso = xQueueCreate(COLA_AVISOS_N, sizeof(aviso_t));
     if (E->sync.q_orden == NULL || E->sync.q_aviso == NULL) {
         ESP_LOGE(TAG, "no se han podido crear las colas: el programa se queda en REPOSO");
         return;
@@ -212,7 +212,7 @@ extern "C" void app_main(void)
             }
             if (!E->imu.est.primer_informe) {
                 ESP_LOGE(TAG, "IMU: ningun informe de rotacion en %d s: el sensor no se ha activado",
-                         (int)(IMU_ESPERA_PRIMER_US / 1000000));
+                         (int)(IMU_ESPERA_PRIMER_US / US_POR_S_ENTERO));
             } else {
                 ESP_LOGI(TAG, "IMU: primer informe %lld ms despues de activar el sensor",
                          (esp_timer_get_time() - t0) / 1000);

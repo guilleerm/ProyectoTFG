@@ -234,7 +234,8 @@ static constexpr auto ALT_TABLA_OFF      = 0;
 static constexpr auto ALT_TABLA_SALTO    = 1;
 static constexpr auto ALT_TABLA_INTERP   = 2;
 static constexpr auto ALT_TABLA_INICIAL  = ALT_TABLA_INTERP;  /* MEDIDO */
-static const char *const ALT_TABLA_TXT[3] = { "APAGADA", "SALTO", "INTERPOLA" };
+static constexpr auto ALT_N_TABLA        = 3;  /* modos de la tabla: APAGADA, SALTO, INTERPOLA */
+static const char *const ALT_TABLA_TXT[ALT_N_TABLA] = { "APAGADA", "SALTO", "INTERPOLA" };
 static constexpr auto ALT_KD_REF         = 3.0f;
 static constexpr auto ALT_KD_MIN         = 1.0f;
 static constexpr auto ALT_KD_MAX         = 6.0f;
@@ -326,6 +327,9 @@ static constexpr auto LIN_PASO_MS        = 4;            /* 250 x 4 ms = 1 s por
 static constexpr auto EQM_TECLA_Q        = 0;
 static constexpr auto EQM_ESPACIO        = 1;
 static constexpr auto EQM_CORTE          = 16;
+static constexpr auto EQM_POS_CAMBIO     = 255;  /* fin de EQ POS: cambio de modo o de referencia (X o R) */
+static constexpr auto EQM_GIRO_OTRA_REF  = 254;  /* fin de EQ GIRO: otra referencia de rumbo */
+static constexpr auto EQM_ALT_OTRA_POSTURA = 253;  /* fin de EQ ALT: otra postura */
 
 static constexpr auto MANDO_V_MAX_M_S       = 0.10f;
 static constexpr auto MANDO_W_MAX_GRS       = 30.0f;    /* los escalones de 30 gr llegan en 0,95-1,28 s */
@@ -411,3 +415,14 @@ static constexpr auto PITCH_CENTINELA_GR      = 999.0f;  /* valor inicial de los
 static constexpr auto AUTO_ARMAR_MAX_US       = 2000000;  /* tiempo maximo para que arme */
 static constexpr auto AUTO_ABORTADO_REPITE_US = 2000000;  /* cada cuanto se repite la linea AUTO ABORTADO */
 static constexpr auto AUTO_PARAR_ESPERA_US    = 200000;  /* en CORTADO, espera antes de parar el lazo */
+
+/* Nombres puestos en la revision 43 */
+static constexpr auto COLA_ORDENES_N        = 8;   /* huecos de la cola de ordenes (teclado y mando -> lazo) */
+static constexpr auto COLA_AVISOS_N         = 16;  /* huecos de la cola de avisos (lazo -> informe) */
+static constexpr auto US_POR_S_ENTERO       = 1000000;  /* us en un segundo, para cuentas enteras (US_POR_S es float) */
+static constexpr auto MANDO_ALTURA_REF0_US  = 1000000;  /* X/Y/B solo con el stick suelto y la referencia a 0 este tiempo */
+static constexpr auto AUTO_LINEA_CADA_US    = 1000000;  /* lineas AUTO de cada segundo */
+static constexpr auto MANDO_TRAMO_TOPE_FRAC = 0.95f;  /* v_ref a tope en un tramo: >= esta fraccion del tope */
+static constexpr auto MANDO_TRAMO_SAT_FRAC  = 0.9f;   /* |u| saturado en un tramo: >= esta fraccion del techo */
+static constexpr auto GIRO_PASO_CORTO_GR    = 15;  /* teclas 3 / 4: rumbo +-15 gr */
+static constexpr auto GIRO_PASO_LARGO_GR    = 45;  /* teclas 5 / 6: rumbo +-45 gr */

@@ -304,7 +304,7 @@ void orden_ensayo(int est)
     if (E->ensayos.en_marcha)        { avisar(AV_RECHAZO, -1, RZ_ENSAYO, 0); return; }
     if (E->ensayos.bloqueo)       { avisar(AV_RECHAZO, -1, RZ_BLOQUEO, 0); return; }
     g_ensayo_t0_us  = esp_timer_get_time();
-    E->ensayos.fin_us = g_ensayo_t0_us + (int64_t)ENSAYO_S * 1000000;
+    E->ensayos.fin_us = g_ensayo_t0_us + (int64_t)ENSAYO_S * US_POR_S_ENTERO;
     E->ensayos.en_marcha = 1;
     E->robot.obj_20 = 0;
     for (int i = 0; i < 2; i++) MOT[i]->target = lazo_base()[i];
@@ -334,7 +334,7 @@ void orden_p_vel(orden_t o, int est)
 /* Ensayo de 10 minutos: alterna el objetivo cada PASO_OBJ_S */
 void lazo_ensayo_10min(int64_t t0)
 {
-        const int fase = (int)((t0 - g_ensayo_t0_us) / ((int64_t)PASO_OBJ_S * 1000000));
+        const int fase = (int)((t0 - g_ensayo_t0_us) / ((int64_t)PASO_OBJ_S * US_POR_S_ENTERO));
         const bool alto = (fase & 1) != 0;
         for (int i = 0; i < 2; i++) {
             MOT[i]->target = lazo_base()[i] + (alto ? OBJ_AMPLITUD_RAD : 0.0f);
