@@ -43,14 +43,17 @@ static void recoger_imu(imu_est_t *d);
 static void resumen(const char *quien, uint32_t segundos);
 static char en_mandada(void);
 static void marca(void);
-static void tecla_captura(void);
-static void tecla_pendulo(void);
+static void ens_captura_tecla(void);
+static void cal_pendulo_tecla(void);
 static void pend_analizar(void);
+static void cal_pendulo_tick(const imu_robot_t &r);
+static void ens_captura_tick(const imu_robot_t &r);
+static float cal_pendulo_T(int p);
 static void imu_tick(void);
 static void eq_linea(void);
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l);
 static void __attribute__((noinline)) panico_de_prueba(void);
-static void tecla_panico(void);
+static void ens_panico_tecla(void);
 static void tecla(char c);
 static void leer_teclado(void);
 
@@ -216,7 +219,7 @@ static bool        g_cap_ini_ok = false;
 static imu_robot_t g_cap_ini;
 static float       g_cap_pico[3];
 
-static void tecla_captura(void)
+static void ens_captura_tecla(void)
 {
     if (g_cap_activa) { ESP_LOGW(TAG, "PRUEBA DE SIGNOS: ya hay una en marcha"); return; }
     g_cap_ini_ok = imu_robot(&g_cap_ini);
@@ -236,7 +239,7 @@ static float    g_pend_gy[PEND_N];            /* rad/s */
 static float    g_pend_pitch_s = 0.0f;
 
 /* Tecla 7: captura del pendulo colgado */
-static void tecla_pendulo(void)
+static void cal_pendulo_tecla(void)
 {
     const int est = E->robot.estado;
     if (E->cal.pend_activa) { ESP_LOGW(TAG, "PEND 7 RECHAZADO: ya hay una captura en marcha (12 s)"); return; }
@@ -259,6 +262,12 @@ static void tecla_pendulo(void)
     ESP_LOGW(TAG, "PEND %" PRIu32 " | postura %s (L %d R %d us) | %d s de captura YA: robot boca abajo cogido por las DOS "
                   "ruedas, empuja el cuerpo unos 10 gr, SUELTALO y no lo toques hasta la linea 'PEND %" PRIu32 " |'",
              g_pend_k, ALT_NOMBRE[g_pend_post], E->servo.pata[0].actual_us, E->servo.pata[1].actual_us, PEND_MS / 1000, g_pend_k);
+}
+
+/* Periodo del pendulo medido con 7 en la postura p (s; 0 = sin medir en este arranque) */
+static float cal_pendulo_T(int p)
+{
+    return g_alt_T[p];
 }
 
 /* Cuenta los pasos por cero de gy y saca T */
@@ -348,13 +357,9 @@ static void pend_analizar(void)
              (double)(1.4f * 7.7f / w0), (double)(1.4f * 12.9f / w0));
 }
 
-/* Cada tick: capturas u y 7 */
-static void imu_tick(void)
+/* Tecla 7, cada tick: guarda la muestra del pendulo y, al acabar, lo analiza */
+static void cal_pendulo_tick(const imu_robot_t &r)
 {
-    imu_robot_t r;
-    if (!imu_robot(&r)) return;
-    if (r.pitch < g_pitch_min) g_pitch_min = r.pitch;
-    if (r.pitch > g_pitch_max) g_pitch_max = r.pitch;
     if (E->cal.pend_activa) {
         if (r.t_gyro_m_us != g_pend_ult_us && g_pend_n < PEND_N) {
             g_pend_ult_us = r.t_gyro_m_us;
@@ -368,6 +373,11 @@ static void imu_tick(void)
             pend_analizar();
         }
     }
+}
+
+/* Tecla u, cada tick: picos de la prueba de signos y, al acabar, la linea IMU u */
+static void ens_captura_tick(const imu_robot_t &r)
+{
     if (!g_cap_activa) return;
 
     const float g[3] = { r.gx, r.gy, r.gz };
@@ -387,6 +397,17 @@ static void imu_tick(void)
              g_cap_ini_ok ? (double)(r.pitch - a.pitch) : 0.0, g_cap_ini_ok ? (double)(r.roll - a.roll) : 0.0,
              (double)g_cap_pico[0], (double)g_cap_pico[1], (double)g_cap_pico[2], (int)IMU_GIRO_MONTAJE_GRADOS,
              (double)dyaw, g_cap_ini_ok ? (double)(r.yaw_g - a.yaw_g) : 0.0);
+}
+
+/* Cada tick: capturas u y 7 */
+static void imu_tick(void)
+{
+    imu_robot_t r;
+    if (!imu_robot(&r)) return;
+    if (r.pitch < g_pitch_min) g_pitch_min = r.pitch;
+    if (r.pitch > g_pitch_max) g_pitch_max = r.pitch;
+    cal_pendulo_tick(r);
+    ens_captura_tick(r);
 }
 
 /* Linea EQ: cada 100 ms mientras la ley manda */
@@ -574,7 +595,7 @@ static void __attribute__((noinline)) panico_de_prueba(void)
 }
 
 /* Tecla P P: panico de prueba con los motores parados */
-static void tecla_panico(void)
+static void ens_panico_tecla(void)
 {
     static int64_t t_primera = 0;
     const int est = E->robot.estado;
@@ -851,8 +872,8 @@ static void tecla_alt_tabla(void)
         ESP_LOGW(TAG, "ALT tabla | modo %s | th0: BAJA %+.2f (%d tomas) NOMINAL %+.2f (%d) ALTA %+.2f (%d) gr | "
                       "T: BAJA %.3f NOMINAL %.3f ALTA %.3f s | Kd: BAJA %s%.2f NOMINAL %s%.2f ALTA %s%.2f",
                  ALT_TABLA_TXT[E->alt.tabla_modo], (double)E->alt.th0[0], E->alt.th0_n[0], (double)E->alt.th0[1],
-                 E->alt.th0_n[1], (double)E->alt.th0[2], E->alt.th0_n[2], (double)g_alt_T[0], (double)g_alt_T[1],
-                 (double)g_alt_T[2], E->alt.kd_ok[0] ? "" : "(sin) ", (double)E->alt.kd[0],
+                 E->alt.th0_n[1], (double)E->alt.th0[2], E->alt.th0_n[2], (double)cal_pendulo_T(0), (double)cal_pendulo_T(1),
+                 (double)cal_pendulo_T(2), E->alt.kd_ok[0] ? "" : "(sin) ", (double)E->alt.kd[0],
                  E->alt.kd_ok[1] ? "" : "(sin) ", (double)E->alt.kd[1], E->alt.kd_ok[2] ? "" : "(sin) ", (double)E->alt.kd[2]);
     }
 }
@@ -923,7 +944,7 @@ static void tecla(char c)
     case 'L': enviar(ORD_GRABAR_TABLA); break;
     case 'r': enviar(ORD_EQ_SIGNOS); break;
     case 'e': enviar(ORD_EQ_TH0); break;
-    case '7': if (E->ensayos.ok) tecla_pendulo(); break;
+    case '7': if (E->ensayos.ok) cal_pendulo_tecla(); break;
     /* Ensayos de banco */
     case 'a': enviar(ORD_OBJ); break;
     case '+': enviar(ORD_SUBIR); break;
@@ -937,8 +958,8 @@ static void tecla(char c)
     case 'U': tecla_pulso_amplitud(); break;
     case 'Z': tecla_arr_rueda(); break;
     case 'M': enviar(ORD_ARR); break;
-    case 'u': if (E->ensayos.ok) tecla_captura(); break;
-    case 'P': if (E->ensayos.ok) tecla_panico(); break;
+    case 'u': if (E->ensayos.ok) ens_captura_tecla(); break;
+    case 'P': if (E->ensayos.ok) ens_panico_tecla(); break;
     /* Consola */
     case 'm': marca(); break;
     case 'j': resumen("a peticion", (uint32_t)(esp_timer_get_time() / US_POR_S_ENTERO)); break;
