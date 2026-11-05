@@ -705,9 +705,9 @@ float bat_volts(bat_lectura_t *l)
 void preparar_vigilante(void)
 {
     for (int b = 0; b < 2; b++) {
-        const i2c_port_t puerto = (b == 0) ? I2C_NUM_0 : I2C_NUM_1;
-        const gpio_num_t scl = (b == 0) ? GPIO_NUM_41 : GPIO_NUM_39;
-        const gpio_num_t sda = (b == 0) ? GPIO_NUM_42 : GPIO_NUM_40;
+        const i2c_port_t puerto = ENC_PINES[b].puerto;
+        const gpio_num_t scl = ENC_PINES[b].scl;
+        const gpio_num_t sda = ENC_PINES[b].sda;
         i2c_config_t conf = {};
         conf.mode = I2C_MODE_MASTER;
         conf.sda_io_num = sda;
