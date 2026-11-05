@@ -553,8 +553,7 @@ static void tecla_fric_vel(void)
 static void tecla_parar(void)
 {
     if (E->robot.estado != EST_REPOSO) {
-        gpio_set_level((gpio_num_t)FOC[0].en, 0);
-        gpio_set_level((gpio_num_t)FOC[1].en, 0);
+        hw_quitar_en();
     }
     enviar(ORD_PARAR);
 }

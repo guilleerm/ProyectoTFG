@@ -42,3 +42,4 @@ void servo_control_tick(void);
 bool adc_init(void);
 float bat_volts(bat_lectura_t *l);
 void preparar_vigilante(void);
+void hw_quitar_en(void);

@@ -190,8 +190,7 @@ static void md_nvs_tick(void)
 extern "C" void mando_matar(void)
 {
     if (E->robot.estado != EST_REPOSO) {
-        gpio_set_level((gpio_num_t)FOC[0].en, 0);
-        gpio_set_level((gpio_num_t)FOC[1].en, 0);
+        hw_quitar_en();
     }
     const orden_t o = ORD_PARAR;
     (void)xQueueSend(E->sync.q_orden, &o, 0);

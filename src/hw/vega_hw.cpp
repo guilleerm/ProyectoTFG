@@ -332,3 +332,10 @@ void vega_hw_iniciar(vega_estado_t *e)
 {
     E = e;
 }
+
+/* EN de FOC1 y FOC2 a 0: los drivers dejan de dar par al momento (ESPACIO, LB+RB y el perro) */
+void hw_quitar_en(void)
+{
+    gpio_set_level((gpio_num_t)FOC[0].en, 0);
+    gpio_set_level((gpio_num_t)FOC[1].en, 0);
+}

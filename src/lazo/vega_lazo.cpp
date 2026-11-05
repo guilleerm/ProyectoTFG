@@ -1366,8 +1366,7 @@ void tarea_perro(void *arg)
         const int64_t ahora = esp_timer_get_time();
         if (p != ult || !E->eq.on) { ult = p; t_cambio = ahora; continue; }
         if (ahora - t_cambio >= (int64_t)EQ_PERRO_MS * 1000) {
-            gpio_set_level((gpio_num_t)FOC[0].en, 0);
-            gpio_set_level((gpio_num_t)FOC[1].en, 0);
+            hw_quitar_en();
             E->eq.on = 0;
             g_perro_pend = 1;
             E->robot.perro_disparos = E->robot.perro_disparos + 1;
