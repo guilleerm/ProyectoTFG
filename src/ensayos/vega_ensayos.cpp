@@ -19,15 +19,11 @@
 #include "freertos/task.h"
 #include "i2c_bus.h"
 #include "esp_simplefoc.h"
-extern "C" {
-#include "mando_bp32.h"
-}
 
 #include "vega_config.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
 #include "vega_hw.h"
-#include "vega_lazo.h"
 #include "vega_lazo_interno.h"
 #include "vega_ensayos.h"
 

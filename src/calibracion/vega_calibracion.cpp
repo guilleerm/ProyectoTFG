@@ -21,15 +21,11 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_simplefoc.h"
-extern "C" {
-#include "mando_bp32.h"
-}
 
 #include "vega_config.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
 #include "vega_hw.h"
-#include "vega_lazo.h"
 #include "vega_lazo_interno.h"
 #include "vega_calibracion.h"
 
