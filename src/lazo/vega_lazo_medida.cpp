@@ -295,7 +295,7 @@ void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
     if (v->n == 0 || p->ug > v->ug_max) v->ug_max = p->ug;
     v->n++;
     v->err_sum += p->err_gr;  v->err_sum2 += p->err_gr * p->err_gr;
-    v->gy_sum  += p->gy;      v->gy_sum2  += p->gy * p->gy;
+    v->gy_sum  += p->gy;
     v->u_sum   += p->u;       v->u_sum2   += p->u * p->u;
     if (p->sat)   v->n_sat++;
     if (p->cruce) v->cruces++;

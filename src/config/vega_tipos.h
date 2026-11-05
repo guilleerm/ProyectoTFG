@@ -176,7 +176,6 @@ typedef struct {
     float    qw, qi, qj, qk;
     float    gx, gy, gz;        /* giroscopo calibrado, rad/s */
     uint32_t gyro_total;
-    bool     hay_gyro;
     int64_t  t_rv_us;
     int64_t  t_gyro_us;
     int64_t  t_rv_m_us;
@@ -188,7 +187,6 @@ typedef struct {
 } imu_est_t;
 
 typedef struct {
-    float v;            /* tension de bateria en V, o NAN si saturada/error */
     int   mv_pin;
     int   raw_medio, raw_min, raw_max;
     int   n_ok;
@@ -298,7 +296,7 @@ typedef struct {
 typedef struct {
     uint32_t n;
     float    err_min, err_max, err_sum, err_sum2;  /* pitch - theta0 (grados) */
-    float    gy_min, gy_max, gy_sum, gy_sum2;      /* rad/s */
+    float    gy_min, gy_max, gy_sum;               /* rad/s */
     float    u_min, u_max, u_sum, u_sum2;          /* u ya recortado (V) */
     uint32_t n_sat;                                /* pasadas con |u_avance| >= 0,98 x 2,8 V */
     float    ws_sum;                               /* rueda respecto al suelo (rad/s) */
@@ -329,7 +327,7 @@ typedef struct {
     float   dur_s;
     float   kp, kd, kv, th0;
     int     pos_on, pos_signo;
-    float   pos_kx, pos_kxd, pos_th0_base;
+    float   pos_kx, pos_kxd;
     int     comp_on, vel10;
     float   uf;
     int     giro_on, giro_fuente;

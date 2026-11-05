@@ -106,7 +106,6 @@ static void on_sensor(void *cookie, sh2_SensorEvent_t *pEvent)
         E->imu.est.gy = v.un.gyroscope.y;
         E->imu.est.gz = v.un.gyroscope.z;
         E->imu.est.gyro_total++;
-        E->imu.est.hay_gyro = true;
         E->imu.est.t_gyro_us = t;
         E->imu.est.t_gyro_m_us = imu_hora_muestra(pEvent, t);
         {

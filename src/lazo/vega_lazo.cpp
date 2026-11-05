@@ -330,7 +330,6 @@ static void eq_cerrar(uint8_t motivo)
     E->medida.eq_fin.pos_signo = E->pos.signo;
     E->medida.eq_fin.pos_kx = EQ_KX[E->pos.kx_idx];
     E->medida.eq_fin.pos_kxd = pos_kxd_actual();
-    E->medida.eq_fin.pos_th0_base = E->pos.th0_base;
     E->medida.eq_fin.comp_on = E->fric.comp_on;
     E->medida.eq_fin.uf      = E->fric.uf_v;
     E->medida.eq_fin.vel10   = E->fric.vel10;
