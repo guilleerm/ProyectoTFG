@@ -5,7 +5,7 @@
 #include "vega_config.h"
 #include "vega_tipos.h"
 
-/* Sincronizacion entre tareas: colas de ordenes y avisos y el cerrojo del lazo */
+/* Sincronizacion entre tareas: colas de ordenes y avisos y el cerrojo del lazo. Escribe: main (arranque). */
 struct vega_sync_t {
     QueueHandle_t q_orden = NULL;
     QueueHandle_t q_aviso = NULL;
@@ -13,7 +13,7 @@ struct vega_sync_t {
     portMUX_TYPE mux_lazo = portMUX_INITIALIZER_UNLOCKED;
 };
 
-/* Estado de los motores: modo, escalon de tension, periodo del lazo, ganancia P, cortes */
+/* Estado de los motores: modo, escalon de tension, periodo del lazo, ganancia P, cortes. Propietario: lazo (tarea lazo, con calibracion y ensayos); perro: perro_disparos. */
 struct vega_robot_t {
     volatile int  estado = EST_REPOSO;
     volatile int  escalon = ESCALON_ARRANQUE;
@@ -25,7 +25,7 @@ struct vega_robot_t {
     volatile uint32_t perro_disparos = 0;
 };
 
-/* Ley de equilibrio: si manda, ganancias en vigor, theta0, signos de las ruedas */
+/* Ley de equilibrio: si manda, ganancias en vigor, theta0, signos de las ruedas. Propietario: lazo. Tambien: calibracion (r, e; tarea lazo), mando (th0 de la tabla en PREPARAR, motores sin par; tarea informe), ui (trim_idx, tecla A; tarea informe), perro (on = 0). */
 struct vega_eq_t {
     volatile int   on = 0;
     volatile int   kp_idx = EQ_KP_INICIAL;
@@ -39,7 +39,7 @@ struct vega_eq_t {
     volatile int64_t t0_us = 0;
 };
 
-/* Compensacion de friccion de las ruedas */
+/* Compensacion de friccion de las ruedas. La LEE el lazo; la escriben ui (O, 8/9, W; tarea informe) y ensayos (U_f de la serie ARR; tarea lazo). */
 struct vega_fric_t {
     volatile int   comp_on = 1;
     volatile float uf_v = F17_UF_INICIAL_V;   /* U_f (V): 8 / 9, o la fija una serie ARR de LAS DOS */
@@ -47,7 +47,7 @@ struct vega_fric_t {
     volatile int   uf_auto = 0;
 };
 
-/* Termino de posicion (quedarse quieto) y su seguimiento EQ POS */
+/* Termino de posicion (quedarse quieto) y su seguimiento EQ POS. Propietario: lazo. Tambien: ui pide (X K J B S R E: pedido, kx_idx, kxd_idx, signo, ref_pide, esc_pide; tarea informe). */
 struct vega_pos_t {
     volatile int   pedido = 1;
     volatile int   on = 0;
@@ -65,7 +65,7 @@ struct vega_pos_t {
     eq_seg_t seg;
 };
 
-/* Seguidor de rumbo y sus seguimientos EQ GIRO */
+/* Seguidor de rumbo y sus seguimientos EQ GIRO. Propietario: lazo. Tambien: ui pide (G C V . , I 0-6: on, kpsi_idx, kr_idx, fuente, off_pedido, off_pide, tecla; tarea informe). */
 struct vega_giro_t {
     volatile bool  on = true;
     volatile int   kpsi_idx = EQ_KPSI_INICIAL;
@@ -83,7 +83,7 @@ struct vega_giro_t {
     gir_t seg_sos;
 };
 
-/* Altura: rampa de las patas, postura, theta0 y Kd por postura, seguimiento EQ ALT */
+/* Altura: rampa de las patas, postura, theta0 y Kd por postura, seguimiento EQ ALT. Propietario: lazo. Tambien: ui (* y /: rampa_idx, tabla_modo; 7: kd, kd_ok; tarea informe), calibracion (e_post). */
 struct vega_alt_t {
     alt_rampa_t rampa;
     volatile int   rampa_activa = 0;
@@ -109,13 +109,13 @@ struct vega_alt_t {
     volatile int av_kd_ok = 0;
 };
 
-/* Los dos servos de las patas */
+/* Los dos servos de las patas. Propietario: hw (tick de 10 ms; tarea informe). Tambien: lazo (s, v, w, rampa de altura), ui (panico P), main (ledc_ok). Sin cerrojo: ver 43 H16. */
 struct vega_servo_t {
     servo_est_t pata[2];       /* lo ESCRIBE el lazo (ordenes) y lo lee/escribe el tick de control */
     bool        ledc_ok = false;
 };
 
-/* IMU: ultima lectura, tasa y vigilante I2C */
+/* IMU: ultima lectura, tasa y vigilante I2C. Propietario: hw (tarea imu, bajo imu.mux). Tambien: ui (H: hz_pedida; reinicia las latencias bajo imu.mux), ensayos (z: vigilante), main (lista). */
 struct vega_imu_t {
     portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
     imu_est_t est;
@@ -128,7 +128,7 @@ struct vega_imu_t {
     volatile uint32_t vig_0x36[2] = { 0, 0 };
 };
 
-/* Tabla de correccion de los encoders y teclado USB */
+/* Tabla de correccion de los encoders y teclado USB. Escriben: hw (NVS al arrancar), calibracion (l; tarea lazo), main (teclado_ok). */
 struct vega_hw_t {
     float         lut[2][LUT_N];        /* error (rad) en el centro de cada trozo */
     volatile bool lut_on[2] = { false, false };
@@ -137,7 +137,7 @@ struct vega_hw_t {
     bool     teclado_ok = false;
 };
 
-/* Lo que pide el mando (velocidad, giro) y lo que aplica el lazo */
+/* Lo que pide el mando (velocidad, giro) y lo que aplica el lazo. Propietario: mando (tarea informe). Tambien: lazo (v_ref, w_ref, dx_cm, epsi_gr, u_abs), main (anomalos, ble_on, t_app_fin). */
 struct vega_mando_t {
     volatile bool  modo = false;
     volatile float v_obj = 0.0f;     /* m/s que pide el stick (zona muerta y tope ya puestos) */
@@ -153,7 +153,7 @@ struct vega_mando_t {
     uint32_t anomalos = 0;
 };
 
-/* Datos de produccion: ceros de initFOC en RAM y en la NVS, contadores de arranque */
+/* Datos de produccion: ceros de initFOC en RAM y en la NVS, contadores de arranque. Propietario: hw (NVS). Tambien: lazo (datos[], al arrancar con g). */
 struct vega_prod_t {
     prod_t datos[2] = { { 0, 0, 0, 0, 0.0f }, { 0, 0, 0, 0, 0.0f } };
 
@@ -164,7 +164,7 @@ struct vega_prod_t {
     int               apagado_en_marcha = -1;
 };
 
-/* Calibraciones (teclas c, x, l, r, e, 7): lo que miden */
+/* Calibraciones (teclas c, x, l, r, e, 7): lo que miden. Propietario: calibracion (tarea lazo). Tambien: ui (pend_activa, tecla 7; tarea informe). */
 struct vega_cal_t {
     volatile int dir_r[2] = { EQ_SIGNO_DIR_INICIAL[0], EQ_SIGNO_DIR_INICIAL[1] };  /* sentido de cada encoder visto en la medida r */
     cal_t initfoc[2] = { { 0, 0, 0, 0.0f, 0 }, { 0, 0, 0, 0.0f, 0 } };
@@ -177,7 +177,7 @@ struct vega_cal_t {
     float LUTM_VUELTA[2] = { 0, 0 }; /* recorrido del encoder en la ida (rad) */
 };
 
-/* Ensayos de banco: arranque Z/M, pulso T, bloqueo, ensayo de 10 min; ok = modo MANUAL */
+/* Ensayos de banco: arranque Z/M, pulso T, bloqueo, ensayo de 10 min; ok = modo MANUAL. Propietario: ensayos (tarea lazo). Tambien: lazo (los cortes cierran pulso y bloqueo), mando (ok), ui (U: pulso_idx, Z: arr_obj). */
 struct vega_ensayos_t {
     volatile int  en_marcha = 0;
     volatile int64_t fin_us = 0;
@@ -191,7 +191,7 @@ struct vega_ensayos_t {
     volatile int pulso_idx = EQ_PULSO_INICIAL;
 };
 
-/* Medidas de carga y de las sesiones de equilibrio (lineas A, EQ, EQ FIN) */
+/* Medidas de carga y de las sesiones de equilibrio (lineas A, EQ, EQ FIN). Propietario: lazo. Tambien: ui (pone a cero las ventanas al leerlas, bajo mux_lazo). */
 struct vega_medida_t {
     vent_t vent;
     acum_t periodos[N_PERIODOS] = {
@@ -206,7 +206,7 @@ struct vega_medida_t {
     eqfin_t eq_fin;
 };
 
-/* EL ESTADO COMPARTIDO entre modulos: una instancia (s_estado, en main.cpp), un grupo por subsistema */
+/* EL ESTADO COMPARTIDO entre modulos: una instancia (s_estado, en main.cpp), un grupo por subsistema. Quien escribe cada campo: _NOTAS_ASISTENTE/auditoria_revision43/R1. */
 typedef struct vega_estado {
     vega_sync_t sync;
     vega_robot_t robot;
