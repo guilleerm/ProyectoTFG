@@ -1221,7 +1221,6 @@ static void arrancar_produccion(void)
     }
 }
 
-/* Ejecuta una orden del teclado o del mando (en la tarea del lazo) */
 /* Ordenes del programa final (mando y arranque autonomo): las unicas que valen fuera de MANUAL */
 static bool orden_del_final(orden_t o)
 {
@@ -1436,6 +1435,7 @@ static void orden_parar(int est)
     avisar(AV_PARA, -1, 0, 0);
 }
 
+/* Ejecuta una orden del teclado o del mando (en la tarea del lazo) */
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = E->robot.estado;

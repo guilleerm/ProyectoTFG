@@ -47,7 +47,7 @@ bool mando_bp32_mac_pendiente(uint8_t mac[6]);
 void mando_bp32_mac_grabada(void);
 bool mando_bp32_borrado_pendiente(void);
 void mando_bp32_borrado_hecho(void);
-/* Eventos para la consola (los imprime main.cpp desde la tarea de informe) */
+/* Eventos para la consola (los imprime vega_mando, md_eventos, desde la tarea de informe) */
 enum { ME_NADA = 0, ME_CONECTADO, ME_DESCONECTADO, ME_EMPAREJADO, ME_EMPAREJAR_ABRE, ME_EMPAREJAR_NADIE,
        ME_OLVIDADO, ME_RECHAZADO };
 int mando_bp32_evento(uint8_t mac[6]);
