@@ -1,12 +1,7 @@
 #pragma once
-/* VEGA: todos los numeros del programa (pines, tensiones, ganancias, posturas, cortes, tareas). */
+/* VEGA: los numeros del programa (tensiones, ganancias, posturas, cortes, tiempos, tareas). Los pines, en vega_pines.h. */
 #include <math.h>
 #include <stdint.h>
-#include "driver/gpio.h"
-#include "hal/i2c_types.h"
-#include "driver/ledc.h"
-#include "driver/spi_common.h"
-#include "hal/adc_types.h"
 #include "freertos/FreeRTOS.h"
 
 static constexpr auto PARES_POLOS        = 11;
@@ -66,10 +61,7 @@ static constexpr auto PERIODO_INICIAL    = 2;            /* 3 ms: decision */
 static constexpr auto MARGEN_CABE        = 0.8f;
 
 static constexpr auto SERVO_FREQ_HZ      = 300;          /* datasheet DS3218MG 4-6: 50-330 Hz */
-static constexpr auto SERVO_RES          = LEDC_TIMER_14_BIT;
 static constexpr auto SERVO_CUENTAS      = 16384.0f;
-static constexpr auto SERVO_TIMER        = LEDC_TIMER_2;
-static constexpr auto SERVO_MODO         = LEDC_LOW_SPEED_MODE;
 static constexpr auto SERVO_PERIODO_US   = (1000000.0f / SERVO_FREQ_HZ);
 static constexpr auto RAMPA_US_TICK      = 5;            /* barrido lento: 5 us por tick de 10 ms = 500 us/s */
 static constexpr auto CONTROL_MS         = 10;
@@ -87,14 +79,6 @@ static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
 static constexpr auto IMU_GIRO_MONTAJE_GRADOS  = (-90);
 static constexpr auto IMU_GYRO_PERIOD_US = (10000);     /* giroscopo calibrado a 100 Hz */
 static constexpr auto IMU_CAPTURA_MS   = 3000;
-static constexpr auto IMU_SPI_HOST     = SPI2_HOST;
-static constexpr auto IMU_SCK_GPIO     = GPIO_NUM_12;
-static constexpr auto IMU_MISO_GPIO    = GPIO_NUM_11;
-static constexpr auto IMU_MOSI_GPIO    = GPIO_NUM_13;
-static constexpr auto IMU_CS_GPIO      = GPIO_NUM_10;
-static constexpr auto IMU_INT_GPIO     = GPIO_NUM_14;
-static constexpr auto IMU_RST_GPIO     = GPIO_NUM_9;
-static constexpr auto IMU_SPI_CLOCK_HZ = (3000 * 1000);
 static constexpr auto IMU_RV_PERIOD_US = (10000);       /* vector de rotacion a 100 Hz */
 /* Tasas de la IMU seleccionables con H (Hz) */
 static const int IMU_HZ_ESC[] = { 100, 200, 400 };
@@ -104,8 +88,6 @@ static constexpr auto IMU_EDAD_MUESTRA_MAX_US = 200000;
 static constexpr auto IMU_ESPERA_PRIMER_US = (5000000); /* 5 s para el primer informe */
 
 static constexpr auto BAT_RATIO       = 4.0215f;
-static constexpr auto BAT_CH          = ADC_CHANNEL_0;
-static constexpr auto BAT_ATTEN       = ADC_ATTEN_DB_12;
 static constexpr auto ADC_MUESTRAS    = 32;
 static constexpr auto ADC_RAW_MAX     = 4095;
 static constexpr auto ADC_TECHO_MV    = 3100;
@@ -283,40 +265,6 @@ static constexpr auto EQ_PULSO_BA_MAX    = 0.5f;         /* criterio de la B/A <
 
 static constexpr auto LUT_N              = 64;
 
-/* Drivers, motores y encoders */
-typedef struct {
-    const char *nombre;
-    int in1, in2, in3, en;
-    int grupo_mcpwm;
-} foc_def_t;
-
-static const foc_def_t FOC[2] = {
-    { "FOC1",  7,  6,  5,  4, 0 },
-    { "FOC2", 18, 17, 16, 15, 1 },
-};
-
-/* Encoder AS5600 de cada motor: bus I2C y pines */
-typedef struct {
-    i2c_port_t puerto;
-    gpio_num_t scl, sda;
-} enc_def_t;
-
-static const enc_def_t ENC_PINES[2] = {
-    { I2C_NUM_0, GPIO_NUM_41, GPIO_NUM_42 },
-    { I2C_NUM_1, GPIO_NUM_39, GPIO_NUM_40 },
-};
-
-/* Servos */
-typedef struct {
-    const char     *nombre;
-    int             gpio;
-    ledc_channel_t  canal;
-} servo_def_t;
-
-static const servo_def_t SERVO[2] = {
-    { "S1", 47, LEDC_CHANNEL_2 },
-    { "S2", 48, LEDC_CHANNEL_3 },
-};
 static const char *const NOMBRE_ESTADO[] = { "REPOSO", "ARMADO", "ARRANCANDO", "LAZO", "CALIBRANDO" };
 static constexpr auto ESPERA_CAL_MS      = 3000;
 
@@ -370,7 +318,6 @@ static constexpr auto MANDO_QQ_MS            = 1000;
 static constexpr auto MANDO_STICK_LINEA_MS   = 500;
 static constexpr auto MANDO_TRAMO_FIN_MS     = 2000;
 static constexpr auto MANDO_N_TRAMOS         = 16;
-static constexpr auto BOOT_GPIO              = GPIO_NUM_0;
 static constexpr auto NVS_CLAVE_MANDO        = "mando_mac";  /* direccion del mando emparejado (6 bytes) */
 
 static constexpr auto RTC_MAGIA_MANDO = 0x56454741u;

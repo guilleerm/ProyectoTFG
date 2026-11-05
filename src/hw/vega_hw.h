@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "vega_config.h"
+#include "vega_pines.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
 #include "esp_system.h"
