@@ -85,6 +85,23 @@ static md_tramo_t s_tramo;
 static bool s_tramo_abierto = false;
 static int64_t s_tramo_cero_desde = 0;
 
+/* Estado de la maquina del mando que antes vivia en static locales de funcion (mismo valor inicial, una sola instancia) */
+static int64_t  s_md_t_q = 0;               /* mando_filtrar_tecla: hora de la primera Q */
+static uint32_t s_md_matar_visto = 0;       /* md_matar_tick: ultimo LB+RB atendido */
+static bool     s_md_enlace_prev = false;   /* md_leer_stick: enlace en la vuelta anterior */
+static uint16_t s_md_b_prev = 0;            /* md_botones: botones en la vuelta anterior */
+static int64_t  s_md_t_stick = 0;           /* md_botones: ultima linea del stick */
+static int64_t  s_md_ref0_desde = 0;        /* md_botones: desde cuando las referencias valen 0 */
+static int64_t  s_md_boot_desde = 0;        /* md_boot: desde cuando esta pulsado BOOT */
+static bool     s_md_boot_hecho = false;    /* md_boot: ya se atendio esta pulsacion */
+static int64_t  s_md_t_prev = 0;            /* mando_tick: hora de la vuelta anterior */
+static int64_t  s_md_erg_desde = 0, s_md_no_erg_desde = 0;   /* mando_tick: desde cuando esta (o no) erguido */
+static int64_t  s_md_q_t = 0;               /* MD_ENTRAR: hora de la q mandada */
+static int64_t  s_md_t_cada_s = 0;          /* mando_tick: ultima linea de cada segundo */
+static int64_t  s_md_a_desde = 0;           /* MD_ESPERA y MD_CORTADO: desde cuando se mantiene A */
+static int      s_md_prep_paso = 0;         /* MD_PREPARAR: paso (0 armar, 1 patas, 2 esperar) */
+static int64_t  s_md_t_paso = 0;            /* MD_PREPARAR: hora del paso */
+
 /* Segundos desde t */
 static float md_t_s(int64_t t) { return (float)t / US_POR_S; }
 
@@ -264,14 +281,13 @@ bool mando_filtrar_tecla(char c, int64_t ahora)
     }
     if (s_md == MD_MANUAL) return true;
     if (c == 'Q') {
-        static int64_t t_q = 0;
-        if (t_q != 0 && (ahora - t_q) < (int64_t)MANDO_QQ_MS * 1000 &&
+        if (s_md_t_q != 0 && (ahora - s_md_t_q) < (int64_t)MANDO_QQ_MS * 1000 &&
             (s_md == MD_QUIETO || s_md == MD_ESPERA || s_md == MD_CORTADO || s_md == MD_ABORTADO)) {
             ESP_LOGW(TAG, "AUTO -> MANUAL (Q Q)");
             md_cambiar(MD_MANUAL, ahora);
-            t_q = 0;
+            s_md_t_q = 0;
         } else {
-            t_q = ahora;
+            s_md_t_q = ahora;
             ESP_LOGW(TAG, "MANDO Q: otra Q en 1 s para pasar a MANUAL (en QUIETO, ESPERA_ERGUIDO, CORTADO o ABORTADO)");
         }
         return false;
@@ -310,9 +326,8 @@ static void md_eventos(void)
 /* LB+RB visto desde el hilo BLE: lo dice y corta la maquina */
 static void md_matar_tick(int64_t ahora)
 {
-    static uint32_t matar_visto = 0;
-    if (g_md_matar != matar_visto) {
-        matar_visto = g_md_matar;
+    if (g_md_matar != s_md_matar_visto) {
+        s_md_matar_visto = g_md_matar;
         ESP_LOGE(TAG, "MANDO MATAR (LB+RB): EN de FOC1 y FOC2 a 0 desde la tarea del BLE");
         if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
         if (s_md != MD_ABORTADO && s_md != MD_MANUAL && s_md != MD_VENTANA) md_cambiar(MD_CORTADO, ahora);
@@ -338,9 +353,8 @@ static void md_leer_stick(int64_t ahora, md_stick_t *st)
     if (ny > 1.0f) ny = 1.0f;
     if (ny < -1.0f) ny = -1.0f;
     const bool centrado = fabsf(nx) < MANDO_CENTRADO && fabsf(ny) < MANDO_CENTRADO;
-    static bool enlace_prev = false;
-    if (enlace && !enlace_prev) { s_md_enganchado = false; s_md_avisado = false; s_md_centrado_desde = 0; }
-    enlace_prev = enlace;
+    if (enlace && !s_md_enlace_prev) { s_md_enganchado = false; s_md_avisado = false; s_md_centrado_desde = 0; }
+    s_md_enlace_prev = enlace;
     if (!enlace) { s_md_enganchado = false; s_md_centrado_desde = 0; }
     else if (!s_md_enganchado) {
         if (centrado) {
@@ -376,30 +390,27 @@ static void md_botones(int64_t ahora, const md_stick_t &st, uint16_t b)
 {
     const bool enlace = st.enlace;
     const float nx = st.nx, ny = st.ny, v_obj = st.v_obj, w_obj = st.w_obj;
-    static uint16_t b_prev = 0;
-    const uint16_t pulsa = (uint16_t)(b & ~b_prev);
-    b_prev = b;
+    const uint16_t pulsa = (uint16_t)(b & ~s_md_b_prev);
+    s_md_b_prev = b;
     if (md_motores_sin_par() && pulsa) {
         static const char *const NB[8] = { "A", "B", "X", "Y", "LB", "RB", "cruceta arriba", "cruceta abajo" };
         for (int k = 0; k < 8; k++) if (pulsa & (1u << k)) ESP_LOGI(TAG, "MANDO boton %s", NB[k]);
     }
-    static int64_t t_stick = 0;
     if (md_motores_sin_par() && enlace && (md_zona_muerta(nx) != 0.0f || md_zona_muerta(ny) != 0.0f) &&
-        (ahora - t_stick) >= (int64_t)MANDO_STICK_LINEA_MS * 1000) {
-        t_stick = ahora;
+        (ahora - s_md_t_stick) >= (int64_t)MANDO_STICK_LINEA_MS * 1000) {
+        s_md_t_stick = ahora;
         ESP_LOGI(TAG, "MANDO stick x %+.2f y %+.2f", (double)nx, (double)ny);
     }
-    static int64_t ref0_desde = 0;
     if (fabsf(E->mando.v_ref) < 1e-4f && fabsf(E->mando.w_ref) < 1e-3f && v_obj == 0.0f && w_obj == 0.0f) {
-        if (ref0_desde == 0) ref0_desde = ahora;
+        if (s_md_ref0_desde == 0) s_md_ref0_desde = ahora;
     } else {
-        ref0_desde = 0;
+        s_md_ref0_desde = 0;
     }
     if (pulsa & (MB_X | MB_Y | MB_B)) {
         const int dest = (pulsa & MB_X) ? ALT_BAJA : (pulsa & MB_Y) ? ALT_NOMINAL : ALT_ALTA;
         if (s_md != MD_QUIETO && s_md != MD_CONDUCE) {
             if (s_md != MD_MANUAL && !md_motores_sin_par()) ESP_LOGW(TAG, "MANDO altura RECHAZADO: no esta equilibrando quieto (estado %s)", MD_NOMBRE[s_md]);
-        } else if (s_md == MD_CONDUCE || ref0_desde == 0 || (ahora - ref0_desde) < MANDO_ALTURA_REF0_US) {
+        } else if (s_md == MD_CONDUCE || s_md_ref0_desde == 0 || (ahora - s_md_ref0_desde) < MANDO_ALTURA_REF0_US) {
             ESP_LOGW(TAG, "MANDO altura RECHAZADO: conduciendo (suelta el stick 1 s)");
         } else if (dest == E->alt.post) {
             ESP_LOGW(TAG, "MANDO altura: ya esta en esa postura");
@@ -413,16 +424,14 @@ static void md_botones(int64_t ahora, const md_stick_t &st, uint16_t b)
 /* Boton BOOT: en la ventana pasa a MANUAL; mantenido 5 s, empareja */
 static void md_boot(int64_t ahora)
 {
-    static int64_t boot_desde = 0;
-    static bool boot_hecho = false;
     if (gpio_get_level(BOOT_GPIO) == 0) {
-        if (boot_desde == 0) { boot_desde = ahora; boot_hecho = false; }
+        if (s_md_boot_desde == 0) { s_md_boot_desde = ahora; s_md_boot_hecho = false; }
         if (s_md == MD_VENTANA && E->mando.t_app_fin != 0) {
             ESP_LOGW(TAG, "AUTO -> MANUAL (BOOT)");
             md_cambiar(MD_MANUAL, ahora);
-            boot_hecho = true;
-        } else if (!boot_hecho && (ahora - boot_desde) >= (int64_t)MANDO_BOOT_EMPAREJAR_MS * 1000) {
-            boot_hecho = true;
+            s_md_boot_hecho = true;
+        } else if (!s_md_boot_hecho && (ahora - s_md_boot_desde) >= (int64_t)MANDO_BOOT_EMPAREJAR_MS * 1000) {
+            s_md_boot_hecho = true;
             if (E->mando.ble_on && md_motores_sin_par() && s_md != MD_MOTORES && s_md != MD_ENTRAR) {
                 ESP_LOGW(TAG, "MANDO: BOOT 5 s -> emparejar");
                 mando_bp32_emparejar();
@@ -431,16 +440,15 @@ static void md_boot(int64_t ahora)
             }
         }
     } else {
-        boot_desde = 0;
+        s_md_boot_desde = 0;
     }
 }
 
 /* Maquina de estados del mando y del arranque autonomo (tarea de informe) */
 void mando_tick(int64_t ahora)
 {
-    static int64_t t_prev = 0;
-    const float dt = (t_prev == 0) ? 0.0f : (float)(ahora - t_prev) / US_POR_S;
-    t_prev = ahora;
+    const float dt = (s_md_t_prev == 0) ? 0.0f : (float)(ahora - s_md_t_prev) / US_POR_S;
+    s_md_t_prev = ahora;
 
     md_eventos();
     md_nvs_tick();
@@ -455,14 +463,12 @@ void mando_tick(int64_t ahora)
     md_boot(ahora);
 
     const int64_t en_est = ahora - s_md_t_est;
-    static int64_t erg_desde = 0, no_erg_desde = 0, q_t = 0, t_cada_s = 0, a_desde = 0;
-    static int prep_paso = 0;
     float dp = 0.0f, rl = 0.0f, gyg = 0.0f;
     const bool erg = md_erguido(ahora, enlace, centrado, &dp, &rl, &gyg);
-    if (erg) { if (erg_desde == 0) erg_desde = ahora; no_erg_desde = 0; }
-    else     { erg_desde = 0; if (no_erg_desde == 0) no_erg_desde = ahora; }
-    const bool cada_s = (ahora - t_cada_s) >= AUTO_LINEA_CADA_US;
-    if (cada_s) t_cada_s = ahora;
+    if (erg) { if (s_md_erg_desde == 0) s_md_erg_desde = ahora; s_md_no_erg_desde = 0; }
+    else     { s_md_erg_desde = 0; if (s_md_no_erg_desde == 0) s_md_no_erg_desde = ahora; }
+    const bool cada_s = (ahora - s_md_t_cada_s) >= AUTO_LINEA_CADA_US;
+    if (cada_s) s_md_t_cada_s = ahora;
 
     switch (s_md) {
     case MD_VENTANA: {
@@ -498,34 +504,33 @@ void mando_tick(int64_t ahora)
             md_abortar(s_md_motivo_buf, ahora);
         } else {
             ESP_LOGW(TAG, "AUTO comprobado: IMU, NVS, sentido, tabla INTERPOLA y encoders");
-            prep_paso = 0;
+            s_md_prep_paso = 0;
             md_cambiar(MD_PREPARAR, ahora);
         }
         break;
     }
     case MD_PREPARAR: {
-        static int64_t t_paso = 0;
         if (en_est >= (int64_t)AUTO_PREPARAR_MAX_MS * 1000 + (int64_t)AUTO_ESPERA_PATAS_MS * 1000) {
             md_abortar("no se ha podido armar o llevar las patas a NOMINAL", ahora);
             break;
         }
-        if (prep_paso == 0) {
+        if (s_md_prep_paso == 0) {
             if (E->robot.estado == EST_REPOSO) enviar(ORD_ARMAR);
-            prep_paso = 1;
-            t_paso = ahora;
-        } else if (prep_paso == 1) {
+            s_md_prep_paso = 1;
+            s_md_t_paso = ahora;
+        } else if (s_md_prep_paso == 1) {
             if (E->robot.estado != EST_ARMADO) {
-                if (ahora - t_paso > AUTO_ARMAR_MAX_US) md_abortar("armar (i) ha fallado", ahora);
+                if (ahora - s_md_t_paso > AUTO_ARMAR_MAX_US) md_abortar("armar (i) ha fallado", ahora);
                 break;
             }
             ESP_LOGW(TAG, "AUTO paso i OK");
             if (!E->servo.pata[0].activo || !E->servo.pata[1].activo) enviar(ORD_SERVO_ENGANCHAR);
             else if (E->alt.post != ALT_NOMINAL && !E->alt.rampa.activo) enviar(ORD_ALT_IR_NOMINAL);
-            prep_paso = 2;
-            t_paso = ahora;
+            s_md_prep_paso = 2;
+            s_md_t_paso = ahora;
         } else {
             const bool patas = E->servo.pata[0].activo && E->servo.pata[1].activo && !E->alt.rampa.activo && E->alt.post == ALT_NOMINAL;
-            if (!patas || (ahora - t_paso) < (int64_t)AUTO_ESPERA_PATAS_MS * 1000) break;
+            if (!patas || (ahora - s_md_t_paso) < (int64_t)AUTO_ESPERA_PATAS_MS * 1000) break;
             if (s_md_tt[1] < 0.0f) s_md_tt[1] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO paso s OK (NOMINAL)");
             ESP_LOGW(TAG, "AUTO paso r SALTADO (signos de EQ_SIGNO_INICIAL %+d %+d; sentido de la NVS coincide)",
@@ -541,20 +546,20 @@ void mando_tick(int64_t ahora)
     }
     case MD_ESPERA: {
         if (b & MB_A) {
-            if (a_desde == 0) a_desde = ahora;
-            else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
+            if (s_md_a_desde == 0) s_md_a_desde = ahora;
+            else if (ahora - s_md_a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
                 ESP_LOGW(TAG, "MANDO A: re-armar (patas a NOMINAL, luego sujetalo erguido)");
-                a_desde = 0;
-                prep_paso = 0;
+                s_md_a_desde = 0;
+                s_md_prep_paso = 0;
                 md_cambiar(MD_PREPARAR, ahora);
                 break;
             }
         } else {
-            a_desde = 0;
+            s_md_a_desde = 0;
         }
         if (E->robot.estado != EST_ARMADO) break;
         const bool emparejando = mando_bp32_emparejando();
-        const float quieto = (erg && !emparejando) ? (float)(ahora - erg_desde) / US_POR_S : 0.0f;
+        const float quieto = (erg && !emparejando) ? (float)(ahora - s_md_erg_desde) / US_POR_S : 0.0f;
         if (cada_s)
             ESP_LOGI(TAG, "AUTO esperando erguido: pitch-th0 %+.1f roll %+.1f gy %+.0f stick %s quieto %.1f/2,0 s%s",
                      (double)dp, (double)rl, (double)gyg, !enlace ? "sin mando" : (centrado ? "centrado" : "NO centrado"),
@@ -571,7 +576,7 @@ void mando_tick(int64_t ahora)
             if (s_md_tt[3] < 0.0f) s_md_tt[3] = md_t_s(ahora);
             ESP_LOGW(TAG, "AUTO paso g OK (FOC1 init %d ms initFOC %d ms | FOC2 init %d ms initFOC %d ms)",
                      E->prod.datos[0].ms_init, E->prod.datos[0].ms_initfoc, E->prod.datos[1].ms_init, E->prod.datos[1].ms_initfoc);
-            q_t = 0;
+            s_md_q_t = 0;
             md_cambiar(MD_ENTRAR, ahora);
         } else if (en_est >= (int64_t)AUTO_G_MAX_MS * 1000) {
             snprintf(s_md_motivo_buf, sizeof(s_md_motivo_buf), "g ha fallado (FOC1 %d FOC2 %d)", E->prod.datos[0].hecha, E->prod.datos[1].hecha);
@@ -579,18 +584,18 @@ void mando_tick(int64_t ahora)
         }
         break;
     case MD_ENTRAR:
-        if (q_t == 0) {
+        if (s_md_q_t == 0) {
             if (E->robot.estado != EST_LAZO) { md_cambiar(MD_ESPERA, ahora); break; }
-            if (!erg && no_erg_desde != 0 && (ahora - no_erg_desde) >= (int64_t)AUTO_PIERDE_ERGUIDO_MS * 1000) {
+            if (!erg && s_md_no_erg_desde != 0 && (ahora - s_md_no_erg_desde) >= (int64_t)AUTO_PIERDE_ERGUIDO_MS * 1000) {
                 ESP_LOGW(TAG, "AUTO: se ha caido antes de equilibrar: motores fuera -> CORTADO (A 1 s para re-armar)");
                 enviar(ORD_PARAR);
                 if (mando_bp32_enlazado()) mando_bp32_vibrar(MV_LARGA1);
                 md_cambiar(MD_CORTADO, ahora);
                 break;
             }
-            if (erg && (ahora - erg_desde) >= (int64_t)AUTO_RECHEQUEO_MS * 1000 && !E->eq.on) {
+            if (erg && (ahora - s_md_erg_desde) >= (int64_t)AUTO_RECHEQUEO_MS * 1000 && !E->eq.on) {
                 enviar(ORD_EQ_Q);
-                q_t = ahora;
+                s_md_q_t = ahora;
             }
         } else if (E->eq.on) {
             if (s_md_tt[4] < 0.0f) s_md_tt[4] = md_t_s(ahora);
@@ -598,7 +603,7 @@ void mando_tick(int64_t ahora)
             s_md_enganchado = false;                          /* el stick se vuelve a enganchar: 1 s centrado */
             s_md_centrado_desde = 0;
             md_cambiar(MD_QUIETO, ahora);
-        } else if (ahora - q_t >= (int64_t)AUTO_Q_ESPERA_MS * 1000) {
+        } else if (ahora - s_md_q_t >= (int64_t)AUTO_Q_ESPERA_MS * 1000) {
             s_md_rechazos++;
             ESP_LOGW(TAG, "AUTO: q rechazada (%d de %d): motores fuera, vuelve a esperar", s_md_rechazos, AUTO_RECHAZOS_MAX);
             enviar(ORD_PARAR);
@@ -626,18 +631,18 @@ void mando_tick(int64_t ahora)
     case MD_CORTADO:
         if (E->robot.estado == EST_LAZO && !E->eq.on && en_est > AUTO_PARAR_ESPERA_US) { enviar(ORD_PARAR); s_md_t_est = ahora; }
         if (b & MB_A) {
-            if (a_desde == 0) a_desde = ahora;
-            else if (ahora - a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
+            if (s_md_a_desde == 0) s_md_a_desde = ahora;
+            else if (ahora - s_md_a_desde >= (int64_t)MANDO_A_MANTENER_MS * 1000 && md_motores_sin_par()) {
                 ESP_LOGW(TAG, "MANDO A: re-armar (patas a NOMINAL, luego sujetalo erguido)");
-                a_desde = 0;
+                s_md_a_desde = 0;
                 s_md_enganchado = false;
                 s_md_centrado_desde = 0;
                 s_md_avisado = false;
-                prep_paso = 0;
+                s_md_prep_paso = 0;
                 md_cambiar(MD_PREPARAR, ahora);
             }
         } else {
-            a_desde = 0;
+            s_md_a_desde = 0;
         }
         break;
     case MD_ABORTADO:
