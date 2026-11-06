@@ -1,4 +1,8 @@
 #pragma once
+/* VEGA: tipos compartidos entre modulos. */
+#include <stdbool.h>
+#include <stdint.h>
+#include "vega_config.h"
 
 typedef enum { SERVO_PARADO = 0, SERVO_LENTO, SERVO_RAPIDO } servo_modo_t;
 
@@ -76,7 +80,7 @@ typedef enum {
 
 typedef enum {
     AV_ARMADO, AV_ARMADO_FALLO, AV_ARRANCANDO, AV_ARRANQUE_FIN, AV_LAZO, AV_PARA,
-    AV_UQ, AV_OBJ, AV_PERIODO, AV_ENSAYO, AV_ENSAYO_FIN, AV_PICO_FIN, AV_CORTE, AV_RECHAZO,
+    AV_UQ, AV_OBJ, AV_PERIODO, AV_ENSAYO, AV_PICO_FIN, AV_CORTE, AV_RECHAZO,
     AV_SERVO, AV_VIGILANTE, AV_P, AV_BLOQUEO, AV_BLOQUEO_FIN, AV_NVS,
     AV_CAL_AVISO, AV_CAL_FIN,
     AV_LIN_AVISO, AV_LIN_FIN,
@@ -94,9 +98,9 @@ typedef enum {
 
 typedef enum {
     RZ_NO_ARMADO, RZ_EN_MARCHA, RZ_YA_ARMADO, RZ_NO_LAZO, RZ_TECHO, RZ_SUELO,
-    RZ_SIN_PRODUCCION, RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
+    RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
     RZ_PATAS_LAZO, RZ_SIN_RAPIDO, RZ_SIN_CAL,
-    RZ_EQ, RZ_R_EN_MARCHA,
+    RZ_EQ, RZ_R_EN_MARCHA, RZ_NO_MANUAL,
     RZ_ARR, RZ_ARR_ESTADO,
     RZ_ALT_RAMPA
 } rechazo_t;
@@ -172,7 +176,6 @@ typedef struct {
     float    qw, qi, qj, qk;
     float    gx, gy, gz;        /* giroscopo calibrado, rad/s */
     uint32_t gyro_total;
-    bool     hay_gyro;
     int64_t  t_rv_us;
     int64_t  t_gyro_us;
     int64_t  t_rv_m_us;
@@ -184,7 +187,6 @@ typedef struct {
 } imu_est_t;
 
 typedef struct {
-    float v;            /* tension de bateria en V, o NAN si saturada/error */
     int   mv_pin;
     int   raw_medio, raw_min, raw_max;
     int   n_ok;
@@ -294,7 +296,7 @@ typedef struct {
 typedef struct {
     uint32_t n;
     float    err_min, err_max, err_sum, err_sum2;  /* pitch - theta0 (grados) */
-    float    gy_min, gy_max, gy_sum, gy_sum2;      /* rad/s */
+    float    gy_min, gy_max, gy_sum;               /* rad/s */
     float    u_min, u_max, u_sum, u_sum2;          /* u ya recortado (V) */
     uint32_t n_sat;                                /* pasadas con |u_avance| >= 0,98 x 2,8 V */
     float    ws_sum;                               /* rueda respecto al suelo (rad/s) */
@@ -325,7 +327,7 @@ typedef struct {
     float   dur_s;
     float   kp, kd, kv, th0;
     int     pos_on, pos_signo;
-    float   pos_kx, pos_kxd, pos_th0_base;
+    float   pos_kx, pos_kxd;
     int     comp_on, vel10;
     float   uf;
     int     giro_on, giro_fuente;
@@ -404,33 +406,7 @@ typedef struct {
     int      signo, pos_on;
 } eq_seg_t;
 
-/* Suma una pasada a una ventana (EQV o EQS) */
-typedef struct {
-    bool     hecha;
-    float    err_gr, gy, u, ws, techo;
-    float    av_gr[2];
-    bool     sat, cruce;
-    uint32_t edad_us;
-    uint32_t muestra_us;
-    uint32_t lat_us;
-    float    x_cm, xref_cm;
-    bool     th0_tope;            /* theta0 en su tope de 8 gr */
-    float    ucomp;               /* u_comp de esta pasada (V) */
-    bool     comp_activa;
-    bool     comp_cambio;
-    float    psi, ref, e_psi, gz, ug;   /* rumbo, referencia, error (gr), gz (rad/s), u_giro (V) */
-    bool     g_tope, g_presu;     /* giro en su tope de 0,8 V / recortado por el presupuesto */
-} eq_pasada_t;
-
 /* Angulos y velocidades EN LOS EJES DEL ROBOT */
 typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us, t_rv_m_us, t_gyro_m_us;
                  float yaw_g, rv_acc; int rv_cal; } imu_robot_t;   /* yaw_g (gr), rv_acc (gr), rv_cal (0-3) */
 
-typedef enum { MD_VENTANA, MD_COMPROBAR, MD_PREPARAR, MD_ESPERA, MD_MOTORES, MD_ENTRAR, MD_QUIETO,
-               MD_CONDUCE, MD_ALTURA, MD_CORTADO, MD_ABORTADO, MD_MANUAL, MD_N } md_est_t;
-
-typedef struct {
-    float t0_s, dur_s, tope, v_media, x_cm, psi_gr, u_media, u_max, dx_max;
-    uint32_t n, n_v, n_sat;
-    float v_suma, u_suma, x0;
-} md_tramo_t;

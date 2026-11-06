@@ -1,0 +1,17 @@
+{"funcion": "imprimir_avisos", "linea_switch": "        switch (a.cod) {",
+ "firma": "static void %s(const aviso_t &a%s)",
+ "args_extra": {"mi": "int mi", "mot": "const char *mot"},
+ "grupos": [
+  ["avisos_motores", "Avisos de los motores: armado, arranque, lazo, tension, cortes y rechazos",
+   ["AV_ARMADO","AV_ARMADO_FALLO","AV_ARRANCANDO","AV_ARRANQUE_FIN","AV_LAZO","AV_PARA","AV_UQ","AV_PICO_FIN","AV_OBJ","AV_PERIODO","AV_P","AV_CORTE","AV_RECHAZO"]],
+  ["avisos_calibracion", "Avisos de las calibraciones: tabla (l), linealidad (x), initFOC (c), signos (r), theta0 (e), NVS",
+   ["AV_TABLA_AVISO","AV_TABLA_FIN","AV_TABLA_NVS","AV_LIN_AVISO","AV_LIN_FIN","AV_CAL_AVISO","AV_CAL_FIN","AV_NVS","AV_EQ_R_INICIO","AV_EQ_R_FIN","AV_EQ_E_INICIO","AV_EQ_E_FIN"]],
+  ["avisos_ensayos", "Avisos de los ensayos de banco: 10 min, vigilante, bloqueo, pulso T, arranque Z/M",
+   ["AV_ENSAYO","AV_VIGILANTE","AV_BLOQUEO","AV_BLOQUEO_FIN","AV_EQ_PULSO_INI","AV_EQ_PULSO_FIN","AV_ARR_INI","AV_ARR_RAMPA","AV_ARR_FIN"]],
+  ["avisos_equilibrio", "Avisos del equilibrio y del termino de posicion",
+   ["AV_EQ_ENTRA","AV_EQ_FIN","AV_EQ_RECHAZO","AV_EQ_GANANCIAS","AV_EQ_POS_MODO","AV_EQ_POS_REF","AV_EQ_POS_FIN"]],
+  ["avisos_giro", "Avisos del seguidor de rumbo",
+   ["AV_EQ_GIRO_REF","AV_EQ_GIRO_ESC","AV_EQ_GIRO_SOS"]],
+  ["avisos_altura", "Avisos de las patas y de la altura",
+   ["AV_SERVO","AV_ALT_EMPIEZA","AV_ALT_LLEGA","AV_ALT_PARADA","AV_ALT_TABLA","AV_ALT_QUIETO_INI","AV_ALT_CAMBIO","AV_ALT_QUIETO"]]
+ ]}

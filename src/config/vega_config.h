@@ -1,11 +1,7 @@
 #pragma once
-/* VEGA: todos los numeros del programa (pines, tensiones, ganancias, posturas, cortes, tareas). */
+/* VEGA: los numeros del programa (tensiones, ganancias, posturas, cortes, tiempos, tareas). Los pines, en vega_pines.h. */
 #include <math.h>
 #include <stdint.h>
-#include "driver/gpio.h"
-#include "driver/ledc.h"
-#include "driver/spi_common.h"
-#include "hal/adc_types.h"
 #include "freertos/FreeRTOS.h"
 
 static constexpr auto PARES_POLOS        = 11;
@@ -65,10 +61,7 @@ static constexpr auto PERIODO_INICIAL    = 2;            /* 3 ms: decision */
 static constexpr auto MARGEN_CABE        = 0.8f;
 
 static constexpr auto SERVO_FREQ_HZ      = 300;          /* datasheet DS3218MG 4-6: 50-330 Hz */
-static constexpr auto SERVO_RES          = LEDC_TIMER_14_BIT;
 static constexpr auto SERVO_CUENTAS      = 16384.0f;
-static constexpr auto SERVO_TIMER        = LEDC_TIMER_2;
-static constexpr auto SERVO_MODO         = LEDC_LOW_SPEED_MODE;
 static constexpr auto SERVO_PERIODO_US   = (1000000.0f / SERVO_FREQ_HZ);
 static constexpr auto RAMPA_US_TICK      = 5;            /* barrido lento: 5 us por tick de 10 ms = 500 us/s */
 static constexpr auto CONTROL_MS         = 10;
@@ -86,14 +79,6 @@ static const char *const SERVO_PATA[2]   = { "L (pIZQ)", "R (pDER)" };
 static constexpr auto IMU_GIRO_MONTAJE_GRADOS  = (-90);
 static constexpr auto IMU_GYRO_PERIOD_US = (10000);     /* giroscopo calibrado a 100 Hz */
 static constexpr auto IMU_CAPTURA_MS   = 3000;
-static constexpr auto IMU_SPI_HOST     = SPI2_HOST;
-static constexpr auto IMU_SCK_GPIO     = GPIO_NUM_12;
-static constexpr auto IMU_MISO_GPIO    = GPIO_NUM_11;
-static constexpr auto IMU_MOSI_GPIO    = GPIO_NUM_13;
-static constexpr auto IMU_CS_GPIO      = GPIO_NUM_10;
-static constexpr auto IMU_INT_GPIO     = GPIO_NUM_14;
-static constexpr auto IMU_RST_GPIO     = GPIO_NUM_9;
-static constexpr auto IMU_SPI_CLOCK_HZ = (3000 * 1000);
 static constexpr auto IMU_RV_PERIOD_US = (10000);       /* vector de rotacion a 100 Hz */
 /* Tasas de la IMU seleccionables con H (Hz) */
 static const int IMU_HZ_ESC[] = { 100, 200, 400 };
@@ -103,8 +88,6 @@ static constexpr auto IMU_EDAD_MUESTRA_MAX_US = 200000;
 static constexpr auto IMU_ESPERA_PRIMER_US = (5000000); /* 5 s para el primer informe */
 
 static constexpr auto BAT_RATIO       = 4.0215f;
-static constexpr auto BAT_CH          = ADC_CHANNEL_0;
-static constexpr auto BAT_ATTEN       = ADC_ATTEN_DB_12;
 static constexpr auto ADC_MUESTRAS    = 32;
 static constexpr auto ADC_RAW_MAX     = 4095;
 static constexpr auto ADC_TECHO_MV    = 3100;
@@ -160,7 +143,6 @@ static constexpr auto EQ_KX_INICIAL      = 6;            /* 0,40 gr/cm */
 /* Kxd como fraccion del critico */
 static const float EQ_KXD_FACTOR[] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };   /* x el critico */
 static constexpr auto EQ_N_KXD           = 5;
-#define EQ_KXD_INICIAL     EQ_POS_KXD_INICIAL
 static constexpr auto EQ_POS_SIGNO_INICIAL = (+1);
 static constexpr auto EQ_POS_TAU_V_S     = 0.4f;
 
@@ -234,7 +216,8 @@ static constexpr auto ALT_TABLA_OFF      = 0;
 static constexpr auto ALT_TABLA_SALTO    = 1;
 static constexpr auto ALT_TABLA_INTERP   = 2;
 static constexpr auto ALT_TABLA_INICIAL  = ALT_TABLA_INTERP;  /* MEDIDO */
-static const char *const ALT_TABLA_TXT[3] = { "APAGADA", "SALTO", "INTERPOLA" };
+static constexpr auto ALT_N_TABLA        = 3;  /* modos de la tabla: APAGADA, SALTO, INTERPOLA */
+static const char *const ALT_TABLA_TXT[ALT_N_TABLA] = { "APAGADA", "SALTO", "INTERPOLA" };
 static constexpr auto ALT_KD_REF         = 3.0f;
 static constexpr auto ALT_KD_MIN         = 1.0f;
 static constexpr auto ALT_KD_MAX         = 6.0f;
@@ -282,29 +265,6 @@ static constexpr auto EQ_PULSO_BA_MAX    = 0.5f;         /* criterio de la B/A <
 
 static constexpr auto LUT_N              = 64;
 
-/* Drivers, motores y encoders */
-typedef struct {
-    const char *nombre;
-    int in1, in2, in3, en;
-    int grupo_mcpwm;
-} foc_def_t;
-
-static const foc_def_t FOC[2] = {
-    { "FOC1",  7,  6,  5,  4, 0 },
-    { "FOC2", 18, 17, 16, 15, 1 },
-};
-
-/* Servos */
-typedef struct {
-    const char     *nombre;
-    int             gpio;
-    ledc_channel_t  canal;
-} servo_def_t;
-
-static const servo_def_t SERVO[2] = {
-    { "S1", 47, LEDC_CHANNEL_2 },
-    { "S2", 48, LEDC_CHANNEL_3 },
-};
 static const char *const NOMBRE_ESTADO[] = { "REPOSO", "ARMADO", "ARRANCANDO", "LAZO", "CALIBRANDO" };
 static constexpr auto ESPERA_CAL_MS      = 3000;
 
@@ -315,6 +275,9 @@ static constexpr auto LIN_PASO_MS        = 4;            /* 250 x 4 ms = 1 s por
 static constexpr auto EQM_TECLA_Q        = 0;
 static constexpr auto EQM_ESPACIO        = 1;
 static constexpr auto EQM_CORTE          = 16;
+static constexpr auto EQM_POS_CAMBIO     = 255;  /* fin de EQ POS: cambio de modo o de referencia (X o R) */
+static constexpr auto EQM_GIRO_OTRA_REF  = 254;  /* fin de EQ GIRO: otra referencia de rumbo */
+static constexpr auto EQM_ALT_OTRA_POSTURA = 253;  /* fin de EQ ALT: otra postura */
 
 static constexpr auto MANDO_V_MAX_M_S       = 0.10f;
 static constexpr auto MANDO_W_MAX_GRS       = 30.0f;    /* los escalones de 30 gr llegan en 0,95-1,28 s */
@@ -355,7 +318,6 @@ static constexpr auto MANDO_QQ_MS            = 1000;
 static constexpr auto MANDO_STICK_LINEA_MS   = 500;
 static constexpr auto MANDO_TRAMO_FIN_MS     = 2000;
 static constexpr auto MANDO_N_TRAMOS         = 16;
-static constexpr auto BOOT_GPIO              = GPIO_NUM_0;
 static constexpr auto NVS_CLAVE_MANDO        = "mando_mac";  /* direccion del mando emparejado (6 bytes) */
 
 static constexpr auto RTC_MAGIA_MANDO = 0x56454741u;
@@ -375,3 +337,39 @@ static constexpr BaseType_t  TAREA_PERRO_NUCLEO    = 1;
 static constexpr uint32_t    TAREA_VIGILANTE_STACK = 3072;
 static constexpr UBaseType_t TAREA_VIGILANTE_PRIO  = 1;
 static constexpr BaseType_t  TAREA_VIGILANTE_NUCLEO = 1;
+
+/* Conversiones de unidad */
+static constexpr auto US_POR_S        = 1e6f;  /* microsegundos en un segundo */
+static constexpr auto CM_POR_M        = 100.0f;  /* centimetros en un metro */
+static constexpr auto MEDIA_VUELTA_GR = 180.0f;  /* grados */
+static constexpr auto VUELTA_GR       = 360.0f;  /* grados */
+static constexpr auto EDAD_TOPE_US    = 0x7FFFFFFF;  /* tope de una edad en us (cabe en uint32) */
+
+/* Umbrales y tiempos sueltos */
+static constexpr auto DT_TOPE_S               = 0.01f;  /* tope del dt de los integradores del mando y del theta0 automatico */
+static constexpr auto POS_DT_TOPE_S           = 0.05f;  /* tope del dt del termino de posicion */
+static constexpr auto ORDEN_LARGA_US          = 5000;  /* una orden que tarda mas reinicia la medida del periodo */
+static constexpr auto ALT_MARGEN_POSTURA_GR   = 0.3f;  /* margen para elegir la postura siguiente */
+static constexpr auto LIN_ASIENTO_PASOS       = 125;  /* pasos de asiento antes de la prueba de linealidad */
+static constexpr auto LUTM_ASIENTO_PASOS      = 150;  /* pasos de asiento antes de medir la tabla */
+static constexpr auto AS5600_PASOS_VUELTA     = 4096.0f;  /* cuentas del AS5600 por vuelta */
+static constexpr auto POTENCIA_FACTOR_DQ      = 1.5f;  /* P = 3/2 Uq^2 / R */
+static constexpr auto MANDO_STICK_ESCALA      = 512.0f;  /* fondo de escala del stick de Bluepad32 */
+static constexpr auto I2C_CLK_HZ              = 400 * 1000;  /* reloj del bus I2C de los encoders */
+static constexpr auto PULSO_PICO_VENTANA_US   = 600000u;  /* ventana del pico tras un pulso de par */
+static constexpr auto PEND_MAX_CRUCES         = 96;  /* pasos por cero que guarda el pendulo */
+static constexpr auto PITCH_CENTINELA_GR      = 999.0f;  /* valor inicial de los minimos/maximos */
+static constexpr auto AUTO_ARMAR_MAX_US       = 2000000;  /* tiempo maximo para que arme */
+static constexpr auto AUTO_ABORTADO_REPITE_US = 2000000;  /* cada cuanto se repite la linea AUTO ABORTADO */
+static constexpr auto AUTO_PARAR_ESPERA_US    = 200000;  /* en CORTADO, espera antes de parar el lazo */
+
+/* Nombres puestos en la revision 43 */
+static constexpr auto COLA_ORDENES_N        = 8;   /* huecos de la cola de ordenes (teclado y mando -> lazo) */
+static constexpr auto COLA_AVISOS_N         = 16;  /* huecos de la cola de avisos (lazo -> informe) */
+static constexpr auto US_POR_S_ENTERO       = 1000000;  /* us en un segundo, para cuentas enteras (US_POR_S es float) */
+static constexpr auto MANDO_ALTURA_REF0_US  = 1000000;  /* X/Y/B solo con el stick suelto y la referencia a 0 este tiempo */
+static constexpr auto AUTO_LINEA_CADA_US    = 1000000;  /* lineas AUTO de cada segundo */
+static constexpr auto MANDO_TRAMO_TOPE_FRAC = 0.95f;  /* v_ref a tope en un tramo: >= esta fraccion del tope */
+static constexpr auto MANDO_TRAMO_SAT_FRAC  = 0.9f;   /* |u| saturado en un tramo: >= esta fraccion del techo */
+static constexpr auto GIRO_PASO_CORTO_GR    = 15;  /* teclas 3 / 4: rumbo +-15 gr */
+static constexpr auto GIRO_PASO_LARGO_GR    = 45;  /* teclas 5 / 6: rumbo +-45 gr */

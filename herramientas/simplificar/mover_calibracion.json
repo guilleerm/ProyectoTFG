@@ -1,0 +1,3 @@
+{"funciones": ["calibrar","linealidad","medir_tabla","eq_r_revisar","eq_e_muestrear","orden_eq_signos","orden_eq_th0","orden_medir_tabla","orden_grabar_tabla","orden_linealidad","orden_calibrar","orden_grabar_cal","orden_nvs"],
+ "exportar": ["eq_r_revisar","eq_e_muestrear","orden_eq_signos","orden_eq_th0","orden_medir_tabla","orden_grabar_tabla","orden_linealidad","orden_calibrar","orden_grabar_cal","orden_nvs"],
+ "variables": []}

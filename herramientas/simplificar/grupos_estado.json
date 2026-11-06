@@ -1,0 +1,77 @@
+[
+ [
+  "sync",
+  "vega_sync_t",
+  "Sincronizacion entre tareas: colas de ordenes y avisos y el cerrojo del lazo"
+ ],
+ [
+  "robot",
+  "vega_robot_t",
+  "Estado de los motores: modo, escalon de tension, periodo del lazo, ganancia P, cortes"
+ ],
+ [
+  "eq",
+  "vega_eq_t",
+  "Ley de equilibrio: si manda, ganancias en vigor, theta0, signos de las ruedas"
+ ],
+ [
+  "fric",
+  "vega_fric_t",
+  "Compensacion de friccion de las ruedas"
+ ],
+ [
+  "pos",
+  "vega_pos_t",
+  "Termino de posicion (quedarse quieto) y su seguimiento EQ POS"
+ ],
+ [
+  "giro",
+  "vega_giro_t",
+  "Seguidor de rumbo y sus seguimientos EQ GIRO"
+ ],
+ [
+  "alt",
+  "vega_alt_t",
+  "Altura: rampa de las patas, postura, theta0 y Kd por postura, seguimiento EQ ALT"
+ ],
+ [
+  "servo",
+  "vega_servo_t",
+  "Los dos servos de las patas"
+ ],
+ [
+  "imu",
+  "vega_imu_t",
+  "IMU: ultima lectura, tasa y vigilante I2C"
+ ],
+ [
+  "hw",
+  "vega_hw_t",
+  "Tabla de correccion de los encoders y teclado USB"
+ ],
+ [
+  "mando",
+  "vega_mando_t",
+  "Lo que pide el mando (velocidad, giro) y lo que aplica el lazo"
+ ],
+ [
+  "prod",
+  "vega_prod_t",
+  "Datos de produccion: ceros de initFOC en RAM y en la NVS, contadores de arranque"
+ ],
+ [
+  "cal",
+  "vega_cal_t",
+  "Calibraciones (teclas c, x, l, r, e, 7): lo que miden"
+ ],
+ [
+  "ensayos",
+  "vega_ensayos_t",
+  "Ensayos de banco: arranque Z/M, pulso T, bloqueo, ensayo de 10 min; ok = modo MANUAL"
+ ],
+ [
+  "medida",
+  "vega_medida_t",
+  "Medidas de carga y de las sesiones de equilibrio (lineas A, EQ, EQ FIN)"
+ ]
+]
