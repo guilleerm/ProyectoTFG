@@ -1,86 +1,90 @@
-# VEGA · firmware del robot bípedo con ruedas
+# VEGA · firmware for a wheel-legged biped robot
 
-Firmware del Trabajo Fin de Grado (ETSISI, UPM): un robot de dos ruedas que se mantiene en equilibrio sobre ellas y tiene dos patas de cuatro barras movidas por servo para cambiar de altura. Corre en un **ESP32-S3** con **ESP-IDF 5.5** y se compila con **PlatformIO**.
+**English** · [Español](README.es.md)
 
-El robot arranca solo y entra en equilibrio a los ~17 s de encenderlo. Se conduce con un mando de Xbox por Bluetooth (BLE), cambia entre tres alturas, se queda quieto en el sitio y sigue un rumbo. Sin mando, se maneja por teclado desde el PC con el monitor serie.
+Firmware for a Bachelor's thesis (TFG, ETSISI, Universidad Politécnica de Madrid): a two-wheeled robot that balances on its wheels and has two four-bar legs, each driven by a servo, to change its height. It runs on an **ESP32-S3** with **ESP-IDF 5.5** and is built with **PlatformIO**.
+
+The robot starts on its own and is balancing ~17 s after power-on. It is driven with an Xbox controller over Bluetooth (BLE), switches between three heights, holds its position and follows a heading. Without the controller, it can be operated from a PC keyboard through the serial monitor.
 
 ## Hardware
 
-| Pieza | Qué es | Cómo se conecta |
+| Part | What it is | Connection |
 |---|---|---|
-| Microcontrolador | ESP32-S3 (16 MB de flash) | — |
-| Motores de las ruedas | 2 × gimbal GM3506 (11 pares de polos), control FOC con [SimpleFOC](https://simplefoc.com/) | 2 drivers trifásicos (3PWM, MCPWM) |
-| Encoders | 2 × AS5600 (ángulo magnético) | I²C, un bus por rueda |
-| IMU | BNO085 (vector de rotación y giroscopio, 100 Hz) | SPI |
-| Patas | 2 × servo DS3218MG | LEDC a 300 Hz |
-| Batería | LiPo 3S | divisor de tensión al ADC |
-| Mando | Xbox (BLE) con [Bluepad32](https://github.com/ricardoquesada/bluepad32) | Bluetooth |
+| Microcontroller | ESP32-S3 (16 MB flash) | — |
+| Wheel motors | 2 × GM3506 gimbal motors (11 pole pairs), FOC control with [SimpleFOC](https://simplefoc.com/) | 2 three-phase drivers (3PWM, MCPWM) |
+| Encoders | 2 × AS5600 (magnetic angle) | I²C, one bus per wheel |
+| IMU | BNO085 (rotation vector and gyroscope, 100 Hz) | SPI |
+| Legs | 2 × DS3218MG servos | LEDC at 300 Hz |
+| Battery | 3S LiPo | voltage divider to the ADC |
+| Controller | Xbox (BLE) via [Bluepad32](https://github.com/ricardoquesada/bluepad32) | Bluetooth |
 
-Todos los pines están en [`src/config/vega_pines.h`](src/config/vega_pines.h).
+All pins are defined in [`src/config/vega_pines.h`](src/config/vega_pines.h).
 
-## Cómo funciona, en una vuelta
+## How it works, one loop at a time
 
-- **Lazo de equilibrio cada 3 ms** (núcleo 0). Lee los encoders y la IMU y calcula la tensión de cada rueda con
-  `u = Kp·(θ − θ0) + Kd·θ̇ + Kv·(ω − ω_ref)`.
-  A eso le suma los términos de posición (quedarse quieto), rumbo y fricción.
-- **Todo lo demás corre en el núcleo 1**: la consola y las teclas, el mando, los servos de las patas, la IMU y un vigilante que corta los motores si el lazo se para.
-- **Protecciones:** el robot corta solo por caída, IMU sin datos, saturación, recorrido, giro, rumbo, encoder o pasada larga del lazo. ESPACIO (teclado) o LB+RB (mando) quitan el par al momento.
+- **Balance loop every 3 ms** (core 0). It reads the encoders and the IMU and computes the voltage for each wheel as
+  `u = Kp·(θ − θ0) + Kd·θ̇ + Kv·(ω − ω_ref)`,
+  plus the position-hold, heading and friction-compensation terms.
+- **Everything else runs on core 1**: console and keys, controller, leg servos, IMU, and a watchdog that cuts the motors if the loop stalls.
+- **Protections:** the robot cuts power by itself on a fall, stale IMU data, saturation, excessive travel or spin, heading error, encoder failure or an overlong loop pass. SPACE (keyboard) or LB+RB (controller) remove torque immediately.
 
-## Estructura del código
+## Code layout
+
+Identifiers and comments in the code are in Spanish.
 
 ```
 src/
-  main.cpp                 arranque (app_main) y creación de las tareas
-  config/                  números del programa, pines, tipos y el estado compartido (vega_estado_t)
-  hw/                      motores, encoders, servos y batería · IMU (vega_imu) · NVS (vega_nvs)
-  lazo/                    la vuelta de 3 ms: ley de equilibrio, órdenes, altura · medidas para la consola
-  mando/                   máquina de estados del mando y arranque autónomo · puente con Bluepad32
-  calibracion/             calibraciones (θ0, signos, tabla del encoder, péndulo…)
-  ensayos/                 ensayos de banco (arranque de rueda, bloqueo, pulso, 10 min…)
-  ui/                      teclado, ayuda, líneas de la consola y avisos del lazo
-components/                SimpleFOC para ESP-IDF y driver SH2 del BNO085
-monitor/filter_vega.py     filtro del monitor: traduce avisos y muestra el estado en el banco
-herramientas/              scripts de verificación de los refactors y para traer Bluepad32
-particiones_mando.csv      tabla de particiones (app de 3 MB, NVS en 0x9000)
+  main.cpp                 startup (app_main) and task creation
+  config/                  program constants, pins, types and the shared state (vega_estado_t)
+  hw/                      motors, encoders, servos and battery · IMU (vega_imu) · NVS (vega_nvs)
+  lazo/                    the 3 ms loop: balance law, commands, height · measurements for the console
+  mando/                   controller state machine and autonomous start · bridge to Bluepad32
+  calibracion/             calibrations (θ0, wheel signs, encoder table, pendulum…)
+  ensayos/                 bench tests (wheel start-up, stall, torque pulse, 10-minute run…)
+  ui/                      keyboard, help, console lines and loop warnings
+components/                SimpleFOC for ESP-IDF and SH2 driver for the BNO085
+monitor/filter_vega.py     monitor filter: translates warnings and shows the state on the bench
+herramientas/              refactor verification scripts and the Bluepad32 fetch script
+particiones_mando.csv      partition table (3 MB app, NVS at 0x9000)
 ```
 
-Cada módulo recibe el estado compartido por puntero al iniciarse (`vega_X_iniciar(&estado)`). No hay variables `extern`.
+Each module receives the shared state through a pointer when it is initialised (`vega_X_iniciar(&estado)`). There are no `extern` variables.
 
-## Compilar y flashear
+## Build and flash
 
-Requisitos: PlatformIO (`~/.platformio/penv/bin/pio`) y git.
+Requirements: PlatformIO (`~/.platformio/penv/bin/pio`) and git.
 
 ```bash
-# 1. Traer Bluepad32 (una sola vez; queda en external/, fuera del repositorio)
+# 1. Fetch Bluepad32 (once; it goes to external/, outside the repository)
 bash herramientas/traer_bluepad32.sh
 
-# 2. Compilar
+# 2. Build
 ~/.platformio/penv/bin/pio run
 
-# 3. Flashear (nunca con -t erase: borraría la calibración de los motores y el mando emparejado)
+# 3. Flash (never with -t erase: it would wipe the motor calibration and the paired controller)
 ~/.platformio/penv/bin/pio run -t upload
 
-# 4. Monitor (guarda todo en logs/device-monitor-<fecha>.log)
+# 4. Monitor (everything is saved to logs/device-monitor-<date>.log)
 ~/.platformio/penv/bin/pio device monitor
 ```
 
-`managed_components/` se descarga solo a partir de `dependencies.lock` en la primera compilación.
+`managed_components/` is downloaded automatically from `dependencies.lock` on the first build.
 
-## Uso
+## Usage
 
-**Arranque autónomo.** Al encender hay una ventana de 8 s. Si no se pulsa nada, el robot se arma solo, lleva las patas a la altura nominal y espera a que lo sujetes erguido. Después entra en equilibrio.
+**Autonomous start.** There is an 8 s window after power-on. If nothing is pressed, the robot arms itself, moves the legs to the nominal height and waits for you to hold it upright. Then it starts balancing.
 
-| Mando | Qué hace |
+| Controller | Action |
 |---|---|
-| Stick izquierdo | avanzar (tope 0,10 m/s) y girar (tope 30 °/s) |
-| X / Y / B | altura baja / nominal / alta |
-| LB + RB | quitar el par (matar) |
-| A mantenido 1 s | volver a armar después de un corte |
-| BOOT de la placa 5 s | emparejar un mando nuevo |
+| Left stick | drive (max 0.10 m/s) and turn (max 30 °/s) |
+| X / Y / B | low / nominal / high height |
+| LB + RB | remove torque (kill) |
+| Hold A for 1 s | re-arm after a cut |
+| Board BOOT button, 5 s | pair a new controller |
 
-**Modo manual.** Si se pulsa una tecla en la ventana de 8 s, el robot queda en modo manual. Se maneja desde el teclado: `i` arma, `s` engancha las patas, `g` cierra el lazo y `q` entra en equilibrio. Con `?` o `h` se ve la lista completa de teclas.
+**Manual mode.** Pressing a key during the 8 s window puts the robot in manual mode, operated from the keyboard: `i` arms, `s` engages the legs, `g` closes the motor loop and `q` starts balancing. `?` or `h` prints the full key list (in Spanish).
 
-## Estado
+## Status
 
-- La versión estable es la de `main` (tag `fase22`). Pasó el banco del 06/11/2026 con los mismos números que la versión anterior: equilibrio a los 17,3 s del arranque, error de inclinación de 0,5–0,8° rms, y las tres alturas en ~1 s cada una.
-- Las versiones de cada fase de pruebas están marcadas con tags (`pre-refactor-21`, `pre-simplificar`, `pre-estructura`, `fase22`…).
+- The stable version is `main` (tag `fase22`). It passed the bench test on 06/11/2026 with the same results as the previous version: balancing 17.3 s after power-on, 0.5–0.8° rms tilt error, and each of the three height changes in ~1 s.
+- The firmware of each test phase is marked with tags (`pre-refactor-21`, `pre-simplificar`, `pre-estructura`, `fase22`…).
