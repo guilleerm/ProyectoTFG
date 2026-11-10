@@ -1,5 +1,19 @@
-/* VEGA ui: los avisos del lazo (cola de avisos) y sus textos: cortes, rechazos, calibraciones,
-   ensayos, equilibrio, giro y altura. Los consume la tarea de informe. */
+/*
+ * VEGA · ui/vega_avisos.cpp — convertir los avisos del lazo en lineas de consola
+ *
+ * El lazo no puede imprimir (tardaria y se pasaria de sus 3 ms), asi que cuando pasa algo
+ * (un corte, una calibracion que acaba, un seguimiento cerrado...) mete un aviso pequeno en
+ * la cola q_aviso: un codigo AV_*, el motor, un motivo y un valor. La tarea de informe vacia
+ * esa cola en cada vuelta (imprimir_avisos, al final) y aqui se escribe la linea de cada uno.
+ * Si el aviso necesita mas datos que los cuatro campos, el lazo los ha dejado en E (bajo
+ * mux_lazo) y se leen de ahi.
+ *
+ * Contenido:
+ *   1. Textos de los motivos (cortes, rechazos, fin del equilibrio)
+ *   2. Lineas largas: bloqueo, pulso T y seguimiento EQ POS
+ *   3. Una funcion por grupo de avisos: motores, calibracion, ensayos, equilibrio, rumbo, altura
+ *   4. Vaciar la cola y repartir cada aviso a su grupo
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -32,6 +46,10 @@ static const char *texto_rechazo(uint8_t m);
 static void imprimir_pulso(void);
 static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo, int comp_on, float uf, int vel10);
 static void imprimir_seg(void);
+
+/* ======================================================================================
+ * 1. Textos de los motivos
+ * ====================================================================================== */
 
 /* Texto de un motivo de corte */
 static const char *texto_corte(uint8_t m)
@@ -153,7 +171,12 @@ static const char *texto_rechazo(uint8_t m)
     }
 }
 
-/* Motor bloqueado: linea periodica y resumen La corriente que se imprime es CALCULADA, no medida */
+/* ======================================================================================
+ * 2. Lineas largas: bloqueo, pulso T y seguimiento EQ POS
+ * ====================================================================================== */
+
+/* Ensayo de bloqueo: la linea periodica y, con final = true, el resumen.
+   La corriente que se imprime es CALCULADA (tension de fase / R_FASE_OHM), no medida */
 void imprimir_bloqueo(bool final)
 {
     bloqueo_t b;
@@ -258,7 +281,8 @@ static void imprimir_pulso(void)
     portEXIT_CRITICAL(&E->sync.mux_lazo);
 }
 
-/* Texto del modo de posicion para las lineas EQ (ENTRA, n, FIN): "EXPLICITO Kx */
+/* Texto del modo de posicion para las lineas EQ (ENTRA, n, FIN): termino de posicion o theta0
+   automatico, mas la compensacion de friccion y el estimador de velocidad */
 static void texto_pos(char *b, size_t n, int on, float kx, float kxd, int signo, int comp_on, float uf, int vel10)
 {
     int l;
@@ -316,6 +340,10 @@ static void imprimir_seg(void)
     E->pos.seg.estado = 0;
     portEXIT_CRITICAL(&E->sync.mux_lazo);
 }
+
+/* ======================================================================================
+ * 3. Un grupo de avisos, una funcion
+ * ====================================================================================== */
 
 /* Avisos de los motores: armado, arranque, lazo, tension, cortes y rechazos */
 static void avisos_motores(const aviso_t &a, const char *mot)
@@ -924,6 +952,11 @@ static void avisos_altura(const aviso_t &a)
     }
 }
 
+/* ======================================================================================
+ * 4. Vaciar la cola
+ * ====================================================================================== */
+
+/* Vacia la cola de avisos (tarea de informe, cada 10 ms) y pasa cada uno a su grupo */
 void imprimir_avisos(void)
 {
     aviso_t a;
