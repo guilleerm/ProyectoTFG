@@ -1,4 +1,37 @@
-/* VEGA mando: maquina de estados del mando y arranque autonomo. */
+/*
+ * VEGA · mando/vega_mando.cpp — el mando de Xbox y el arranque autonomo
+ *
+ * Al encenderlo, el robot espera 8 s (la VENTANA): si en ese tiempo llega una tecla por la
+ * consola o se pulsa BOOT, pasa a MANUAL (el modo de banco, con todas las teclas). Si no, se
+ * pone en pie solo y despues obedece al mando. Esta maquina de estados lo hace; corre en la
+ * tarea de informe (nucleo 1), una vez por vuelta, y manda ordenes al lazo con enviar().
+ *
+ * Los estados y por que cambian (entre parentesis, la funcion de cada uno):
+ *
+ *   VENTANA (md_ventana)        8 s; tecla o BOOT -> MANUAL; si no, -> COMPROBAR
+ *   COMPROBAR (md_comprobar)    IMU, NVS, sentido, tabla de posturas y encoders; algo mal -> ABORTADO
+ *   PREPARAR (md_preparar)      arma (i), engancha las patas en NOMINAL, pone theta0 de la tabla
+ *   ESPERA_ERGUIDO (md_espera)  espera a que lo sujetes derecho y quieto 2 s, manda g -> MOTORES
+ *   MOTORES (md_motores)        espera a que g cierre el lazo -> ENTRAR; si no llega -> ABORTADO
+ *   ENTRAR (md_entrar)          manda q -> QUIETO; si se rechaza, vuelve a ESPERA (3 veces -> ABORTADO)
+ *   QUIETO / CONDUCE / ALTURA   en equilibrio (md_equilibrando): el stick conduce, X/Y/B cambian
+ *                               de altura; si el equilibrio cae -> CORTADO
+ *   CORTADO (md_cortado)        motores sin par; mantener A 1 s -> PREPARAR (otra vez)
+ *   ABORTADO (md_abortado)      repite el motivo cada pocos segundos
+ *   MANUAL                      la maquina no hace nada: manda la consola
+ *
+ *   LB + RB a la vez, en cualquier estado: corta al momento desde el hilo BLE (mando_matar).
+ *   ESPACIO durante el arranque (PREPARAR a ENTRAR) -> CORTADO.
+ *   Q Q (dos Q en 1 s) en QUIETO, ESPERA_ERGUIDO, CORTADO o ABORTADO -> MANUAL.
+ *
+ * Contenido:
+ *   1. Estado interno         5. Teclas en modo mando
+ *   2. Utilidades             6. Lo que se mira en cada vuelta: eventos, LB+RB, stick, botones, BOOT
+ *   3. NVS y LB + RB          7. Un estado, una funcion
+ *   4. Tramos de conduccion   8. La maquina (mando_tick) y la linea C
+ *
+ * El enlace BLE en si (Bluepad32) esta en mando_bp32.c; aqui solo se usa su interfaz.
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -39,6 +72,10 @@ static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
 
 
+/* ======================================================================================
+ * 1. Estado interno
+ * ====================================================================================== */
+
 /* Estados de la maquina del mando */
 typedef enum { MD_VENTANA, MD_COMPROBAR, MD_PREPARAR, MD_ESPERA, MD_MOTORES, MD_ENTRAR, MD_QUIETO,
                MD_CONDUCE, MD_ALTURA, MD_CORTADO, MD_ABORTADO, MD_MANUAL, MD_N } md_est_t;
@@ -64,6 +101,7 @@ static void md_tramo_cerrar(void);
 static void md_tramo_tick(int64_t ahora, float dt);
 static void md_volcar(void);
 
+/* LB+RB: contador que sube el hilo BLE (mando_matar) y atiende md_matar_tick */
 static volatile uint32_t g_md_matar = 0;
 static bool s_md_enganchado = false;    /* el stick vale: se engancha tras 1 s centrado */
 static bool s_md_avisado = false;       /* ya se ha dicho que el stick no esta centrado */
@@ -71,21 +109,24 @@ static int64_t s_md_centrado_desde = 0;
 static const char *const MD_NOMBRE[MD_N] = { "VENTANA", "COMPROBAR", "PREPARAR", "ESPERA_ERGUIDO", "MOTORES",
                                              "ENTRAR", "QUIETO", "CONDUCE", "ALTURA", "CORTADO", "ABORTADO",
                                              "MANUAL" };
+/* Estado actual, desde cuando, y el motivo si se ha abortado */
 static md_est_t s_md = MD_VENTANA;
 static int64_t  s_md_t_est = 0;
 static const char *s_md_motivo = "";
 static char     s_md_motivo_buf[96];
+/* Veces que se ha rechazado la q en este arranque */
 static int      s_md_rechazos = 0;
 static uint32_t s_md_err_enc0[2] = { 0, 0 };
 /* fallos I2C al empezar la ventana */
 static float    s_md_tt[5] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };   /* fin ventana, patas, erguido, g fin, EQUILIBRIO */
+/* Tramos de conduccion guardados (tecla !) y el que esta abierto */
 static md_tramo_t s_tramos[MANDO_N_TRAMOS];
 static int s_tramo_n = 0;
 static md_tramo_t s_tramo;
 static bool s_tramo_abierto = false;
 static int64_t s_tramo_cero_desde = 0;
 
-/* Estado de la maquina del mando que antes vivia en static locales de funcion (mismo valor inicial, una sola instancia) */
+/* Lo que cada funcion recuerda de una vuelta a la siguiente */
 static int64_t  s_md_t_q = 0;               /* mando_filtrar_tecla: hora de la primera Q */
 static uint32_t s_md_matar_visto = 0;       /* md_matar_tick: ultimo LB+RB atendido */
 static bool     s_md_enlace_prev = false;   /* md_leer_stick: enlace en la vuelta anterior */
@@ -101,6 +142,10 @@ static int64_t  s_md_t_cada_s = 0;          /* mando_tick: ultima linea de cada 
 static int64_t  s_md_a_desde = 0;           /* MD_ESPERA y MD_CORTADO: desde cuando se mantiene A */
 static int      s_md_prep_paso = 0;         /* MD_PREPARAR: paso (0 armar, 1 patas, 2 esperar) */
 static int64_t  s_md_t_paso = 0;            /* MD_PREPARAR: hora del paso */
+
+/* ======================================================================================
+ * 2. Utilidades
+ * ====================================================================================== */
 
 /* Segundos desde t */
 static float md_t_s(int64_t t) { return (float)t / US_POR_S; }
@@ -129,7 +174,7 @@ static void md_abortar(const char *motivo, int64_t ahora)
     md_cambiar(MD_ABORTADO, ahora);
 }
 
-/* "Erguido": cerca del theta0 de la postura, quieto, IMU fresca y, si hay mando enlazado */
+/* Erguido: cerca del theta0 de la postura, quieto, IMU fresca y, si hay mando enlazado */
 static bool md_erguido(int64_t ahora, bool enlace, bool centrado, float *dp, float *rl, float *gyg)
 {
     eq_imu_t f;
@@ -155,6 +200,10 @@ static float md_zona_muerta(float n)
 
 /* Direccion del mando como texto */
 static void md_mac_txt(const uint8_t *m, char *b) { sprintf(b, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]); }
+
+/* ======================================================================================
+ * 3. NVS del mando y LB + RB
+ * ====================================================================================== */
 
 /* Direccion del mando en la NVS: se lee en app_main y se escribe SOLO con los motores sin par */
 void md_nvs_leer_mac(void)
@@ -196,6 +245,12 @@ extern "C" void mando_matar(void)
     (void)xQueueSend(E->sync.q_orden, &o, 0);
     g_md_matar = g_md_matar + 1;
 }
+
+/* ======================================================================================
+ * 4. Tramos de conduccion (tecla !)
+ *    Un tramo empieza cuando el stick pide algo y acaba 2 s despues de volver a cero.
+ *    Se guarda su duracion, velocidad media, distancia, giro y tension, para comparar.
+ * ====================================================================================== */
 
 /* Cierra un tramo de conduccion */
 static void md_tramo_cerrar(void)
@@ -260,6 +315,10 @@ static void md_volcar(void)
     }
 }
 
+/* ======================================================================================
+ * 5. Teclas en modo mando
+ * ====================================================================================== */
+
 /* Teclas en modo mando */
 bool mando_filtrar_tecla(char c, int64_t ahora)
 {
@@ -299,6 +358,10 @@ bool mando_filtrar_tecla(char c, int64_t ahora)
     ESP_LOGW(TAG, "MANDO tecla '%c' RECHAZADO: en modo mando solo valen ESPACIO # $ ! j m ? Q Q", c);
     return false;
 }
+
+/* ======================================================================================
+ * 6. Lo que se mira en cada vuelta, en cualquier estado
+ * ====================================================================================== */
 
 /* Lineas de los eventos del enlace BLE (conectado, emparejado...) */
 static void md_eventos(void)
@@ -443,7 +506,11 @@ static void md_boot(int64_t ahora)
     }
 }
 
-/* Lo que cada estado del mando necesita de esta vuelta */
+/* ======================================================================================
+ * 7. Un estado, una funcion
+ * ====================================================================================== */
+
+/* Lo que cada estado del mando necesita de esta vuelta (lo calcula mando_tick una vez para todos) */
 typedef struct {
     int64_t  ahora, en_est;
     uint16_t b;
@@ -681,7 +748,12 @@ static void md_abortado(const md_vuelta_t &v)
     }
 }
 
-/* Maquina de estados del mando y del arranque autonomo (tarea de informe) */
+/* ======================================================================================
+ * 8. La maquina y la linea C
+ * ====================================================================================== */
+
+/* Maquina de estados del mando y del arranque autonomo (tarea de informe, una vez por vuelta):
+   primero lo comun (eventos, NVS, LB+RB, stick, botones, BOOT, erguido), despues el estado actual */
 void mando_tick(int64_t ahora)
 {
     const float dt = (s_md_t_prev == 0) ? 0.0f : (float)(ahora - s_md_t_prev) / US_POR_S;
