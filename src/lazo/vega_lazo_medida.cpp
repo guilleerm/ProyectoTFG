@@ -1,4 +1,17 @@
-/* VEGA lazo: lo que el lazo apunta para las lineas de consola (seguimientos EQ POS, EQ GIRO y EQ ALT, ventanas EQ). */
+/*
+ * VEGA · lazo/vega_lazo_medida.cpp — lo que el lazo apunta para la consola
+ *
+ * El lazo no imprime; va apuntando medidas en E y avisa cuando hay algo que contar. Aqui estan
+ * esos apuntes, todos llamados desde la tarea del lazo (dentro de eq_ley o al cerrar):
+ *   1. Seguimiento EQ POS: que tal sigue el robot un escalon de posicion (E) o un pulso (T).
+ *   2. Seguimiento EQ GIRO: un escalon de rumbo, en dos fases: el escalon y el sostenido.
+ *   3. Seguimiento EQ ALT: un cambio de postura (rampa, y despues hasta que se asienta) o
+ *      los 30 s quieto de la tecla =.
+ *   4. Ventanas EQ: estadisticas de cada pasada del equilibrio (linea EQ cada segundo y EQ FIN).
+ *
+ * Cada seguimiento tiene un estado (0 = ninguno, 1, 2... = su fase). Al acabar, se copia bajo
+ * mux_lazo y se manda un aviso: la tarea de informe lee la copia y la imprime.
+ */
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,7 +30,11 @@ static vega_estado_t *E = NULL;
 static void gir_publicar(int que, bool interrumpido, uint8_t motivo);
 static void alt_seg_publicar(int que, bool interrumpido, uint8_t motivo);
 
-/* Empieza un seguimiento */
+/* ======================================================================================
+ * 1. Seguimiento EQ POS
+ * ====================================================================================== */
+
+/* Empieza un seguimiento: tipo 0 = escalon de posicion (E), 1 = pulso (T, pulso_k = su numero) */
 void seg_empezar(int tipo, uint32_t pulso_k, int64_t ahora, float x_cm, float xref_cm)
 {
     E->pos.seg.k++;
@@ -59,7 +76,9 @@ void seg_cerrar(bool interrumpido, uint8_t motivo)
     avisar(AV_EQ_POS_FIN, -1, 0, 0.0f);
 }
 
-/* Una pasada del seguimiento (SOLO el lazo, con la x de esta pasada) */
+/* Una pasada del seguimiento (SOLO el lazo, con la x de esta pasada). Escalon: apunta cuando llega
+   (a menos de EQ_SEG_LLEGA_CM), el sobrepaso y lo que se mueve despues; acaba EQ_SEG_QUEDA_S tras
+   llegar, o a los EQ_SEG_NO_LLEGA_S si no llega. Pulso: acaba a los EQ_SEG_PULSO_S. */
 void seg_pasada(int64_t ahora, float x_cm)
 {
     if (E->pos.seg.estado != 1) return;
@@ -82,7 +101,11 @@ void seg_pasada(int64_t ahora, float x_cm)
     }
 }
 
-/* Empieza el seguimiento de un escalon de rumbo */
+/* ======================================================================================
+ * 2. Seguimiento EQ GIRO
+ * ====================================================================================== */
+
+/* Empieza el seguimiento de un escalon de rumbo (del desfase off_de al off_a, en gr) */
 void gir_empezar(int64_t ahora, int off_de, int off_a, float psi)
 {
     const uint32_t k = E->giro.seg.k + 1;
@@ -127,7 +150,9 @@ void gir_cerrar(bool interrumpido, uint8_t motivo)
     portEXIT_CRITICAL(&E->sync.mux_lazo);
 }
 
-/* Una pasada del seguimiento del rumbo */
+/* Una pasada del seguimiento del rumbo. Fase 1 (escalon, EQ_GIRO_FASE1_S): llegada, sobrepaso,
+   picos de error, u y u_giro. Fase 2 (sostenido, hasta EQ_GIRO_FASE2_S): media y dispersion del
+   error de rumbo. Cada fase se publica en su linea. */
 void gir_pasada(int64_t ahora, float e, float psi, float err, float u, float ug,
                        bool sat, bool tope, bool presu, float dx)
 {
@@ -171,6 +196,10 @@ void gir_pasada(int64_t ahora, float e, float psi, float err, float u, float ug,
     }
 }
 
+/* ======================================================================================
+ * 3. Seguimiento EQ ALT
+ * ====================================================================================== */
+
 /* Copia el seguimiento para la tarea de informe y avisa: que = 1 la linea del cambio, 2 la del quieto */
 static void alt_seg_publicar(int que, bool interrumpido, uint8_t motivo)
 {
@@ -194,7 +223,7 @@ void alt_seg_cerrar(bool interrumpido, uint8_t motivo)
     portEXIT_CRITICAL(&E->sync.mux_lazo);
 }
 
-/* Abre un seguimiento: tipo 0 = un cambio de postura (empieza en la rampa) */
+/* Abre un seguimiento: tipo 0 = un cambio de postura (empieza en la rampa), 1 = 30 s quieto (=) */
 void alt_seg_empezar(int tipo, int64_t ahora, int de, int a, float dur)
 {
     const uint32_t k = E->alt.seg.k + 1;
@@ -223,7 +252,9 @@ void alt_seg_empezar(int tipo, int64_t ahora, int de, int a, float dur)
     if (tipo == 1) avisar(AV_ALT_QUIETO_INI, -1, 0, 0.0f);
 }
 
-/* Una pasada del seguimiento (dentro de eq_ley, despues de la ley) */
+/* Una pasada del seguimiento (dentro de eq_ley, despues de la ley). Estados:
+   1 = rampa en marcha; 2 = rampa acabada, hasta ALT_FASE1_S (cuanto tarda en asentarse);
+   3 = quieto, hasta ALT_QUIETO_S (error, deriva y roll medios). */
 void alt_seg_pasada(int64_t ahora, float err, float pitch, float roll, float u, bool sat, float dx)
 {
     if (E->alt.seg.estado == 0) return;
@@ -276,7 +307,12 @@ void alt_seg_pasada(int64_t ahora, float err, float pitch, float roll, float u, 
     }
 }
 
-/* Suma una pasada a una ventana de estadisticas del equilibrio */
+/* ======================================================================================
+ * 4. Ventanas EQ
+ * ====================================================================================== */
+
+/* Suma una pasada a una ventana de estadisticas del equilibrio: minimos, maximos y sumas
+   (de las sumas salen medias y rms al imprimir). Se usa para la ventana de 1 s y para la sesion */
 void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc)
 {
     if (v->n == 0) {

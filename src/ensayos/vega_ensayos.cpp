@@ -1,4 +1,35 @@
-/* VEGA ensayos: pruebas de banco de fases pasadas (a + - t b z 1 2 p o T Z M); solo en modo MANUAL. */
+/*
+ * VEGA · ensayos/vega_ensayos.cpp — las pruebas de banco
+ *
+ * Son las pruebas que se usaron en las fases del plan para medir el robot. No dejan ningun dato
+ * que use el programa final (salvo M, que puede poner U_f) y solo valen en MANUAL. Se guardan
+ * para poder repetirlas.
+ *
+ *   a     objetivo +20 gr en modo angulo (y vuelta a 0 con otra a)
+ *   + -   techo de tension: 2,0 / 2,8 / 4,2 V (el de 4,2 V, el pico, dura poco y vuelve solo)
+ *   t     periodo del lazo: 3 / 5 / 1 / 2 ms
+ *   p o   ganancia P del lazo de velocidad
+ *   b     ensayo de 10 min: los dos motores van de 0 a +20 gr y vuelta cada 5 s
+ *   1 2   motor bloqueado (FOC1 / FOC2): se sujeta el eje, se pide +90 gr durante 3 s y se
+ *         apunta la tension (la corriente se calcula, no se mide)
+ *   z     enciende o apaga el vigilante I2C de los encoders
+ *   T     pulso de par en equilibrio: +A V en las dos ruedas 150 ms y la respuesta durante 4 s
+ *   Z M   ensayo de arranque (Z elige la rueda): tension que hace falta para que la rueda
+ *         arranque y para que se pare, en rampas de 20 mV; con LAS DOS, la media pasa a U_f
+ *   u     prueba de signos de la IMU: 3 s de captura con el robot inclinado a mano
+ *   P P   panico de prueba: provoca un fallo a proposito para ver el volcado y el reinicio
+ *
+ * Todo corre en la tarea del lazo (ordenes y pasos dentro de su vuelta), salvo u y P, que
+ * corren en la tarea de informe porque solo leen la IMU o imprimen.
+ *
+ * Contenido:
+ *   1. Estado interno
+ *   2. Ensayo de arranque (M): la pasada y sus piezas
+ *   3. Pulso de par (T)
+ *   4. Ordenes sencillas: a + - t b z p o
+ *   5. Ensayo de 10 min (su paso), arranque (M) y bloqueo (1 2)
+ *   6. Teclas de la tarea de informe: prueba de signos (u) y panico (P P)
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -28,6 +59,10 @@
 #include "vega_lazo_interno.h"
 #include "vega_ensayos.h"
 
+/* ======================================================================================
+ * 1. Estado interno
+ * ====================================================================================== */
+
 /* Solo para las lineas de u y P, que corren en la tarea de informe; lo del lazo va por la cola de avisos */
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
@@ -40,9 +75,18 @@ static float arr_vel(void);
 static void arr_mandar(float u);
 static void arr_cerrar_rampa(float phi);
 
+/* Hora de inicio del ensayo de 10 minutos */
 static volatile int64_t g_ensayo_t0_us = 0;
 
-/* Una pasada del ensayo (en el lazo, ANTES de loopFOC/move) */
+/* ======================================================================================
+ * 2. Ensayo de arranque (M)
+ * ====================================================================================== */
+
+/* Una pasada del ensayo de arranque (en el lazo, entre eq_ley y loopFOC/move). Cada rampa:
+   fase 0: 1 s a 0 V, mide el ruido de la velocidad en reposo;
+   fase 1: sube 20 mV cada 250 ms hasta que la rueda gira 10 gr (tension de arranque) o hasta 1,5 V;
+   fase 2: baja 20 mV cada 250 ms hasta que la rueda se para (tension a la que se para).
+   Las rampas alternan el sentido. Si la rueda se aleja mas de 720 gr, la serie se corta. */
 void arr_pasada(int64_t ahora)
 {
     if (!E->ensayos.arr.activo) return;
@@ -206,7 +250,11 @@ bool arr_usa(int i)
     return E->ensayos.arr.objetivo == ARR_OBJ_LAS_DOS || E->ensayos.arr.objetivo == ARR_OBJ_GIRO || E->ensayos.arr.objetivo == i;
 }
 
-/* Pulso de par T: registra la respuesta y lo cierra al acabar la ventana */
+/* ======================================================================================
+ * 3. Pulso de par (T)
+ * ====================================================================================== */
+
+/* Pulso de par T (dentro de eq_ley, en cada pasada): apunta el error y la u, y lo cierra a los 4 s */
 void ley_pulso_pasada(int64_t ahora, float err_gr, float u)
 {
     const int64_t dtp = ahora - E->ensayos.pulso.t0_us;
@@ -225,7 +273,8 @@ void ley_pulso_pasada(int64_t ahora, float err_gr, float u)
     }
 }
 
-/* T: pulso de par en equilibrio */
+/* T: pulso de par en equilibrio. Solo 2 s despues de entrar y con el error pequeno; abre tambien
+   un seguimiento EQ POS para ver cuanto se desplaza */
 void orden_eq_pulso(void)
 {
     if (!lazo_sesion_eq() || !E->eq.on) { avisar(AV_EQ_RECHAZO, 'T', EQRZ_T_NO_EQ, 0); return; }
@@ -258,6 +307,11 @@ void orden_eq_pulso(void)
     avisar(AV_EQ_PULSO_INI, -1, 0, desde_s);
     if (E->pos.seg.estado == 0) seg_empezar(1, E->ensayos.pulso.k, ahora, E->pos.x_cm, E->pos.xref_cm);
 }
+
+/* ======================================================================================
+ * 4. Ordenes sencillas: a + - t b z p o
+ *    Las llama aplicar_orden (vega_lazo.cpp) en la tarea del lazo; si no se puede, aviso de rechazo.
+ * ====================================================================================== */
 
 /* a: objetivo +20 grados en modo angulo */
 void orden_obj(int est)
@@ -330,7 +384,11 @@ void orden_p_vel(orden_t o, int est)
     avisar(AV_P, -1, 0, 0);
 }
 
-/* Ensayo de 10 minutos: alterna el objetivo cada PASO_OBJ_S */
+/* ======================================================================================
+ * 5. Ensayo de 10 min (su paso en cada vuelta), arranque (M) y bloqueo (1 2)
+ * ====================================================================================== */
+
+/* Ensayo de 10 minutos (cada vuelta del lazo): alterna el objetivo cada PASO_OBJ_S */
 void lazo_ensayo_10min(int64_t t0)
 {
         const int fase = (int)((t0 - g_ensayo_t0_us) / ((int64_t)PASO_OBJ_S * US_POR_S_ENTERO));
@@ -340,7 +398,8 @@ void lazo_ensayo_10min(int64_t t0)
         }
 }
 
-/* M: serie del ensayo de arranque */
+/* M: empieza la serie del ensayo de arranque (en LAZO, fuera del equilibrio). Las ruedas del
+   ensayo pasan a modo tension a 0 V; las demas siguen sujetas en modo angulo */
 void orden_arr(int est)
 {
     if (est != EST_LAZO || lazo_sesion_eq() || E->ensayos.en_marcha || E->ensayos.bloqueo) { avisar(AV_RECHAZO, -1, RZ_ARR_ESTADO, 0); return; }
@@ -364,7 +423,7 @@ void orden_arr(int est)
     avisar(AV_ARR_INI, E->ensayos.arr.objetivo, 0, 0.0f);
 }
 
-/* 1/2: prueba de motor bloqueado */
+/* 1/2: prueba de motor bloqueado: techo de 2,8 V y objetivo +90 gr con el eje sujeto a mano */
 void orden_bloqueo(orden_t o, int est)
 {
     if (est != EST_LAZO) { avisar(AV_RECHAZO, -1, RZ_NO_LAZO, 0); return; }
@@ -388,7 +447,8 @@ void orden_bloqueo(orden_t o, int est)
     avisar(AV_BLOQUEO, k, 0, E->ensayos.bloqueo_med.base * RAD_A_GRADOS);
 }
 
-/* Prueba de motor bloqueado: acumula y la cierra a los BLOQUEO_MS */
+/* Prueba de motor bloqueado (cada vuelta del lazo): apunta la tension y lo que se mueve el eje;
+   a los BLOQUEO_MS devuelve el objetivo al punto de partida */
 void lazo_bloqueo(int64_t t0)
 {
         const int k = E->ensayos.bloqueo_med.motor;
@@ -422,14 +482,21 @@ void vega_ensayos_iniciar(vega_estado_t *e)
     E = e;
 }
 
+/* ======================================================================================
+ * 6. Teclas de la tarea de informe: u y P P
+ * ====================================================================================== */
+
+/* Prueba de signos (u): captura en curso, postura inicial y picos del giroscopo */
 static bool        g_cap_activa = false;
 static int64_t     g_cap_fin_us = 0;
 static uint32_t    g_cap_n = 0;
 static bool        g_cap_ini_ok = false;
 static imu_robot_t g_cap_ini;
 static float       g_cap_pico[3];
+/* Direccion donde escribe el panico (0): volatile para que el compilador no lo quite */
 static volatile uintptr_t s_dir_panico = 0;
 
+/* Tecla u: empieza una captura de IMU_CAPTURA_MS guardando la postura de partida */
 void ens_captura_tecla(void)
 {
     if (g_cap_activa) { ESP_LOGW(TAG, "PRUEBA DE SIGNOS: ya hay una en marcha"); return; }
@@ -442,7 +509,8 @@ void ens_captura_tecla(void)
                   "en ella hasta que salga la linea 'IMU u %" PRIu32 "'", g_cap_n, IMU_CAPTURA_MS / 1000, g_cap_n);
 }
 
-/* Tecla u, cada tick: picos de la prueba de signos y, al acabar, la linea IMU u */
+/* Tecla u, cada vuelta de la tarea de informe: picos del giroscopo y, al acabar, la linea IMU u
+   con el cambio de cada angulo y lo que se esperaba ver */
 void ens_captura_tick(const imu_robot_t &r)
 {
     if (!g_cap_activa) return;
@@ -466,13 +534,16 @@ void ens_captura_tick(const imu_robot_t &r)
              (double)dyaw, g_cap_ini_ok ? (double)(r.yaw_g - a.yaw_g) : 0.0);
 }
 
+/* Escribe en la direccion 0: la placa se cuelga (panico) y se reinicia. noinline para que el
+   volcado (Backtrace) muestre esta funcion por su nombre */
 static void __attribute__((noinline)) panico_de_prueba(void)
 {
     volatile uint32_t *const p = (volatile uint32_t *)s_dir_panico;
     *p = 0xDEADBEEFu;
 }
 
-/* Tecla P P: panico de prueba con los motores parados */
+/* Tecla P P: panico de prueba. Solo con los motores sin par; la segunda P tiene que llegar entre
+   0,2 y 3 s despues de la primera. Antes suelta las patas */
 void ens_panico_tecla(void)
 {
     static int64_t t_primera = 0;

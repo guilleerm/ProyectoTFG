@@ -1,4 +1,28 @@
-/* VEGA ui: teclas, ayuda y lineas de registro de la consola (los avisos, en vega_avisos.cpp). */
+/*
+ * VEGA · ui/vega_ui.cpp — la consola: teclas, lineas de cada segundo y la tarea de informe
+ *
+ * La consola es el USB del ESP32 conectado al PC (pio device monitor). Por ahi entran las
+ * teclas y salen todas las lineas del registro. Todo esto corre en la tarea de informe
+ * (nucleo 1), que da una vuelta cada 10 ms (tarea_informe, al final del fichero):
+ *
+ *   1. Lee las teclas del USB y las reparte (primero pasan por el mando, que puede quedarselas).
+ *   2. Imprime los avisos que ha dejado el lazo en su cola (vega_avisos.cpp).
+ *   3. Mueve los servos de las patas, atiende las capturas de la IMU (u, 7) y la maquina del mando.
+ *   4. Avisa si ha disparado el perro; linea EQ cada 100 ms en equilibrio; linea de bloqueo.
+ *   5. Fin del ensayo de 10 minutos.
+ *   6. Cada segundo: lee la bateria e imprime las lineas A, B, I, M y C.
+ *
+ * Las teclas van por dos caminos:
+ *   - la mayoria se convierte en una orden (enviar) que ejecuta el lazo en su tarea;
+ *   - las que solo cambian un ajuste (tecla_*: A, X, K, G, O...) lo escriben aqui mismo en E,
+ *     y el lazo lo lee en su siguiente vuelta.
+ *
+ * Contenido:
+ *   1. Estado interno                    5. Lista de teclas (h / ?)
+ *   2. Utilidades y copias de medidas    6. Teclas que cambian un ajuste (tecla_*)
+ *   3. Resumen (j) y marca (m)           7. Reparto de teclas y lectura del USB
+ *   4. Lineas EQ, A, B, I y M            8. La tarea de informe y el arranque del USB
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -51,7 +75,13 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
 static void tecla(char c);
 static void leer_teclado(void);
 
+/* ======================================================================================
+ * 1. Estado interno
+ * ====================================================================================== */
+
+/* Bateria: ultima lectura, extremos y contadores de fallos (lineas M y resumen) */
 static volatile float   g_bat_ultima = NAN;        /* ultima lectura del divisor (V) */
+/* Teclado: teclas atendidas, bytes descartados (eco del PC) y marcas puestas con m */
 static uint32_t g_teclas = 0, g_descartados = 0, g_marcas = 0;
 static uint32_t g_autorrepeticion = 0;      /* bytes tirados por autorrepeticion */
 static float    g_bat_min = 99.0f, g_bat_max = 0.0f;
@@ -59,12 +89,17 @@ static int      g_pin_max_mv = 0;
 static uint32_t g_bat_sat = 0, g_bat_err = 0;
 static uint32_t g_aviso_bat = 0;
 
+/* ======================================================================================
+ * 2. Utilidades y copias de las medidas
+ * ====================================================================================== */
+
 /* Ultima tension de bateria leida por la tarea de informe (V) */
 float ui_bat_ultima(void)
 {
     return g_bat_ultima;
 }
 
+/* Sentido de un motor como texto (cabecera del arranque y lineas de calibracion) */
 const char *nombre_sentido(int s)
 {
     if (s == (int)Direction::CW)  return "CW (+1)";
@@ -72,7 +107,7 @@ const char *nombre_sentido(int s)
     return "?";
 }
 
-/* Copias de las ventanas (una sola vez por linea de informe) */
+/* Copia la ventana de medidas del lazo de este segundo y la pone a cero (bajo mux_lazo) */
 static void recoger_ventana(vent_t *v, uint32_t *pasadas)
 {
     portENTER_CRITICAL(&E->sync.mux_lazo);
@@ -93,7 +128,7 @@ static void recoger_ventana(vent_t *v, uint32_t *pasadas)
     portEXIT_CRITICAL(&E->sync.mux_lazo);
 }
 
-/* Copia del estado de la IMU */
+/* Copia el estado de la IMU y pone a cero sus latencias (bajo imu.mux) */
 static void recoger_imu(imu_est_t *d)
 {
     portENTER_CRITICAL(&E->imu.mux);
@@ -105,7 +140,11 @@ static void recoger_imu(imu_est_t *d)
     portEXIT_CRITICAL(&E->imu.mux);
 }
 
-/* Resumen: la tabla por periodo y los contadores (lo que se cita) */
+/* ======================================================================================
+ * 3. Resumen (j) y marca (m)
+ * ====================================================================================== */
+
+/* Resumen (tecla j y fin del ensayo de 10 min): el peor caso de cada periodo del lazo y todos los contadores */
 static void resumen(const char *quien, uint32_t segundos)
 {
     const esp_reset_reason_t motivo = esp_reset_reason();
@@ -181,8 +220,6 @@ static void resumen(const char *quien, uint32_t segundos)
     ESP_LOGW(TAG, "===================================================");
 }
 
-/* Imprime los avisos que deja el lazo en la cola */
-
 /* Letra del modo del motor para la linea A */
 static char en_mandada(void)
 {
@@ -204,9 +241,14 @@ static void marca(void)
              E->ensayos.en_marcha ? "en marcha" : "parado", en_mandada(), en_mandada(), g_marcas);
 }
 
+/* ======================================================================================
+ * 4. Lineas de registro: EQ y las de cada segundo
+ * ====================================================================================== */
+
+/* Pitch minimo y maximo vistos desde el arranque (linea I) */
 static float       g_pitch_min = PITCH_CENTINELA_GR, g_pitch_max = -PITCH_CENTINELA_GR;
 
-/* Cada tick: capturas u y 7 */
+/* Cada vuelta: extremos del pitch y las capturas de la IMU del pendulo (7) y de los signos (u) */
 static void imu_tick(void)
 {
     imu_robot_t r;
@@ -217,7 +259,8 @@ static void imu_tick(void)
     ens_captura_tick(r);
 }
 
-/* Linea EQ: cada 100 ms mientras la ley manda */
+/* Linea EQ: cada 100 ms mientras la ley manda, con la ventana que ha ido sumando el lazo
+   (medias y extremos de error, u, velocidad, posicion, rumbo y altura). n vuelve a 1 en cada sesion */
 static void eq_linea(void)
 {
     static uint32_t n_linea = 0;
@@ -264,7 +307,7 @@ static void eq_linea(void)
              (E->ensayos.pulso.estado == 1) ? E->ensayos.pulso.k : (uint32_t)0);
 }
 
-/* Lineas A, B, I y M de cada segundo */
+/* Lineas de cada segundo: A (tiempos del lazo), B (encoders y motores), I (IMU) y M (bateria y arranque) */
 static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, float bat, const bat_lectura_t *l)
 {
     vent_t v;
@@ -357,7 +400,11 @@ static void informar(uint32_t n, int64_t ventana_us, esp_reset_reason_t motivo, 
              (int)motivo, nombre_reset(motivo));
 }
 
-/* Lista de teclas */
+/* ======================================================================================
+ * 5. Lista de teclas
+ * ====================================================================================== */
+
+/* Lista de teclas (h o ?): una linea por grupo */
 void ayuda(void)
 {
     ESP_LOGI(TAG, "TECLAS: i ARMAR | c CALIBRAR initFOC los dos (RUEDAS EN EL AIRE) | k grabar en la NVS lo medido con c | "
@@ -392,6 +439,12 @@ void ayuda(void)
                   "M ensayo de arranque (en LAZO, fuera del equilibrio; lineas ARR) | O compensacion de friccion si/no | "
                   "8 / 9 U_f baja / sube 20 mV | W estimador de wrel: libreria (0,05 s) / dx/dt 10 pasadas");
 }
+
+/* ======================================================================================
+ * 6. Teclas que cambian un ajuste
+ *    Escriben en E desde esta tarea (nucleo 1); el lazo lo lee en su siguiente vuelta.
+ *    Las que solo valen fuera del equilibrio lo comprueban y lo dicen.
+ * ====================================================================================== */
 
 /* A: velocidad del theta0 automatico */
 static void tecla_trim_auto(void)
@@ -647,7 +700,12 @@ static void tecla_alt_tabla(void)
     }
 }
 
-/* Una tecla del teclado */
+/* ======================================================================================
+ * 7. Reparto de teclas y lectura del USB
+ * ====================================================================================== */
+
+/* Una tecla: a su orden (enviar, la ejecuta el lazo) o a su tecla_* (ajuste aqui mismo).
+   Las teclas 7, u y P solo valen en MANUAL (E->ensayos.ok) */
 static void tecla(char c)
 {
     g_teclas++;
@@ -743,7 +801,9 @@ static void tecla(char c)
     }
 }
 
-/* Lee el USB y entrega las teclas (descarta el eco del PC) */
+/* Lee el USB y entrega las teclas. Descarta lo que no es una tecla de verdad: lo que llega en
+   los primeros 3 s (el eco del PC al abrir el monitor), mas de 2 bytes de golpe en 10 ms (otra
+   rafaga de eco) y el mismo byte antes de 60 ms (tecla mantenida). */
 static void leer_teclado(void)
 {
     if (!E->hw.teclado_ok) return;
@@ -774,7 +834,11 @@ static void leer_teclado(void)
     }
 }
 
-/* Tarea de informe: teclado, servos, mando, avisos y lineas de cada segundo */
+/* ======================================================================================
+ * 8. La tarea de informe y el arranque del USB
+ * ====================================================================================== */
+
+/* Tarea de informe (nucleo 1, una vuelta cada 10 ms): los pasos de la cabecera del fichero */
 void tarea_informe(void *arg)
 {
     (void)arg;
@@ -787,6 +851,7 @@ void tarea_informe(void *arg)
 
     for (;;) {
         vTaskDelayUntil(&ultimo, pdMS_TO_TICKS(PERIODO_TECLADO_MS));
+        /* 1-3. Teclas, avisos, servos, IMU y mando */
         leer_teclado();
         imprimir_avisos();
         servo_control_tick();          /* los servos, cada 10 ms */
@@ -795,6 +860,7 @@ void tarea_informe(void *arg)
 
         const int64_t ahora = esp_timer_get_time();
 
+        /* 4. Perro, linea EQ y linea de bloqueo */
         static uint32_t perro_visto = 0;
         if (E->robot.perro_disparos != perro_visto) {
             perro_visto = E->robot.perro_disparos;
@@ -813,6 +879,7 @@ void tarea_informe(void *arg)
             t_blq = ahora;
         }
 
+        /* 5. Fin del ensayo de 10 min: manda parar y, si la orden entra, imprime el resumen */
         if (E->ensayos.en_marcha && ahora >= E->ensayos.fin_us) {
             const orden_t fin = ORD_PARAR;
             if (xQueueSend(E->sync.q_orden, &fin, 0) == pdTRUE) {
@@ -821,6 +888,7 @@ void tarea_informe(void *arg)
             }
         }
 
+        /* 6. Cada segundo: bateria (con aviso si baja de AVISO_BAT_V) y lineas A, B, I, M y C */
         if (ahora - t_inf >= (int64_t)PERIODO_INFORME_MS * 1000) {
             bat = bat_volts(&l);
             g_bat_ultima = bat;
@@ -844,7 +912,7 @@ void tarea_informe(void *arg)
     }
 }
 
-/* Instala el driver del USB para leer teclas */
+/* Instala el driver del USB para leer teclas (app_main); sin el, el robot va sin teclado */
 bool teclado_init(void)
 {
     if (!usb_serial_jtag_is_driver_installed()) {

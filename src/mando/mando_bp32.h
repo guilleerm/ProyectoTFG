@@ -1,4 +1,9 @@
-/* VEGA mando: interfaz del enlace BLE. */
+/*
+ * VEGA · mando/mando_bp32.h — interfaz del enlace BLE con el mando (fichero C)
+ *
+ * Todas las funciones se pueden llamar desde cualquier tarea: lo que toca el Bluetooth se
+ * pide al hilo BLE y este lo hace en su turno.
+ */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -7,6 +12,7 @@
 extern "C" {
 #endif
 
+/* Bits de mando_foto_t.botones */
 #define MB_A      (1u << 0)
 #define MB_B      (1u << 1)
 #define MB_X      (1u << 2)
@@ -25,23 +31,28 @@ enum {
     MV_LARGA3,
 };
 
+/* Lo ultimo que ha mandado el mando */
 typedef struct {
-    int32_t  ax, ay;
+    int32_t  ax, ay;                 /* stick izquierdo, sin escalar (lo que da Bluepad32) */
     uint16_t botones;
     uint8_t  bateria;
-    int64_t  t_us;
-    uint32_t n;
+    int64_t  t_us;                   /* hora del ultimo informe (0 = ninguno) */
+    uint32_t n;                      /* informes recibidos */
 } mando_foto_t;
 
-void mando_bp32_arrancar(void);
+/* ---- Arranque y lectura ---- */
+void mando_bp32_arrancar(void);                  /* crea la tarea BLE */
 void mando_bp32_foto(mando_foto_t *f);
 bool mando_bp32_enlazado(void);
-void mando_bp32_emparejar(void);
-void mando_bp32_olvidar(void);
-void mando_bp32_vibrar(int patron);
+/* ---- Emparejar, olvidar, vibrar ---- */
+void mando_bp32_emparejar(void);                 /* tecla #: 60 s para emparejar uno nuevo */
+void mando_bp32_olvidar(void);                   /* tecla $ */
+void mando_bp32_vibrar(int patron);              /* MV_* */
 bool mando_bp32_emparejando(void);
+/* ---- Huecos entre informes (linea C) ---- */
 uint32_t mando_bp32_gap_ventana_ms(void);
 uint32_t mando_bp32_gap_total_ms(void);
+/* ---- Direccion del mando: el hilo BLE no graba la NVS; lo marca y lo graba vega_mando ---- */
 void mando_bp32_poner_mac(const uint8_t mac[6], bool valida);
 bool mando_bp32_mac_pendiente(uint8_t mac[6]);
 void mando_bp32_mac_grabada(void);
@@ -52,6 +63,7 @@ enum { ME_NADA = 0, ME_CONECTADO, ME_DESCONECTADO, ME_EMPAREJADO, ME_EMPAREJAR_A
        ME_OLVIDADO, ME_RECHAZADO };
 int mando_bp32_evento(uint8_t mac[6]);
 
+/* La define vega_mando.cpp: el hilo BLE la llama al ver LB + RB */
 void mando_matar(void);
 
 #ifdef __cplusplus

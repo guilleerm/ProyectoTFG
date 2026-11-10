@@ -1,11 +1,32 @@
 #pragma once
-/* VEGA: tipos compartidos entre modulos. */
+/*
+ * VEGA · vega_tipos.h — tipos compartidos entre modulos
+ *
+ * Las estructuras y enumeraciones que usan varios modulos: estados del robot, ordenes y avisos
+ * que viajan por las colas, motivos de corte y de rechazo, y los registros que el lazo rellena
+ * para que la consola los imprima (ventanas de medida y seguimientos EQ POS / EQ GIRO / EQ ALT).
+ *
+ * Indice:
+ *   1. Servos y estado de los motores        4. Medidas del lazo (linea A)
+ *   2. NVS y calibracion de initFOC          5. IMU y bateria
+ *   3. Ordenes, avisos, rechazos y cortes    6. Seguimientos, medidas del equilibrio y ensayos
+ *
+ * Ojo: el orden de los valores de un enum importa. Varios se guardan, se comparan o se
+ * imprimen como numero; antes de quitar o reordenar uno hay que buscar donde se usa.
+ */
 #include <stdbool.h>
 #include <stdint.h>
 #include "vega_config.h"
 
+
+/* ======================================================================================
+ * 1. Servos y estado de los motores
+ * ====================================================================================== */
+
+/* Modo de un servo: PARADO va a su objetivo con rampa y se queda; LENTO y RAPIDO hacen vaiven entre extremos (v / w) */
 typedef enum { SERVO_PARADO = 0, SERVO_LENTO, SERVO_RAPIDO } servo_modo_t;
 
+/* Estado de un servo: si da pulsos, a donde va (objetivo_us) y por donde va (actual_us) */
 typedef struct {
     bool     activo;
     servo_modo_t modo;
@@ -17,10 +38,22 @@ typedef struct {
     int      espera_ms;         /* ms que lleva parado en el extremo */
 } servo_est_t;
 
-/* Estado */
+/* Estado de los motores:
+   REPOSO      drivers sin habilitar, las ruedas giran libres;
+   ARMADO      drivers listos pero sin par (EN a 0);
+   ARRANCANDO  initFOC en marcha (tecla g);
+   LAZO        los motores sujetan la posicion: aqui puede entrar el equilibrio (q);
+   CALIBRANDO  una calibracion (c, x, l) usa los motores. */
 typedef enum { EST_REPOSO = 0, EST_ARMADO, EST_ARRANCANDO, EST_LAZO, EST_CALIBRANDO } estado_t;
 
-/* Datos del arranque de produccion (lo que se anota a mano) */
+
+/* ======================================================================================
+ * 2. NVS y calibracion de initFOC
+ *    initFOC es la puesta en marcha del motor en SimpleFOC: busca el cero electrico (el angulo
+ *    del encoder que corresponde a una posicion de las fases) y el sentido del encoder.
+ * ====================================================================================== */
+
+/* Datos del arranque de produccion de un motor (tecla g, con los ceros de la NVS): tiempos y resultado */
 typedef struct {
     volatile int hecha;
     volatile int ms_init;
@@ -29,7 +62,7 @@ typedef struct {
     volatile float cero;
 } prod_t;
 
-/* R3: lo que mide 'c' (la busqueda de la repetida en el robot) */
+/* Lo que mide la calibracion c de un motor: una busqueda completa de initFOC (cero y sentido); veces = cuantas se han hecho */
 typedef struct {
     volatile int   hecha;
     volatile int   veces;
@@ -38,7 +71,7 @@ typedef struct {
     volatile int   ms;
 } cal_t;
 
-/* NVS */
+/* Lo que se graba en la NVS (clave prod): cero y sentido de cada motor, con version y CRC para detectar datos rotos */
 typedef struct {
     uint32_t version;
     float    cero[2];             /* zero_electric_angle (rad) */
@@ -47,7 +80,7 @@ typedef struct {
     uint32_t crc;                 /* esp_rom_crc32_le de los bytes anteriores */
 } nvs_prod_t;
 
-/* Motor bloqueado */
+/* Ensayo de motor bloqueado (teclas 1 / 2): eje sujeto, el lazo empuja al tope durante 3 s */
 typedef struct {
     int      activo;
     int      motor;
@@ -61,7 +94,14 @@ typedef struct {
     float    uq, ua, ub, uc, mov;
 } bloqueo_t;
 
-/* Ordenes y avisos */
+
+/* ======================================================================================
+ * 3. Ordenes, avisos, rechazos y cortes
+ *    Una orden va de la consola o el mando al lazo por la cola q_orden.
+ *    Un aviso va del lazo a la tarea de informe por la cola q_aviso, que es quien imprime.
+ * ====================================================================================== */
+
+/* Ordenes al lazo (una por tecla o boton que tiene que ejecutar el lazo) */
 typedef enum {
     ORD_ARMAR, ORD_ARRANCAR, ORD_OBJ, ORD_SUBIR, ORD_BAJAR, ORD_PERIODO, ORD_ENSAYO,
     ORD_SERVO_ENGANCHAR, ORD_SERVO_LENTO, ORD_SERVO_RAPIDO, ORD_VIGILANTE,
@@ -78,6 +118,7 @@ typedef enum {
     ORD_ALT_IR_BAJA, ORD_ALT_IR_NOMINAL, ORD_ALT_IR_ALTA   /* botones X Y B del mando */
 } orden_t;
 
+/* Avisos del lazo a la consola: que ha pasado (cada uno tiene su linea en vega_avisos.cpp) */
 typedef enum {
     AV_ARMADO, AV_ARMADO_FALLO, AV_ARRANCANDO, AV_ARRANQUE_FIN, AV_LAZO, AV_PARA,
     AV_UQ, AV_OBJ, AV_PERIODO, AV_ENSAYO, AV_PICO_FIN, AV_CORTE, AV_RECHAZO,
@@ -96,6 +137,7 @@ typedef enum {
     AV_ALT_QUIETO_INI
 } aviso_cod_t;
 
+/* Por que el lazo rechaza una orden (aviso AV_RECHAZO; el texto, en texto_rechazo) */
 typedef enum {
     RZ_NO_ARMADO, RZ_EN_MARCHA, RZ_YA_ARMADO, RZ_NO_LAZO, RZ_TECHO, RZ_SUELO,
     RZ_P_TECHO, RZ_P_SUELO, RZ_ENSAYO, RZ_SIN_NVS, RZ_BLOQUEO,
@@ -105,7 +147,7 @@ typedef enum {
     RZ_ALT_RAMPA
 } rechazo_t;
 
-/* Motivos de rechazo de las teclas r, e y q */
+/* Por que se rechaza una orden del equilibrio (r, e, q, T, E, giro, altura; el texto, en texto_eq_rechazo) */
 typedef enum {
     EQRZ_NO_LAZO = 1, EQRZ_ENSAYO, EQRZ_BLOQUEO, EQRZ_SIN_SIGNOS, EQRZ_SENTIDO, EQRZ_SIN_TH0,
     EQRZ_IMU, EQRZ_IMU_EDAD, EQRZ_ERR, EQRZ_ROLL, EQRZ_PATAS,
@@ -124,6 +166,7 @@ typedef enum {
 /* Resultado de las ordenes de la NVS (campo motivo del aviso AV_NVS) */
 typedef enum { NVS_GRABADO = 1, NVS_GRABADO_FALLO, NVS_BORRADO, NVS_BORRADO_FALLO } nvs_res_t;
 
+/* Motivo de un corte de seguridad (el texto, en texto_corte). Empiezan en 1: el 0 es sin corte */
 typedef enum {
     CORTE_ERROR = 1, CORTE_VELOCIDAD, CORTE_I2C, CORTE_PASADA,
     CORTE_CAIDA, CORTE_CAIDA_ROLL, CORTE_IMU, CORTE_SATURACION, CORTE_RECORRIDO, CORTE_GIRO, CORTE_PERRO,
@@ -131,6 +174,7 @@ typedef enum {
     CORTE_SEGUIMIENTO                                /* modo mando: |x - x_ref| > 25 cm 500 ms */
 } corte_t;
 
+/* Un aviso tal como viaja por la cola: codigo, motor (-1 = ninguno), motivo y un valor numerico */
 typedef struct {
     uint8_t cod;
     int8_t  motor;
@@ -138,7 +182,13 @@ typedef struct {
     float   valor;
 } aviso_t;
 
-/* Desglose del tiempo de la pasada */
+
+/* ======================================================================================
+ * 4. Medidas del lazo (las lee la tarea de informe una vez por segundo)
+ * ====================================================================================== */
+
+/* Ventana de 1 s de la linea A: cuanto tarda cada parte de la vuelta (us) y como van los motores.
+   i2c = leer el encoder, lf = loopFOC (control del motor), mv = move (lazo de posicion) */
 typedef struct {
     uint32_t n;
     uint32_t dt_max;
@@ -153,7 +203,7 @@ typedef struct {
     float    uq_max[2], uq_sum[2];
 } vent_t;
 
-/* Acumulado del peor caso POR PERIODO (el que se cita en el plan) */
+/* Peor caso acumulado de cada periodo del lazo (1, 2, 3 y 5 ms), para el resumen */
 typedef struct {
     int      periodo_ms;
     uint32_t n;
@@ -163,7 +213,13 @@ typedef struct {
     uint32_t sobre_T, sobre_08T;
 } acum_t;
 
-/* IMU */
+
+/* ======================================================================================
+ * 5. IMU y bateria
+ * ====================================================================================== */
+
+/* Estado y contadores de la IMU: ultimo cuaternion (qw..qk), giroscopo, horas y latencias.
+   rv = vector de rotacion (la orientacion); huecos y bad_sn = informes perdidos o corruptos */
 typedef struct {
     uint32_t rv_total;
     uint32_t huecos;
@@ -186,6 +242,7 @@ typedef struct {
     uint32_t lat_max_arr_us;
 } imu_est_t;
 
+/* Una lectura de la bateria: mV en el pin, cuentas del ADC (media, min, max) y si satura */
 typedef struct {
     int   mv_pin;
     int   raw_medio, raw_min, raw_max;
@@ -193,7 +250,7 @@ typedef struct {
     bool  sat_raw, sat_techo, error;
 } bat_lectura_t;
 
-/* Foto de la IMU para el lazo */
+/* Foto de la IMU para el lazo: lo ultimo que llego, ya en ejes del robot, copiado de una vez */
 typedef struct {
     float   pitch_gr, roll_gr;
     float   gy;                 /* rad/s, + mientras el morro baja */
@@ -205,7 +262,15 @@ typedef struct {
     float   yaw_g_gr;           /* gz integrado desde el arranque */
     float   gz;                 /* rad/s, + mientras gira a su izquierda */
 } eq_imu_t;
-/* Seguimiento de un cambio de rumbo */
+
+/* ======================================================================================
+ * 6. Seguimientos, medidas del equilibrio y ensayos
+ *    Un seguimiento mide como responde el robot a un cambio (escalon de rumbo, de altura o de
+ *    posicion) y al acabar la consola imprime una linea con el resultado (EQ GIRO, EQ ALT, EQ POS).
+ *    estado = 0 quiere decir que no hay ninguno en marcha.
+ * ====================================================================================== */
+
+/* Seguimiento de un cambio de rumbo (linea EQ GIRO): fase 1 = llegar, fase 2 = sostener 30 s */
 typedef struct {
     volatile int estado;          /* 0 nada */
     uint32_t k;
@@ -230,7 +295,8 @@ typedef struct {
     float    kpsi, kr;
     int      fuente;
 } gir_t;
-/* La altura */
+
+/* Rampa de altura en curso: de que postura a cual, us de salida y llegada, y por donde va (lambda 0..1) */
 typedef struct {
     int      activo;
     uint32_t k;
@@ -242,7 +308,8 @@ typedef struct {
     int      llego;
     int      en_eq;
 } alt_rampa_t;
-/* Seguimiento de un cambio (o de un quieto con =) */
+
+/* Seguimiento de un cambio de altura o de un quieto con = (lineas EQ ALT) */
 typedef struct {
     volatile int estado;          /* 0 nada */
     uint32_t k;
@@ -268,7 +335,7 @@ typedef struct {
     uint8_t  motivo_fin;
 } alt_seg_t;
 
-/* ensayo de arranque */
+/* Ensayo de arranque (Z / M): una rampa de tension, a que tension arranco la rueda y a cual se paro */
 typedef struct {
     int8_t  sentido;
     float   u_arr;                /* V a la que arranco (-1 = no arranco hasta ARR_UQ_MAX_V) */
@@ -277,6 +344,8 @@ typedef struct {
     float   ruido_w;              /* |wrel| maximo en el segundo a 0 V de antes (rad/s) */
     float   giro_gr;              /* giro total de la rampa (grados, + adelante) */
 } arr_rampa_t;
+
+/* La serie completa del ensayo de arranque: 3 rampas por sentido */
 typedef struct {
     volatile int activo;
     int      objetivo;
@@ -292,7 +361,8 @@ typedef struct {
     arr_rampa_t r[ARR_N];
 } arr_t;
 
-/* Ventana de las lineas EQ (cada 100 ms, como VENT pero propia) y acumulado de la sesion (para EQ FIN) */
+/* Medidas del equilibrio: la ventana de cada linea EQ (100 ms) y el acumulado de la sesion entera (EQ FIN).
+   err = pitch - theta0, u = tension de avance, ws = velocidad de las ruedas respecto al suelo */
 typedef struct {
     uint32_t n;
     float    err_min, err_max, err_sum, err_sum2;  /* pitch - theta0 (grados) */
@@ -334,7 +404,7 @@ typedef struct {
     float   kpsi, kr;
 } eqfin_t;
 
-/* Teclas r y e: las mide el lazo */
+/* Calibracion r (signos de las ruedas): se rueda el robot a mano y se mira hacia donde gira cada encoder */
 typedef struct {
     int      activo;
     int64_t  t0_us;
@@ -346,6 +416,7 @@ typedef struct {
     const char *motivo;
 } eq_r_t;
 
+/* Calibracion e (theta0): 1 s quieto en el punto de equilibrio; media y desviacion del pitch */
 typedef struct {
     int      activo;
     int64_t  t0_us;
@@ -363,7 +434,7 @@ typedef struct {
     int      tabla_n;
 } eq_e_t;
 
-/* Pulso de par (tecla T) */
+/* Pulso de par (tecla T): se suma un empujon de tension y se graba el error de cada pasada durante 4 s */
 typedef struct {
     volatile int estado;
     uint32_t k;
@@ -382,7 +453,7 @@ typedef struct {
     int      imu_hz;
 } eq_pulso_t;
 
-/* Seguimiento de la posicion tras un escalon E o un pulso T */
+/* Seguimiento de la posicion tras un escalon E o un pulso T (linea EQ POS) */
 typedef struct {
     volatile int estado;
     uint32_t k;
@@ -406,7 +477,7 @@ typedef struct {
     int      signo, pos_on;
 } eq_seg_t;
 
-/* Angulos y velocidades EN LOS EJES DEL ROBOT */
+/* Angulos (gr) y velocidades (rad/s) EN LOS EJES DEL ROBOT: pitch + morro abajo, roll - ladeado a la izquierda */
 typedef struct { float pitch, roll, yaw, gx, gy, gz; int64_t t_rv_us, t_gyro_us, t_rv_m_us, t_gyro_m_us;
                  float yaw_g, rv_acc; int rv_cal; } imu_robot_t;   /* yaw_g (gr), rv_acc (gr), rv_cal (0-3) */
 

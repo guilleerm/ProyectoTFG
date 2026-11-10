@@ -1,4 +1,27 @@
-/* VEGA mando: enlace BLE con el mando de Xbox (Bluepad32 + BTstack). */
+/*
+ * VEGA · mando/mando_bp32.c — el enlace Bluetooth (BLE) con el mando de Xbox
+ *
+ * Usa Bluepad32 (que entiende los mandos) sobre BTstack (la pila Bluetooth). Las dos corren en
+ * su propio hilo, tarea_bt, con un bucle de eventos: todo lo que pasa en el enlace llega como
+ * una llamada a las funciones bp_on_* de este fichero. Esta en C porque Bluepad32 es C.
+ *
+ * Como habla con el resto del programa (que corre en otras tareas):
+ *   - del mando hacia fuera: una foto (stick, botones, bateria) bajo s_mux, y una cola de
+ *     eventos (conectado, emparejado...) que la tarea de informe vacia e imprime;
+ *   - de fuera hacia el mando: peticiones (emparejar, olvidar, vibrar) que se marcan en bits y
+ *     se atienden dentro del hilo BLE, porque BTstack solo se puede tocar desde su hilo;
+ *   - LB + RB: el hilo BLE llama directamente a mando_matar(), sin esperar a nadie.
+ *
+ * Solo se acepta el mando emparejado (su direccion, en la NVS). Con # se abre una ventana de
+ * 60 s en la que vale cualquiera, y el primero que se conecta queda emparejado.
+ *
+ * Contenido:
+ *   1. Estado interno y cola de eventos
+ *   2. Vibracion y peticiones al hilo BLE
+ *   3. Lo que avisa Bluepad32 (bp_on_*)
+ *   4. La tarea BLE
+ *   5. Lo que usan los demas (mando_bp32_*)
+ */
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -12,25 +35,34 @@
 
 #include "mando_bp32.h"
 
+/* ======================================================================================
+ * 1. Estado interno y cola de eventos
+ * ====================================================================================== */
+
+/* Ventana de emparejamiento (#) y patrones de vibracion */
 #define EMPAREJAR_MS   60000
 #define VIB_CORTA_MS   150
 #define VIB_LARGA_MS   600
 #define VIB_HUECO_MS   150
 #define VIB_FUERZA     128
 
+/* Cerrojo de todo lo que se comparte con otras tareas */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
+/* Ultima foto del mando, enlace y ventana de emparejamiento */
 static mando_foto_t s_foto;
 static volatile bool s_enlazado = false;
 static volatile bool s_emparejando = false;
+/* Mayor hueco entre dos informes del mando (us): en la ventana actual y desde el arranque */
 static uint32_t s_gap_ventana_us = 0, s_gap_total_us = 0;
+/* Direccion del mando emparejado, y la nueva o el borrado que falta pasar a la NVS */
 static uint8_t  s_mac[6];
 static bool     s_mac_valida = false;
 static uint8_t  s_mac_nueva[6];
 static volatile bool s_mac_pendiente = false;
 static volatile bool s_borrado_pendiente = false;
 
-/* Cola de eventos para la consola */
+/* Cola de eventos para la consola: un anillo de 8 (si se llena, el evento se pierde) */
 typedef struct { int ev; uint8_t mac[6]; } evento_t;
 static evento_t s_ev[8];
 static int s_ev_lee = 0, s_ev_escribe = 0;
@@ -60,6 +92,10 @@ static uni_hid_device_t *s_dev = NULL;
 static btstack_timer_source_t s_t_emparejar;
 static btstack_timer_source_t s_t_vib;
 static int s_vib_quedan = 0, s_vib_dur = 0;
+
+/* ======================================================================================
+ * 2. Vibracion y peticiones al hilo BLE
+ * ====================================================================================== */
 
 /* Un paso del patron de vibracion */
 static void bp_vib_paso(btstack_timer_source_t *ts)
@@ -147,6 +183,10 @@ static void pedir(uint32_t bit)
         btstack_run_loop_execute_on_main_thread(&s_reg);
     }
 }
+
+/* ======================================================================================
+ * 3. Lo que avisa Bluepad32
+ * ====================================================================================== */
 
 /* Callbacks de la plataforma Bluepad32 */
 static void bp_init(int argc, const char **argv) { (void)argc; (void)argv; }
@@ -287,6 +327,10 @@ static struct uni_platform s_plataforma = {
     .register_console_cmds = NULL,
 };
 
+/* ======================================================================================
+ * 4. La tarea BLE
+ * ====================================================================================== */
+
 /* Tarea BLE: arranca BTstack y Bluepad32 y corre su bucle */
 static void tarea_bt(void *arg)
 {
@@ -303,6 +347,10 @@ void mando_bp32_arrancar(void)
 {
     xTaskCreatePinnedToCore(tarea_bt, "bt", 8192, NULL, 3, NULL, 1);
 }
+
+/* ======================================================================================
+ * 5. Lo que usan los demas modulos
+ * ====================================================================================== */
 
 /* Ultima foto del mando */
 void mando_bp32_foto(mando_foto_t *f)

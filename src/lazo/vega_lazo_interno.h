@@ -1,11 +1,17 @@
 #pragma once
-/* VEGA lazo: lo que el lazo comparte con su fichero de medida, calibracion y ensayos (no es para el resto de modulos). */
+/*
+ * VEGA · lazo/vega_lazo_interno.h — lo que el lazo comparte solo con sus vecinos
+ *
+ * Lo incluyen vega_lazo.cpp, vega_lazo_medida.cpp, calibracion y ensayos, que corren dentro
+ * de la tarea del lazo. El resto del programa no debe incluirlo: usa vega_lazo.h.
+ */
 #include <stdio.h>
 #include "esp_simplefoc.h"
 #include "vega_tipos.h"
 #include "vega_estado.h"
 
-/* Consola para los mensajes de la libreria */
+/* Consola para los mensajes de SimpleFOC: los pasa a la consola USB y, de paso, busca el
+   texto del PP check fallido (initFOC no ha visto bien los pares de polos) y lo marca en pp_fallo */
 class ConsolaUSB : public Print {
 public:
     size_t write(uint8_t c) override { vigilar(c); return (fputc((int)c, stdout) == EOF) ? 0 : 1; }
@@ -27,13 +33,14 @@ private:
     size_t pos = 0;
 };
 
-void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor);
+/* ---- De vega_lazo.cpp ---- */
+void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor);   /* aviso a la tarea de informe */
 ConsolaUSB &lazo_consola(void);
-bool lazo_sesion_eq(void);
-float *lazo_base(void);
+bool lazo_sesion_eq(void);                   /* hay sesion de equilibrio abierta */
+float *lazo_base(void);                      /* posicion de cada eje al cerrar el lazo (rad) */
 void seg_empezar(int tipo, uint32_t pulso_k, int64_t ahora, float x_cm, float xref_cm);
 
-/* Suma una pasada a una ventana (EQV o EQS) */
+/* Lo que deja una pasada de eq_ley para las medidas (lo suma eqv_sumar a la ventana y a la sesion) */
 typedef struct {
     bool     hecha;
     float    err_gr, gy, u, ws, techo;
@@ -51,7 +58,7 @@ typedef struct {
     bool     g_tope, g_presu;     /* giro en su tope de 0,8 V / recortado por el presupuesto */
 } eq_pasada_t;
 
-/* vega_lazo_medida.cpp */
+/* ---- De vega_lazo_medida.cpp: seguimientos y ventanas ---- */
 void vega_lazo_medida_iniciar(vega_estado_t *e);
 void seg_cerrar(bool interrumpido, uint8_t motivo);
 void seg_pasada(int64_t ahora, float x_cm);
@@ -63,5 +70,5 @@ void alt_seg_cerrar(bool interrumpido, uint8_t motivo);
 void alt_seg_empezar(int tipo, int64_t ahora, int de, int a, float dur);
 void alt_seg_pasada(int64_t ahora, float err, float pitch, float roll, float u, bool sat, float dx);
 void eqv_sumar(eqv_t *v, const eq_pasada_t *p, uint32_t dt, uint32_t calc);
-/* vega_lazo.cpp, para vega_lazo_medida.cpp */
+/* ---- De vega_lazo.cpp, para vega_lazo_medida.cpp ---- */
 float alt_base_actual(void);
