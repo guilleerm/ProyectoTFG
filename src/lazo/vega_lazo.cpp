@@ -1,4 +1,38 @@
-/* VEGA lazo: la vuelta de control (ordenes, ley de equilibrio, posicion, giro, altura, cortes). */
+/*
+ * VEGA · lazo/vega_lazo.cpp — la vuelta de control
+ *
+ * Es el corazon del robot. La tarea del lazo corre sola en el nucleo 0: hace una vuelta y
+ * descansa 3 ms (el periodo; se cambia con t). En cada vuelta hace, en este orden (tarea_lazo):
+ *
+ *   1. Ordenes: atiende todas las que hayan llegado por la cola (teclas y mando).
+ *   2. Perro: si el perro ha visto el lazo parado, corta.
+ *   3. Calibracion e (si esta en marcha) y rampa de las patas (en cualquier estado).
+ *   4. Con los motores en LAZO:
+ *        a. ensayo de 10 minutos (si esta en marcha);
+ *        b. LEY DE EQUILIBRIO (eq_ley), si esta mandando: calcula la tension de cada rueda;
+ *        c. ensayo de arranque (si esta en marcha);
+ *        d. FOC de los dos motores (loopFOC + move): aplica la tension;
+ *        e. ensayo de bloqueo, cortes por motor y fin del escalon de pico de tension.
+ *      Sin LAZO: lee los encoders cada 10 vueltas (para la consola y la calibracion r).
+ *   5. Medidas: cuanto ha tardado la vuelta y lo que imprimen las lineas A, EQ y EQ FIN.
+ *   6. Corte si la vuelta ha tardado demasiado; descanso de un periodo.
+ *
+ * La ley de equilibrio (eq_ley) va por pasos, cada uno en su funcion ley_*:
+ *   foto de la IMU -> avance de las ruedas -> velocidad -> posicion x -> peticiones de posicion
+ *   -> mando (rampas de v y w) -> tabla de altura -> theta0 automatico o termino de posicion
+ *   -> u = Kp e + Kd gy + Kv (w - w_ref) + friccion, con techo -> rumbo y u_giro
+ *   -> tension de cada rueda -> medidas -> cortes del equilibrio.
+ *
+ * El lazo NUNCA imprime: cuenta lo que pasa con avisar() y la tarea de informe lo escribe.
+ * Lo que comparte con calibracion, ensayos y su fichero de medida esta en vega_lazo_interno.h.
+ *
+ * Contenido del fichero (de abajo arriba: cada parte usa las de encima):
+ *    1. Estado interno del lazo           6. La ley de equilibrio (eq_ley)
+ *    2. Avisos y utilidades               7. Entrar en equilibrio y arrancar los motores
+ *    3. Altura: rampas de las patas       8. Ordenes (una funcion por tecla o grupo)
+ *    4. Salir del equilibrio y cortes     9. La tarea del lazo, paso a paso
+ *    5. Piezas de la ley (ley_*)         10. Perro guardian y lo que usan los demas
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -37,9 +71,17 @@ extern "C" {
 #include "vega_calibracion.h"
 #include "vega_ensayos.h"
 
+/* ======================================================================================
+ * 1. Estado interno del lazo
+ *    Todo lo que es SOLO del lazo vive aqui como static (no lo ve ningun otro modulo).
+ *    Las s_*_visto guardan el ultimo contador *_pide atendido: la consola sube el contador
+ *    para pedir algo y el lazo lo atiende cuando ve que ha cambiado.
+ * ====================================================================================== */
+
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
 
+/* Los objetos de los motores, drivers y encoders (los crea vega_hw) */
 static BLDCMotor *const MOT[2] = { vega_hw_motor(0), vega_hw_motor(1) };
 static BLDCDriver3PWM *const DRV[2] = { vega_hw_driver(0), vega_hw_driver(1) };
 static AS5600Seguro *const ENC[2] = { vega_hw_encoder(0), vega_hw_encoder(1) };
@@ -48,6 +90,7 @@ static BLDCMotor &motor2 = *vega_hw_motor(1);
 static AS5600Seguro &enc1 = *vega_hw_encoder(0);
 static AS5600Seguro &enc2 = *vega_hw_encoder(1);
 
+/* Funciones de este fichero que se usan antes de su definicion */
 static float pos_kxd_critico(float kx_gr_cm);
 static float envolver180(float a);
 static int alt_destino(int sube);
@@ -64,47 +107,63 @@ static uint8_t eq_entrar(int est, float *valor);
 static void arrancar_produccion(void);
 static void aplicar_orden(orden_t o, int64_t *t_pico_us);
 
+/* La consola por la que SimpleFOC escribe sus mensajes (initFOC); marca pp_fallo si sale el PP check fallido */
 static ConsolaUSB consola;
 
 /* Posicion de cada eje al cerrar el lazo (rad) */
 static float g_base[2] = { 0.0f, 0.0f };
+/* Mando: si hay enlace, rumbo acumulado por el giro mandado, ultimo error de rumbo y tiempos */
 static volatile bool  g_md_enlace_lazo = false;
 static float   s_md_psi_gr = 0.0f;
 static float   s_md_epsi_prev = 0.0f;
 static int64_t s_md_ult_us = 0;
 static int64_t s_md_seg_desde_us = 0;        /* SOLO el lazo: desde cuando |dx| > 25 cm */
+/* Hay una sesion de equilibrio abierta (desde q hasta que se cierra por q, ESPACIO o un corte) */
 static bool           s_eq_sesion = false;
 
 /* Para calibracion y ensayos: la consola de la libreria y si hay sesion de equilibrio */
 ConsolaUSB &lazo_consola(void) { return consola; }
 bool lazo_sesion_eq(void) { return s_eq_sesion; }
 float *lazo_base(void) { return g_base; }
+/* Seguidor de rumbo: peticiones atendidas, desfase actual, rumbo de entrada y el corte de rumbo */
 static uint32_t       s_giro_off_visto = 0;
 static int            s_giro_off = 0;
 static bool           s_giro_ini = false;
 static float          s_giro_psi0 = 0.0f;           /* SOLO el lazo: rumbo de entrada (gr) */
 static float          s_giro_e_min = 0.0f;
 static int64_t        s_giro_corte_desde_us = 0;
+/* Termino de posicion: peticiones atendidas (R, E) y horas de la ultima pasada */
 static uint32_t       s_pos_ref_visto = 0;
 static uint32_t       s_pos_esc_visto = 0;
 static int64_t        s_pos_v_ult_us = 0;
 static int64_t        s_pos_i_ult_us = 0;
 static volatile uint8_t g_pos_aviso_motivo = 0;
+/* theta0 automatico: hora de la ultima pasada */
 static int64_t        s_eq_trim_ult_us = 0;
+/* Friccion: lado de la velocidad (+1, -1, 0) y el estimador de 10 pasadas (anillo de angulos y horas) */
 static int            s_f17_lado = 0;
 static float          s_f17_phi[F17_VEL_PASADAS + 1];   /* SOLO el lazo: angulo medio de rueda (rad, + adelante) */
 static int64_t        s_f17_t[F17_VEL_PASADAS + 1];
 static int            s_f17_n = 0;
 static int            s_f17_i = 0;
+/* Pitch al entrar: la posicion x se cuenta desde ahi */
 static float          s_f17_pitch0_gr = 0.0f;
 static bool           s_f17_pitch0_ok = false;
+/* Cortes del equilibrio: posicion de entrada de las ruedas y desde cuando dura cada condicion */
 static float          g_eq_pos0[2] = { 0.0f, 0.0f };/* shaft_angle de cada rueda al entrar (rad) */
 static volatile int64_t g_eq_caida_desde_us = 0;    /* desde cuando |pitch - theta0| > 20 gr (0 = no) */
 static volatile int64_t g_eq_sat_desde_us = 0;      /* desde cuando |u_avance| >= 0,98 x 2,8 V (0 = no) */
 static int            s_eq_cruce_lado = 0;          /* SOLO el lazo: -1 / +1 = lado del ultimo error fuera de la histeresis */
+/* El perro ha disparado y el lazo aun no lo ha atendido */
 static volatile int   g_perro_pend = 0;
+/* Acumulado de toda la sesion de equilibrio (lo que imprime EQ FIN) */
 static eqv_t EQS;
 
+/* ======================================================================================
+ * 2. Avisos y utilidades
+ * ====================================================================================== */
+
+/* Manda un aviso a la tarea de informe por la cola (si esta llena, se pierde: ver revision 43, F-2) */
 void avisar(aviso_cod_t cod, int motor, uint8_t motivo, float valor)
 {
     aviso_t a;
@@ -143,6 +202,13 @@ static float envolver180(float a)
     while (a <= -MEDIA_VUELTA_GR) a += VUELTA_GR;
     return a;
 }
+
+/* ======================================================================================
+ * 3. Altura: rampas de las patas
+ *    Una rampa lleva las dos patas de una postura a otra a la vez, interpolando los us de
+ *    cada servo con lambda (0 = salida, 1 = llegada). Durante el equilibrio, la tabla de
+ *    altura cambia tambien theta0 y Kd a la vez que las patas (alt_aplicar_tabla).
+ * ====================================================================================== */
 
 /* theta calculado de la pata L para unos us: sirve para ordenar posturas */
 float alt_theta_L(int us)
@@ -250,10 +316,13 @@ static void alt_rampa_parar(uint8_t motivo)
     avisar(AV_ALT_PARADA, -1, motivo, E->alt.rampa.lambda);
 }
 
+/* theta0 y Kd al empezar la rampa (desde donde interpola la tabla) */
 static float s_alt_i_th0_0 = 0.0f;
 static float s_alt_i_kd0 = ALT_KD_REF;
 
-/* Dentro de eq_ley, antes del theta0 automatico y del termino de posicion */
+/* Tabla de altura durante una rampa en equilibrio: INTERPOLA mueve theta0 y Kd con lambda;
+   SALTO los cambia de golpe al llegar. Se llama dentro de eq_ley, antes del theta0 automatico
+   y del termino de posicion. Al llegar, deja los valores de antes y despues para el aviso. */
 static void alt_aplicar_tabla(void)
 {
     if (!E->alt.rampa.en_eq || E->alt.rampa.a < 0) return;
@@ -289,7 +358,12 @@ static void alt_aplicar_tabla(void)
     avisar(AV_ALT_TABLA, -1, (uint8_t)modo, 0.0f);
 }
 
-/* Cierra la sesion de equilibrio (SOLO desde la tarea del lazo) */
+/* ======================================================================================
+ * 4. Salir del equilibrio y cortes
+ * ====================================================================================== */
+
+/* Cierra la sesion de equilibrio (SOLO desde la tarea del lazo): cierra el pulso y los seguimientos,
+   para la rampa, devuelve los motores al lazo de posicion donde estan y copia el resumen para EQ FIN */
 static void eq_cerrar(uint8_t motivo)
 {
     E->eq.on = 0;
@@ -364,9 +438,10 @@ static void parar_todo(void)
     nvs_marcha(0);
 }
 
+/* Pasadas seguidas de cada motor por encima de CORTE_VEL_RAD_S */
 static int g_vel_alta_ms[2] = { 0, 0 };
 
-/* Corte automatico: quita el par, vuelve a ARMADO y lo avisa */
+/* Corte automatico: cierra el equilibrio si lo hay, quita el par, vuelve a ARMADO y lo avisa (m = motor, -1 = los dos) */
 static void cortar(int m, corte_t motivo, float valor)
 {
     if (s_eq_sesion) eq_cerrar((uint8_t)(EQM_CORTE + (int)motivo));
@@ -376,6 +451,10 @@ static void cortar(int m, corte_t motivo, float valor)
     E->robot.cortes = E->robot.cortes + 1;
     avisar(AV_CORTE, m, (uint8_t)motivo, valor);
 }
+
+/* ======================================================================================
+ * 5. Piezas de la ley de equilibrio (ley_*), en el orden en que las llama eq_ley
+ * ====================================================================================== */
 
 /* Velocidad de las ruedas por diferencias sobre F17_VEL_PASADAS pasadas (rad/s) */
 static float ley_vel10(int64_t ahora, float phi, float w_rel_lib)
@@ -627,9 +706,16 @@ static void ley_cortes(int64_t ahora, const eq_imu_t &f, float err_gr, bool sat,
     }
 }
 
+/* ======================================================================================
+ * 6. La ley de equilibrio
+ *    Una pasada: de la foto de la IMU y los encoders a la tension de cada rueda (MOT[i]->target).
+ *    Va antes de loopFOC/move en la misma vuelta. Si algo corta, sale sin tocar los motores.
+ * ====================================================================================== */
+
 /* Ley de equilibrio: una pasada, antes de loopFOC/move, con los cortes del equilibrio */
 static void eq_ley(int64_t ahora, eq_pasada_t *p)
 {
+    /* Foto de la IMU: su edad (desde la llegada) y la de la muestra (desde que se tomo) */
     eq_imu_t f;
     eq_foto(&f);
     const uint32_t edad = eq_edad_us(&f, ahora);
@@ -644,6 +730,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const float s0 = (float)E->eq.signo[0];
     const float s1 = (float)E->eq.signo[1];
 
+    /* Avance de cada rueda desde la entrada (grados, + adelante) */
     float av[2];
     for (int i = 0; i < 2; i++) {
         av[i] = (float)E->eq.signo[i] * (MOT[i]->shaft_angle - g_eq_pos0[i]) * RAD_A_GRADOS;
@@ -654,10 +741,12 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
         return;
     }
 
+    /* Rampa de entrada: frac sube de 0 a 1 en EQ_RAMPA_MS y escala el techo de tension */
     float frac = (float)(ahora - E->eq.t0_us) / ((float)EQ_RAMPA_MS * 1000.0f);
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
 
+    /* Velocidad de las ruedas (respecto al cuerpo y al suelo) y posicion x del robot */
     const float w_rel_lib = 0.5f * (s0 * MOT[0]->shaft_velocity + s1 * MOT[1]->shaft_velocity);
     const float phi = 0.5f * (s0 * MOT[0]->shaft_angle + s1 * MOT[1]->shaft_angle);
     const float w_rel_10 = ley_vel10(ahora, phi, w_rel_lib);
@@ -667,13 +756,16 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const float x_cm = CM_POR_M * EQ_RUEDA_R_M * (0.5f * (av[0] + av[1]) + (f.pitch_gr - s_f17_pitch0_gr)) / RAD_A_GRADOS;
     const float v_cms = CM_POR_M * EQ_RUEDA_R_M * w_rel_lib;
     E->pos.x_cm = x_cm;
+    /* Peticiones de posicion, seguimiento EQ POS y mando (que puede cortar) */
     ley_pos_peticiones(ahora, x_cm);
     seg_pasada(ahora, x_cm);
     if (!ley_mando(ahora, x_cm)) return;
+    /* theta0: tabla de altura, theta0 automatico o termino de posicion */
     alt_aplicar_tabla();
     bool th0_tope = false;
     ley_th0_auto(ahora, frac, w_s);
     if (E->pos.on) th0_tope = ley_pos_termino(ahora, x_cm, v_cms);
+    /* LA LEY: u = Kp e + Kd gy + Kv (w_suelo - w_ref); mas el pulso T si esta en marcha */
     const float err_gr = f.pitch_gr - E->eq.th0_gr;
     const float e_rad  = err_gr / RAD_A_GRADOS;
     const float kp = EQ_KP[E->eq.kp_idx];
@@ -682,6 +774,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const float w_ref_md = E->mando.v_ref / EQ_RUEDA_R_M;
     float u_avance = kp * e_rad + kd * f.gy + kv * (w_s - w_ref_md);
     if (E->ensayos.pulso.estado == 1 && (ahora - E->ensayos.pulso.t0_us) < (int64_t)EQ_PULSO_MS * 1000) u_avance += E->ensayos.pulso.amp;
+    /* Compensacion de friccion: U_f con el signo de la velocidad (con histeresis) */
     int lado = s_f17_lado;
     if (w_rel_lib > F17_ZM_ENTRA_RAD_S)       lado = +1;
     else if (w_rel_lib < -F17_ZM_ENTRA_RAD_S) lado = -1;
@@ -690,12 +783,14 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     const bool comp_cambio = comp_on && (lado != s_f17_lado) && (lado != 0);
     s_f17_lado = lado;
     const float u_comp = comp_on ? E->fric.uf_v * (float)lado * frac : 0.0f;
+    /* Techo de tension */
     const float u_pedida = u_avance + u_comp;
     const float techo = EQ_TECHO_V * frac;
     float u = u_pedida;
     if (u >  techo) u =  techo;
     if (u < -techo) u = -techo;
     E->mando.u_abs = fabsf(u);
+    /* Rumbo: error respecto a la referencia y u_giro, que se suma en una rueda y se resta en la otra */
     const float psi = ley_psi(f, av);
     ley_rumbo_peticion(ahora, psi);
     const float ref = envolver180(s_giro_psi0 + (float)s_giro_off + s_md_psi_gr);
@@ -706,6 +801,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     float u_giro = 0.0f;
     bool g_tope = false, g_presu = false;
     if (E->giro.on) u_giro = ley_u_giro(e_psi, f.gz, frac, techo, u, &g_tope, &g_presu);
+    /* Tension de cada rueda, con el techo y el signo adelante de cada una */
     float c0 = u + u_giro, c1 = u - u_giro;
     if (c0 >  techo) c0 =  techo;
     if (c0 < -techo) c0 = -techo;
@@ -714,6 +810,7 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
     MOT[0]->target = s0 * c0;
     MOT[1]->target = s1 * c1;
 
+    /* Medidas de esta pasada (para las lineas EQ, EQ FIN y los seguimientos) */
     const bool sat = fabsf(u_pedida) >= EQ_SAT_FRAC * EQ_TECHO_V;
     bool cruce = false;                     /* cruce por cero con histeresis de +-0,3 gr */
     if (err_gr > EQ_CRUCE_HIST_GR) {
@@ -754,10 +851,16 @@ static void eq_ley(int64_t ahora, eq_pasada_t *p)
 
     if (E->ensayos.pulso.estado == 1) ley_pulso_pasada(ahora, err_gr, u);
 
+    /* Cortes del equilibrio, al final: la tension de esta pasada ya esta puesta */
     ley_cortes(ahora, f, err_gr, sat, av, e_psi, frac);
 }
 
-/* Tecla q: entra en equilibrio si se cumplen las condiciones */
+/* ======================================================================================
+ * 7. Entrar en equilibrio y arrancar los motores
+ * ====================================================================================== */
+
+/* Tecla q: entra en equilibrio si se cumplen las condiciones (devuelve 0, o el motivo del rechazo).
+   Al entrar: Kd de la postura, techo 2,8 V, motores en modo tension a 0 V y todo el estado a cero. */
 static uint8_t eq_entrar(int est, float *valor)
 {
     *valor = 0.0f;
@@ -836,7 +939,8 @@ static uint8_t eq_entrar(int est, float *valor)
     return 0;
 }
 
-/* Tecla g: initFOC con el cero y el sentido de la NVS y cierra el lazo */
+/* Tecla g: initFOC con el cero y el sentido de la NVS (sin calibrar ni mover las ruedas) y cierra
+   el lazo de posicion donde estan. Si un motor falla, vuelve a ARMADO. */
 static void arrancar_produccion(void)
 {
     E->robot.estado = EST_ARRANCANDO;
@@ -879,6 +983,12 @@ static void arrancar_produccion(void)
         avisar(AV_ARRANQUE_FIN, -1, (uint8_t)((E->prod.datos[0].hecha != 1) | ((E->prod.datos[1].hecha != 1) << 1)), 0.0f);
     }
 }
+
+/* ======================================================================================
+ * 8. Ordenes
+ *    Cada orden llega por la cola y la ejecuta aplicar_orden (al final de esta seccion), que
+ *    primero comprueba si vale en este momento y despues llama a su funcion.
+ * ====================================================================================== */
 
 /* Ordenes del programa final (mando y arranque autonomo): las unicas que valen fuera de MANUAL */
 static bool orden_del_final(orden_t o)
@@ -1094,7 +1204,11 @@ static void orden_parar(int est)
     avisar(AV_PARA, -1, 0, 0);
 }
 
-/* Ejecuta una orden del teclado o del mando (en la tarea del lazo) */
+/* Ejecuta una orden del teclado o del mando (en la tarea del lazo). Antes de despachar, rechaza:
+   - fuera de MANUAL, todo lo que no sea del programa final;
+   - en equilibrio, los ensayos, calibraciones, grabaciones y servos (y r);
+   - con la calibracion r en marcha, lo que mueve los motores;
+   - con el ensayo de arranque en marcha, todo salvo PARAR y el vigilante. */
 static void aplicar_orden(orden_t o, int64_t *t_pico_us)
 {
     const int est = E->robot.estado;
@@ -1171,6 +1285,11 @@ static void aplicar_orden(orden_t o, int64_t *t_pico_us)
     }
 }
 
+/* ======================================================================================
+ * 9. La tarea del lazo
+ *    Primero sus piezas, despues la tarea (tarea_lazo), que es la vuelta descrita en la cabecera.
+ * ====================================================================================== */
+
 /* El perro guardian ha visto el lazo parado: corta (o cierra la sesion) desde aqui */
 static void lazo_perro_pendiente(void)
 {
@@ -1232,7 +1351,8 @@ static void lazo_pico(int64_t t0, int64_t t_pico_us)
     }
 }
 
-/* Medidas de carga de esta pasada: ventana de 1 s y peor caso por periodo */
+/* Medidas de carga de esta pasada: ventana de 1 s (linea A) y peor caso por periodo (resumen).
+   resto = lo que tarda la vuelta fuera de loopFOC y move (la ley, las ordenes, las medidas) */
 static void lazo_medir(uint32_t calc, uint32_t dt, uint32_t periodo_us, uint32_t pasada_larga,
                        const uint32_t lf[2], const uint32_t mv[2], const uint32_t i2c[2])
 {
@@ -1287,6 +1407,7 @@ void tarea_lazo(void *arg)
     int64_t t_pico_us = 0;
 
     for (;;) {
+        /* 1. Ordenes (si tardan mucho, esta vuelta no cuenta para la medida del periodo) */
         const int64_t t_ord0 = esp_timer_get_time();
         orden_t o;
         while (xQueueReceive(E->sync.q_orden, &o, 0) == pdTRUE) {
@@ -1296,6 +1417,7 @@ void tarea_lazo(void *arg)
         const bool orden_larga = (t0 - t_ord0) > ORDEN_LARGA_US;
         if (orden_larga) t_prev = t0;
 
+        /* 2. Perro; 3. calibracion e y rampa de las patas */
         lazo_perro_pendiente();
         eq_e_muestrear(t0);
         alt_rampa_pasada(t0);
@@ -1306,6 +1428,7 @@ void tarea_lazo(void *arg)
         eq_pasada_t eqp;
         memset(&eqp, 0, sizeof(eqp));
 
+        /* 4. Con los motores en LAZO: ensayo, ley, FOC, cortes. Sin LAZO: solo leer los encoders */
         if (en_lazo) {
             if (E->ensayos.en_marcha) lazo_ensayo_10min(t0);
 
@@ -1326,6 +1449,7 @@ void tarea_lazo(void *arg)
         }
         const int64_t t1 = esp_timer_get_time();
 
+        /* 5. Medidas: calc = lo que ha tardado esta vuelta; dt = tiempo desde la anterior */
         const uint32_t calc = (uint32_t)(t1 - t0);
         const uint32_t dt   = (uint32_t)(t0 - t_prev);
         const uint32_t periodo_us = (uint32_t)PERIODO_MS[E->robot.periodo] * 1000u;
@@ -1343,6 +1467,7 @@ void tarea_lazo(void *arg)
             portEXIT_CRITICAL(&E->sync.mux_lazo);
         }
 
+        /* 6. Corte por vuelta larga y descanso de un periodo */
         if (pasada_larga && E->robot.estado == EST_LAZO) {
             cortar(-1, CORTE_PASADA, (float)calc);
         }
@@ -1351,7 +1476,12 @@ void tarea_lazo(void *arg)
     }
 }
 
-/* Perro guardian: si el lazo lleva EQ_PERRO_MS sin pasar con la ley mandando, corta */
+/* ======================================================================================
+ * 10. Perro guardian y lo que usan los demas modulos
+ * ====================================================================================== */
+
+/* Perro guardian (otra tarea, nucleo 1): si con la ley mandando el lazo lleva EQ_PERRO_MS sin dar
+   una vuelta, quita EN al momento y deja el aviso para que el lazo corte cuando vuelva */
 void tarea_perro(void *arg)
 {
     (void)arg;
@@ -1373,7 +1503,7 @@ void tarea_perro(void *arg)
     }
 }
 
-/* Envia una orden a la tarea del lazo */
+/* Envia una orden a la tarea del lazo (la usan la consola y el mando; si la cola esta llena, lo dice) */
 void enviar(orden_t o)
 {
     if (xQueueSend(E->sync.q_orden, &o, 0) != pdTRUE) {
