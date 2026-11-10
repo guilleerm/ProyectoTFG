@@ -1,4 +1,21 @@
-/* VEGA nvs: lo que se graba en la flash (datos de produccion con CRC, tablas del encoder, marcha, arranques). */
+/*
+ * VEGA · hw/vega_nvs.cpp — lo que se guarda en la flash (NVS)
+ *
+ * La NVS es una zona de la flash donde se guardan datos con nombre (claves) que sobreviven
+ * a los reinicios y a quitar la bateria. Todas las claves viven en el espacio tfg_foc:
+ *   prod        cero electrico y sentido de cada motor (con version y CRC): sin ellos, g no arranca
+ *   lut1, lut2  tabla de correccion de cada encoder (medida con l, grabada con L)
+ *   arranques   contador de arranques (sube en cada encendido)
+ *   en_marcha   1 mientras los motores tienen par: si al arrancar vale 1, se apago en marcha
+ *   mando_mac   direccion del mando emparejado
+ *
+ * Contenido:
+ *   1. Estado interno y comprobacion de los datos de produccion
+ *   2. Arranque: leerlo todo
+ *   3. Datos de produccion: grabar y borrar
+ *   4. Marca en_marcha y tablas del encoder
+ *   5. Mando emparejado
+ */
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -17,9 +34,24 @@
 
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
+
+
+/* ======================================================================================
+ * 1. Estado interno y comprobacion
+ * ====================================================================================== */
+
+/* La NVS arranco bien (si no, ninguna grabacion lo intenta) */
 static bool              g_nvs_ok = false;
+/* Ultimo valor grabado de en_marcha (para no escribir la flash si no cambia) */
 static uint8_t           g_marcha_nvs = 0;
 
+/* Recibe el estado compartido (desde app_main) */
+void vega_nvs_iniciar(vega_estado_t *e)
+{
+    E = e;
+}
+
+/* CRC de los datos de produccion: de todos los bytes menos el propio campo crc */
 static uint32_t crc_prod(const nvs_prod_t *d)
 {
     return esp_rom_crc32_le(0, (const uint8_t *)d, (uint32_t)offsetof(nvs_prod_t, crc));
@@ -38,7 +70,14 @@ static bool prod_valido(const nvs_prod_t *d, const char **motivo)
     return true;
 }
 
-/* En app_main, ANTES de crear las tareas y con los motores en REPOSO: arranca la NVS */
+
+/* ======================================================================================
+ * 2. Arranque
+ * ====================================================================================== */
+
+/* En app_main, ANTES de crear las tareas y con los motores en REPOSO: arranca la NVS y lee
+   las tablas del encoder, los datos de produccion, el contador de arranques (y lo sube) y la
+   marca en_marcha (y la pone a 0). Si algo falla lo dice en E->prod.motivo; no borra nada. */
 void nvs_arranque(void)
 {
     esp_err_t r = nvs_flash_init();
@@ -91,17 +130,12 @@ void nvs_arranque(void)
     if (r != ESP_OK) ESP_LOGE(TAG, "NVS: nvs_commit ha devuelto %s", esp_err_to_name(r));
 }
 
-/* Marca "en_marcha" */
-void nvs_marcha(uint8_t v)
-{
-    if (!g_nvs_ok || v == g_marcha_nvs) return;
-    nvs_handle_t h;
-    if (nvs_open(NVS_ESPACIO, NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_u8(h, NVS_CLAVE_MARCHA, v) == ESP_OK && nvs_commit(h) == ESP_OK) g_marcha_nvs = v;
-    nvs_close(h);
-}
 
-/* Graba en la NVS un cero y un sentido por motor */
+/* ======================================================================================
+ * 3. Datos de produccion
+ * ====================================================================================== */
+
+/* Graba un cero y un sentido por motor, los vuelve a leer y los comprueba */
 esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2])
 {
     if (!g_nvs_ok) return ESP_ERR_INVALID_STATE;
@@ -129,7 +163,7 @@ esp_err_t grabar_nvs_valores(const float cero[2], const int8_t sentido[2])
     return r;
 }
 
-/* Tecla n: graba en la NVS el cero y el sentido medidos */
+/* Tecla n: graba el cero y el sentido medidos en la fase 10 (los de vega_config.h) */
 esp_err_t grabar_nvs_produccion(void)
 {
     return grabar_nvs_valores(CERO_MEDIDO_FASE10, SENTIDO_MEDIDO_FASE10);
@@ -150,7 +184,22 @@ esp_err_t borrar_nvs_produccion(void)
     return r;
 }
 
-/* Tecla L: graba en la NVS las tablas de correccion de los encoders */
+
+/* ======================================================================================
+ * 4. Marca en_marcha y tablas del encoder
+ * ====================================================================================== */
+
+/* Marca en_marcha: 1 cuando los motores van a tener par (g, calibraciones), 0 al pararlos (solo escribe si cambia) */
+void nvs_marcha(uint8_t v)
+{
+    if (!g_nvs_ok || v == g_marcha_nvs) return;
+    nvs_handle_t h;
+    if (nvs_open(NVS_ESPACIO, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, NVS_CLAVE_MARCHA, v) == ESP_OK && nvs_commit(h) == ESP_OK) g_marcha_nvs = v;
+    nvs_close(h);
+}
+
+/* Tecla L: graba las tablas de correccion de los dos encoders */
 esp_err_t grabar_tablas(void)
 {
     nvs_handle_t h;
@@ -163,7 +212,12 @@ esp_err_t grabar_tablas(void)
     return r;
 }
 
-/* Direccion del mando emparejado: la lee (true si hay una valida de 6 bytes) */
+
+/* ======================================================================================
+ * 5. Mando emparejado (lo llama vega_mando.cpp; la comprobacion de motores sin par es suya)
+ * ====================================================================================== */
+
+/* Lee la direccion del mando emparejado (true si hay una valida de 6 bytes) */
 bool nvs_mando_leer(uint8_t mac[6])
 {
     size_t tam = 6;
@@ -176,7 +230,7 @@ bool nvs_mando_leer(uint8_t mac[6])
     return ok;
 }
 
-/* Graba la direccion del mando (solo con los motores sin par: lo comprueba quien llama) */
+/* Graba la direccion del mando */
 esp_err_t nvs_mando_grabar(const uint8_t mac[6])
 {
     nvs_handle_t h;
@@ -189,7 +243,7 @@ esp_err_t nvs_mando_grabar(const uint8_t mac[6])
     return r;
 }
 
-/* Borra la direccion del mando (no estar ya es OK) */
+/* Borra la direccion del mando (si ya no estaba, tambien es OK) */
 esp_err_t nvs_mando_borrar(void)
 {
     nvs_handle_t h;
@@ -201,10 +255,4 @@ esp_err_t nvs_mando_borrar(void)
         nvs_close(h);
     }
     return r;
-}
-
-/* Recibe el estado compartido (desde app_main) */
-void vega_nvs_iniciar(vega_estado_t *e)
-{
-    E = e;
 }

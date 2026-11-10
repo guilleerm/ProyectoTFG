@@ -1,4 +1,19 @@
-/* VEGA hw: motores FOC, encoders, servos, bateria y vigilante I2C (la IMU, en vega_imu; la NVS, en vega_nvs). */
+/*
+ * VEGA · hw/vega_hw.cpp — el hardware: motores, encoders, servos, bateria y vigilante I2C
+ *
+ * Es la unica parte del programa que habla con los perifericos (salvo la IMU, en vega_imu.cpp,
+ * y la flash, en vega_nvs.cpp). Los demas modulos usan las funciones de vega_hw.h y no tocan
+ * los pines directamente.
+ *
+ * Contenido:
+ *   1. Los objetos de los motores: driver, motor y encoder de cada rueda
+ *   2. Motores: techo de tension y quitar el par
+ *   3. Encoders: lectura segura y tabla de correccion
+ *   4. Vigilante I2C: comprueba cada 5 s que los dos encoders contestan
+ *   5. Servos de las patas: pulso en us, limites y rampa
+ *   6. Bateria: lectura del divisor de tension por el ADC
+ *   7. Utilidades
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -40,6 +55,68 @@ static float lut_error(int i, float a);
 static void vigilante_tanda(void);
 static uint32_t us_a_duty(int us);
 
+
+/* ======================================================================================
+ * 1. Los objetos de los motores
+ *    Cada rueda tiene un driver trifasico (3 PWM + EN), un motor de 11 pares de polos y un
+ *    encoder AS5600. Son objetos de SimpleFOC; se crean aqui y los demas modulos los piden
+ *    con vega_hw_motor(i), vega_hw_driver(i) y vega_hw_encoder(i). Indice 0 = FOC1, 1 = FOC2.
+ * ====================================================================================== */
+
+static BLDCDriver3PWM driver1(FOC[0].in1, FOC[0].in2, FOC[0].in3, FOC[0].en);
+static BLDCDriver3PWM driver2(FOC[1].in1, FOC[1].in2, FOC[1].in3, FOC[1].en);
+static BLDCMotor      motor1(PARES_POLOS);
+static BLDCMotor      motor2(PARES_POLOS);
+static AS5600Seguro   enc1(ENC_PINES[0].puerto, ENC_PINES[0].scl, ENC_PINES[0].sda, 0);
+static AS5600Seguro   enc2(ENC_PINES[1].puerto, ENC_PINES[1].scl, ENC_PINES[1].sda, 1);
+
+static BLDCDriver3PWM *const DRV[2] = { &driver1, &driver2 };
+static BLDCMotor      *const MOT[2] = { &motor1, &motor2 };
+static AS5600Seguro   *const ENC[2] = { &enc1, &enc2 };
+
+/* Motor i (0 = FOC1, 1 = FOC2) */
+BLDCMotor      *vega_hw_motor(int i)   { return MOT[i]; }
+/* Driver FOC i */
+BLDCDriver3PWM *vega_hw_driver(int i)  { return DRV[i]; }
+/* Encoder i */
+AS5600Seguro   *vega_hw_encoder(int i) { return ENC[i]; }
+
+/* Recibe el estado compartido (desde app_main) */
+void vega_hw_iniciar(vega_estado_t *e)
+{
+    E = e;
+}
+
+
+/* ======================================================================================
+ * 2. Motores
+ * ====================================================================================== */
+
+/* Techo de tension de un motor en lazo cerrado. Hay que poner LOS DOS limites de la libreria:
+   el del motor y el del PID de velocidad; si solo se pone uno, el otro sigue mandando. */
+void fijar_uq_max(BLDCMotor *m, float uq)
+{
+    m->voltage_limit      = uq;
+    m->PID_velocity.limit = uq;
+}
+
+/* EN de FOC1 y FOC2 a 0: los drivers dejan de dar par al momento.
+   Lo usan ESPACIO (consola), LB+RB (hilo del mando) y el perro (si el lazo se para). */
+void hw_quitar_en(void)
+{
+    gpio_set_level((gpio_num_t)FOC[0].en, 0);
+    gpio_set_level((gpio_num_t)FOC[1].en, 0);
+}
+
+
+/* ======================================================================================
+ * 3. Encoders
+ *    AS5600Seguro es el encoder de SimpleFOC con tres anadidos: cuenta los fallos de lectura,
+ *    devuelve el ultimo angulo bueno si una lectura falla, y resta el error medido con l
+ *    (la tabla de correccion, E->hw.lut) para que el angulo sea mas exacto.
+ * ====================================================================================== */
+
+/* Error del encoder i en el angulo a (rad): interpola entre los dos trozos de la tabla mas cercanos */
 static float lut_error(int i, float a)
 {
     const float paso = 2.0f * (float)M_PI / (float)LUT_N;
@@ -51,7 +128,8 @@ static float lut_error(int i, float a)
     return E->hw.lut[i][k0] * (1.0f - w) + E->hw.lut[i][k1] * w;
 }
 
-/* Lectura del AS5600 con recuento de fallos, ultimo angulo bueno y correccion por tabla */
+/* Lectura del AS5600 con recuento de fallos, ultimo angulo bueno y correccion por tabla.
+   La llama SimpleFOC en cada vuelta del lazo; si falla CORTE_I2C_SEGUIDAS veces seguidas, el lazo corta. */
 float AS5600Seguro::getSensorAngle()
 {
     const int64_t t0 = esp_timer_get_time();
@@ -78,54 +156,42 @@ float AS5600Seguro::getSensorAngle()
     return a;
 }
 
-static BLDCDriver3PWM driver1(FOC[0].in1, FOC[0].in2, FOC[0].in3, FOC[0].en);
-static BLDCDriver3PWM driver2(FOC[1].in1, FOC[1].in2, FOC[1].in3, FOC[1].en);
-static BLDCMotor      motor1(PARES_POLOS);
-static BLDCMotor      motor2(PARES_POLOS);
-static AS5600Seguro   enc1(ENC_PINES[0].puerto, ENC_PINES[0].scl, ENC_PINES[0].sda, 0);
-static AS5600Seguro   enc2(ENC_PINES[1].puerto, ENC_PINES[1].scl, ENC_PINES[1].sda, 1);
 
-static BLDCDriver3PWM *const DRV[2] = { &driver1, &driver2 };
-static BLDCMotor      *const MOT[2] = { &motor1, &motor2 };
-static AS5600Seguro   *const ENC[2] = { &enc1, &enc2 };
+/* ======================================================================================
+ * 4. Vigilante I2C (tecla z)
+ *    Una tarea de baja prioridad que cada 5 s pregunta a la direccion 0x36 de los dos buses,
+ *    para saber si los encoders siguen conectados aunque el lazo no los este leyendo.
+ * ====================================================================================== */
 
-static adc_oneshot_unit_handle_t s_adc = NULL;
-static adc_cali_handle_t         s_cali = NULL;
 static volatile uint32_t g_vig_err[2] = { 0, 0 };
 static i2c_master_bus_handle_t g_bus_master[2] = { NULL, NULL };
 static i2c_bus_handle_t        g_bus_legacy[2] = { NULL, NULL };
 
-const char *nombre_reset(esp_reset_reason_t r)
+/* Recoge el handle de cada bus I2C, que ya abrio el encoder al iniciarse (se llama despues de enc.init) */
+void preparar_vigilante(void)
 {
-    switch (r) {
-    case ESP_RST_UNKNOWN:    return "UNKNOWN";
-    case ESP_RST_POWERON:    return "POWERON";
-    case ESP_RST_EXT:        return "EXT";
-    case ESP_RST_SW:         return "SW";
-    case ESP_RST_PANIC:      return "PANIC";
-    case ESP_RST_INT_WDT:    return "INT_WDT";
-    case ESP_RST_TASK_WDT:   return "TASK_WDT";
-    case ESP_RST_WDT:        return "WDT";
-    case ESP_RST_DEEPSLEEP:  return "DEEPSLEEP";
-    case ESP_RST_BROWNOUT:   return "BROWNOUT";
-    case ESP_RST_SDIO:       return "SDIO";
-    case ESP_RST_USB:        return "USB";
-    case ESP_RST_JTAG:       return "JTAG";
-    case ESP_RST_EFUSE:      return "EFUSE";
-    case ESP_RST_PWR_GLITCH: return "PWR_GLITCH";
-    case ESP_RST_CPU_LOCKUP: return "CPU_LOCKUP";
-    default:                 return "?";
+    for (int b = 0; b < 2; b++) {
+        const i2c_port_t puerto = ENC_PINES[b].puerto;
+        const gpio_num_t scl = ENC_PINES[b].scl;
+        const gpio_num_t sda = ENC_PINES[b].sda;
+        i2c_config_t conf = {};
+        conf.mode = I2C_MODE_MASTER;
+        conf.sda_io_num = sda;
+        conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
+        conf.scl_io_num = scl;
+        conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
+        conf.master.clk_speed = I2C_CLK_HZ;
+        conf.clk_flags = 0;
+        g_bus_legacy[b] = i2c_bus_create(puerto, &conf);
+        if (g_bus_legacy[b] != NULL) {
+            g_bus_master[b] = i2c_bus_get_internal_bus_handle(g_bus_legacy[b]);
+        }
+        ESP_LOGI(TAG, "bus %d (ENC%d) listo para el vigilante: %s", b, b + 1,
+                 g_bus_master[b] ? "handle del driver nuevo OK" : "SIN handle");
     }
 }
 
-/* Limite de Uq en lazo cerrado: hay que tocar LOS DOS (trampa c de la cabecera) */
-void fijar_uq_max(BLDCMotor *m, float uq)
-{
-    m->voltage_limit      = uq;
-    m->PID_velocity.limit = uq;
-}
-
-/* Prueba de la direccion 0x36 (los encoders) en los DOS buses cada 5 s */
+/* Una tanda: pregunta a 0x36 en los dos buses y cuenta las respuestas */
 static void vigilante_tanda(void)
 {
     for (int b = 0; b < 2; b++) {
@@ -136,7 +202,7 @@ static void vigilante_tanda(void)
     E->vig.tandas = E->vig.tandas + 1;
 }
 
-/* Tarea del vigilante I2C (tecla z) */
+/* Tarea del vigilante: una tanda cada VIGILANTE_MS mientras este encendido */
 void tarea_vigilante(void *arg)
 {
     (void)arg;
@@ -146,9 +212,17 @@ void tarea_vigilante(void *arg)
     }
 }
 
-/* Pulso del servo (us) a ciclo del LEDC */
+
+/* ======================================================================================
+ * 5. Servos de las patas
+ *    El servo se manda con un pulso de 1265..1733 us repetido a 300 Hz, generado por el LEDC.
+ *    El LEDC cuenta en duty (cuentas de 14 bits por periodo), de ahi las conversiones.
+ *    E->servo.pata[i] guarda a donde va cada pata; servo_control_tick la mueve cada 10 ms.
+ * ====================================================================================== */
+
+/* Pulso del servo (us) a duty del LEDC */
 static uint32_t us_a_duty(int us)      { return (uint32_t)lroundf((float)us * SERVO_CUENTAS / SERVO_PERIODO_US); }
-/* Ciclo del LEDC a pulso del servo (us) */
+/* Duty del LEDC a pulso del servo (us) */
 float    duty_a_us(uint32_t d)  { return (float)d * SERVO_PERIODO_US / SERVO_CUENTAS; }
 
 /* Todo pulso que sale hacia una pata pasa por aqui: nunca fuera de [min, max] de SU pata */
@@ -159,13 +233,13 @@ int servo_us_limitado(int i, int us)
     return us;
 }
 
-/* theta (convenio del CAD, grados) que corresponde a un pulso */
+/* Angulo theta de la pata (convenio del CAD, grados) que corresponde a un pulso */
 float servo_theta_de_us(int i, int us)
 {
     return SERVO_ANCLA_THETA + ((float)us - SERVO_ANCLA_US) / ((float)SERVO_SIGNO[i] * SERVO_US_POR_GRADO[i]);
 }
 
-/* Configura el LEDC de los dos servos sin sacar pulso */
+/* Configura el LEDC de los dos servos SIN sacar pulso (duty 0): las patas no se mueven hasta s */
 bool servo_ledc_init(void)
 {
     ledc_timer_config_t t = {};
@@ -197,7 +271,7 @@ bool servo_ledc_init(void)
     return true;
 }
 
-/* Saca el pulso actual del servo i */
+/* Saca el pulso actual del servo i (o ninguno si esta desenganchado); solo toca el LEDC si cambia */
 void servo_aplicar(int i)
 {
     servo_est_t *e = &E->servo.pata[i];
@@ -214,7 +288,10 @@ void servo_aplicar(int i)
     e->duty = d;
 }
 
-/* Un tick de control de 10 ms: rampa del barrido lento, o salto directo en el rapido */
+/* Un tick de control (cada 10 ms, tarea de informe): acerca cada pata a su objetivo.
+   PARADO: va a su objetivo a RAMPA_US_TICK us por tick y se queda alli.
+   LENTO / RAPIDO (teclas v / w): vaiven entre los dos extremos, cambiando cada 3 s; el rapido
+   salta de golpe en vez de ir con rampa. */
 void servo_control_tick(void)
 {
     for (int i = 0; i < 2; i++) {
@@ -243,7 +320,18 @@ void servo_control_tick(void)
     }
 }
 
-/* Divisor de bateria */
+
+/* ======================================================================================
+ * 6. Bateria
+ *    La tension de la bateria (hasta 12,6 V) pasa por un divisor que la baja a menos de 3,1 V
+ *    para el ADC. Se leen 32 muestras, se hace la media y se pasa a mV con la calibracion de
+ *    fabrica del chip (si la tiene).
+ * ====================================================================================== */
+
+static adc_oneshot_unit_handle_t s_adc = NULL;
+static adc_cali_handle_t         s_cali = NULL;
+
+/* Configura el ADC del divisor (false si no se puede: el robot sigue, sin dato de bateria) */
 bool adc_init(void)
 {
     adc_oneshot_unit_init_cfg_t unit = {};
@@ -265,7 +353,7 @@ bool adc_init(void)
     return true;
 }
 
-/* Tension de la bateria (V) por el divisor; NAN si el ADC satura */
+/* Tension de la bateria (V); NAN si el ADC falla o satura. Rellena l con el detalle de la lectura */
 float bat_volts(bat_lectura_t *l)
 {
     long acc = 0;
@@ -296,46 +384,31 @@ float bat_volts(bat_lectura_t *l)
     return (mv / 1000.0f) * BAT_RATIO;
 }
 
-/* Recoger el handle del bus que ya abrio la clase AS5600, para el vigilante: con el bus ya abierto */
-void preparar_vigilante(void)
+
+/* ======================================================================================
+ * 7. Utilidades
+ * ====================================================================================== */
+
+/* Nombre del motivo del ultimo reset (para la cabecera y la linea C) */
+const char *nombre_reset(esp_reset_reason_t r)
 {
-    for (int b = 0; b < 2; b++) {
-        const i2c_port_t puerto = ENC_PINES[b].puerto;
-        const gpio_num_t scl = ENC_PINES[b].scl;
-        const gpio_num_t sda = ENC_PINES[b].sda;
-        i2c_config_t conf = {};
-        conf.mode = I2C_MODE_MASTER;
-        conf.sda_io_num = sda;
-        conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
-        conf.scl_io_num = scl;
-        conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-        conf.master.clk_speed = I2C_CLK_HZ;
-        conf.clk_flags = 0;
-        g_bus_legacy[b] = i2c_bus_create(puerto, &conf);
-        if (g_bus_legacy[b] != NULL) {
-            g_bus_master[b] = i2c_bus_get_internal_bus_handle(g_bus_legacy[b]);
-        }
-        ESP_LOGI(TAG, "bus %d (ENC%d) listo para el vigilante: %s", b, b + 1,
-                 g_bus_master[b] ? "handle del driver nuevo OK" : "SIN handle");
+    switch (r) {
+    case ESP_RST_UNKNOWN:    return "UNKNOWN";
+    case ESP_RST_POWERON:    return "POWERON";
+    case ESP_RST_EXT:        return "EXT";
+    case ESP_RST_SW:         return "SW";
+    case ESP_RST_PANIC:      return "PANIC";
+    case ESP_RST_INT_WDT:    return "INT_WDT";
+    case ESP_RST_TASK_WDT:   return "TASK_WDT";
+    case ESP_RST_WDT:        return "WDT";
+    case ESP_RST_DEEPSLEEP:  return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:   return "BROWNOUT";
+    case ESP_RST_SDIO:       return "SDIO";
+    case ESP_RST_USB:        return "USB";
+    case ESP_RST_JTAG:       return "JTAG";
+    case ESP_RST_EFUSE:      return "EFUSE";
+    case ESP_RST_PWR_GLITCH: return "PWR_GLITCH";
+    case ESP_RST_CPU_LOCKUP: return "CPU_LOCKUP";
+    default:                 return "?";
     }
-}
-
-/* Acceso a los objetos del hardware para los demas modulos */
-BLDCMotor      *vega_hw_motor(int i)   { return MOT[i]; }
-/* Driver FOC i */
-BLDCDriver3PWM *vega_hw_driver(int i)  { return DRV[i]; }
-/* Encoder i */
-AS5600Seguro   *vega_hw_encoder(int i) { return ENC[i]; }
-
-/* Recibe el estado compartido (desde app_main) */
-void vega_hw_iniciar(vega_estado_t *e)
-{
-    E = e;
-}
-
-/* EN de FOC1 y FOC2 a 0: los drivers dejan de dar par al momento (ESPACIO, LB+RB y el perro) */
-void hw_quitar_en(void)
-{
-    gpio_set_level((gpio_num_t)FOC[0].en, 0);
-    gpio_set_level((gpio_num_t)FOC[1].en, 0);
 }

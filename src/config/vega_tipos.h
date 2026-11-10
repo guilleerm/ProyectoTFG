@@ -23,7 +23,7 @@
  * 1. Servos y estado de los motores
  * ====================================================================================== */
 
-/* Como se mueve un servo hacia su objetivo: quieto, barrido lento (5 us cada 10 ms) o de golpe */
+/* Modo de un servo: PARADO va a su objetivo con rampa y se queda; LENTO y RAPIDO hacen vaiven entre extremos (v / w) */
 typedef enum { SERVO_PARADO = 0, SERVO_LENTO, SERVO_RAPIDO } servo_modo_t;
 
 /* Estado de un servo: si da pulsos, a donde va (objetivo_us) y por donde va (actual_us) */
