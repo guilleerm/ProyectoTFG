@@ -1,4 +1,35 @@
-/* VEGA calibracion: las medidas que dejan un dato que usa el programa final (c, k, n, x, l, L, r, e). */
+/*
+ * VEGA · calibracion/vega_calibracion.cpp — las medidas que dejan un dato para el programa final
+ *
+ * Cada calibracion mide algo del robot que despues usa el equilibrio. Se lanzan con una tecla
+ * desde la consola (en MANUAL) y casi todas corren dentro de la tarea del lazo:
+ *
+ *   c   busca, en cada motor, el cero electrico y el sentido (initFOC completo; ruedas en el aire)
+ *   k   graba en la NVS lo que ha medido c          -> lo usa g para arrancar sin buscar
+ *   n   graba en la NVS los valores de vega_config.h; N los borra
+ *   x   prueba del encoder: una vuelta electrica por tramo, cuanto avanza el encoder en cada una
+ *   l   tabla de correccion del encoder: una vuelta de la rueda adelante y atras, el error en
+ *       64 trozos; L la graba en la NVS             -> la usa el encoder en cada lectura
+ *   r   signo de cada rueda: en ARMADO, se rueda el robot unos 10 cm adelante en 3 s
+ *                                                    -> E->eq.signo (sin el, q no entra)
+ *   e   theta0: fuera del equilibrio, 1 s quieto en el punto en que no pesa -> E->eq.th0_gr;
+ *       en equilibrio, el theta0 de la postura actual -> la tabla de altura (E->alt.th0)
+ *   7   pendulo: robot colgado boca abajo 12 s, motores sin par; el periodo T de cada postura
+ *       da el Kd de esa postura (Kd = Kd_ref x T / T_nominal, salvo si se ha puesto a mano)
+ *
+ * c, x y l mueven los motores y TIENEN PARADO el lazo mientras duran (3 s de espera y la
+ * medida); por eso esa vuelta no cuenta en las medidas del lazo. r y e no paran nada:
+ * el lazo llama a eq_r_revisar y eq_e_muestrear en sus vueltas. La 7 corre en la tarea de
+ * informe (cal_pendulo_tick) porque solo lee la IMU.
+ *
+ * Contenido:
+ *   1. Estado interno
+ *   2. Lo que corre en cada vuelta del lazo: e y r
+ *   3. Ordenes: comprobar si se puede y lanzar cada calibracion
+ *   4. Las medidas con los motores: l, x y c
+ *   5. Datos de produccion (n / N)
+ *   6. El pendulo (7)
+ */
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -31,6 +62,10 @@
 #include "vega_lazo_interno.h"
 #include "vega_calibracion.h"
 
+/* ======================================================================================
+ * 1. Estado interno
+ * ====================================================================================== */
+
 /* Solo para las lineas de la tecla 7, que corre en la tarea de informe; lo del lazo va por la cola de avisos */
 static const char *TAG = "robot";
 static vega_estado_t *E = NULL;
@@ -43,7 +78,14 @@ static void linealidad(int m);
 static void medir_tabla(int m);
 
 
-/* Tecla e: acumula el pitch para medir theta0 */
+/* ======================================================================================
+ * 2. Lo que corre en cada vuelta del lazo: e y r
+ * ====================================================================================== */
+
+/* Tecla e (cada vuelta del lazo): suma el pitch de cada informe nuevo de la IMU durante EQ_TH0_MS
+   y al acabar saca la media y la desviacion. Fuera del equilibrio, si estaba quieto, la media
+   pasa a ser theta0. En equilibrio, se anade a la tabla de altura de la postura (media de todas
+   las tomas aceptadas). En los dos casos lo dice con un aviso. */
 void eq_e_muestrear(int64_t ahora)
 {
     if (!E->cal.th0_med.activo) return;
@@ -111,7 +153,9 @@ void eq_e_muestrear(int64_t ahora)
     avisar(AV_EQ_E_FIN, -1, (uint8_t)E->cal.th0_med.ok, 0.0f);
 }
 
-/* Tecla r: mide el signo de cada rueda mientras se rueda el robot */
+/* Tecla r (la llama el lazo fuera de LAZO, cada 10 vueltas): pasados EQ_RUEDAS_MS, mira cuanto ha girado
+   cada rueda. Se acepta si las dos han girado al menos 60 gr, en sentidos opuestos (estan en
+   espejo) y casi lo mismo; entonces el signo de cada rueda queda en E->eq.signo. */
 void eq_r_revisar(int64_t ahora)
 {
     if (!E->cal.signos.activo || (ahora - E->cal.signos.t0_us) < (int64_t)EQ_RUEDAS_MS * 1000) return;
@@ -139,7 +183,13 @@ void eq_r_revisar(int64_t ahora)
     avisar(AV_EQ_R_FIN, -1, (uint8_t)E->cal.signos.ok, 0.0f);
 }
 
-/* r: empieza la medida de los signos de las ruedas */
+/* ======================================================================================
+ * 3. Ordenes
+ *    Las llama aplicar_orden (vega_lazo.cpp) en la tarea del lazo. Si no se puede, lo dicen con
+ *    un aviso de rechazo.
+ * ====================================================================================== */
+
+/* r: empieza la medida de los signos de las ruedas (solo en ARMADO y con la NVS valida) */
 void orden_eq_signos(int est)
 {
     if (est != EST_ARMADO) { avisar(AV_EQ_RECHAZO, 'r', EQRZ_R_ESTADO, 0); return; }
@@ -155,7 +205,7 @@ void orden_eq_signos(int est)
     avisar(AV_EQ_R_INICIO, -1, 0, 0.0f);
 }
 
-/* e: empieza la medida de theta0 */
+/* e: empieza la medida de theta0. En equilibrio, solo con las patas quietas en una postura */
 void orden_eq_th0(int est)
 {
     if (lazo_sesion_eq()) {
@@ -188,7 +238,7 @@ void orden_eq_th0(int est)
     avisar(AV_EQ_E_INICIO, -1, 0, 0.0f);
 }
 
-/* l: mide la tabla de correccion del encoder */
+/* l: espera 3 s y mide la tabla de los dos encoders, uno detras de otro (solo en ARMADO) */
 void orden_medir_tabla(int est)
 {
     if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
@@ -212,7 +262,7 @@ void orden_grabar_tabla(int est)
     avisar(AV_TABLA_NVS, -1, (uint8_t)(r == ESP_OK ? 1 : 2), (float)r);
 }
 
-/* x: prueba de linealidad del encoder */
+/* x: espera 3 s y hace la prueba del encoder en los dos motores (solo en ARMADO) */
 void orden_linealidad(int est)
 {
     if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
@@ -225,7 +275,7 @@ void orden_linealidad(int est)
     nvs_marcha(0);
 }
 
-/* c: busqueda de initFOC */
+/* c: espera 3 s y busca el cero y el sentido de los dos motores (solo en ARMADO; ruedas en el aire) */
 void orden_calibrar(int est)
 {
     if (est == EST_REPOSO) { avisar(AV_RECHAZO, -1, RZ_NO_ARMADO, 0); return; }
@@ -238,7 +288,7 @@ void orden_calibrar(int est)
     nvs_marcha(0);
 }
 
-/* k: graba el resultado de c */
+/* k: graba en la NVS el cero y el sentido medidos con c (si los dos motores salieron bien) */
 void orden_grabar_cal(int est)
 {
     if (est == EST_LAZO || est == EST_ARRANCANDO || est == EST_CALIBRANDO) {
@@ -251,7 +301,16 @@ void orden_grabar_cal(int est)
     avisar(AV_NVS, -1, (uint8_t)(r == ESP_OK ? NVS_GRABADO : NVS_GRABADO_FALLO), (float)r);
 }
 
-/* Tecla l: mide la tabla de correccion del encoder */
+/* ======================================================================================
+ * 4. Las medidas con los motores: l, x y c
+ *    El otro motor se queda sin par. Mientras duran, el estado es CALIBRANDO; al acabar, ARMADO.
+ * ====================================================================================== */
+
+/* Tabla de correccion del encoder del motor m. Hace girar la rueda en lazo abierto (tension fija,
+   angulo electrico que avanza) una vuelta adelante y otra atras, en LUTM_PASOS pasos. En cada
+   paso, el error es lo que dice el encoder menos lo que deberia haber girado. Se apunta en el
+   trozo (de 64) donde cae el angulo, se promedian ida y vuelta (para que se cancele el retraso
+   del rotor, que va al reves en cada sentido), se rellenan los trozos vacios con sus vecinos y se quita la media. */
 static void medir_tabla(int m)
 {
     static float suma[2][LUT_N];
@@ -332,7 +391,8 @@ static void medir_tabla(int m)
     avisar(AV_TABLA_FIN, m, 1, 0.0f);
 }
 
-/* Tecla x: prueba de linealidad del encoder del motor m */
+/* Prueba del encoder del motor m: LIN_TRAMOS tramos de una vuelta electrica cada uno (en total,
+   una vuelta de la rueda); apunta cuantos grados avanza el encoder en cada tramo (deberian ser iguales) */
 static void linealidad(int m)
 {
     BLDCMotor *mot = MOT[m];
@@ -360,7 +420,8 @@ static void linealidad(int m)
     avisar(AV_LIN_FIN, m, 0, 0.0f);
 }
 
-/* Tecla c: busqueda completa de initFOC en el motor m, sin grabar */
+/* Busqueda completa de initFOC en el motor m, sin grabar: deja el cero, el sentido, lo que ha
+   tardado y si la libreria ha visto mal los pares de polos (PP check fallido) */
 static void calibrar(int m)
 {
     BLDCMotor *mot = MOT[m];
@@ -389,7 +450,11 @@ static void calibrar(int m)
     avisar(AV_CAL_FIN, m, (uint8_t)(E->cal.initfoc[m].hecha == 1 ? 1 : (E->cal.initfoc[m].hecha == -2 ? 2 : 0)), 0.0f);
 }
 
-/* n/N: graba o borra los datos de produccion */
+/* ======================================================================================
+ * 5. Datos de produccion y arranque del modulo
+ * ====================================================================================== */
+
+/* n/N: graba los valores de vega_config.h en la NVS o los borra (motores parados) */
 void orden_nvs(orden_t o, int est)
 {
     if (est == EST_LAZO || est == EST_ARRANCANDO) { avisar(AV_RECHAZO, -1, RZ_EN_MARCHA, 0); return; }
@@ -405,6 +470,11 @@ void vega_calibracion_iniciar(vega_estado_t *e)
     E = e;
 }
 
+/* ======================================================================================
+ * 6. El pendulo (tecla 7)
+ * ====================================================================================== */
+
+/* Pendulo: periodo medido en cada postura y la captura en curso (horas, muestras de gy, pitch) */
 static volatile float g_alt_T[ALT_N] = { 0.0f, 0.0f, 0.0f };     /* periodo del pendulo (s), 0 = sin medir */
 static int64_t  g_pend_t0_us = 0, g_pend_fin_us = 0, g_pend_ult_us = 0;
 static uint32_t g_pend_k = 0, g_pend_n = 0;
@@ -413,7 +483,8 @@ static float    g_pend_t[PEND_N];             /* s desde la tecla */
 static float    g_pend_gy[PEND_N];            /* rad/s */
 static float    g_pend_pitch_s = 0.0f;
 
-/* Tecla 7: captura del pendulo colgado */
+/* Tecla 7 (tarea de informe): empieza una captura de PEND_MS, solo con los motores sin par y las
+   patas quietas en una postura */
 void cal_pendulo_tecla(void)
 {
     const int est = E->robot.estado;
@@ -445,7 +516,9 @@ float cal_pendulo_T(int p)
     return g_alt_T[p];
 }
 
-/* Cuenta los pasos por cero de gy y saca T */
+/* Analiza la captura: busca los pasos por cero de gy (con histeresis), se queda con la racha
+   mas larga de medias oscilaciones con pico suficiente y saca el periodo T. Con el T de la
+   NOMINAL, recalcula el Kd de las otras posturas medidas (salvo las puestas a mano). */
 static void pend_analizar(void)
 {
     const uint32_t n = g_pend_n;
@@ -532,7 +605,7 @@ static void pend_analizar(void)
              (double)(1.4f * 7.7f / w0), (double)(1.4f * 12.9f / w0));
 }
 
-/* Tecla 7, cada tick: guarda la muestra del pendulo y, al acabar, lo analiza */
+/* Tecla 7, cada vuelta de la tarea de informe: guarda cada muestra nueva del giroscopo y, al acabar, analiza */
 void cal_pendulo_tick(const imu_robot_t &r)
 {
     if (E->cal.pend_activa) {
