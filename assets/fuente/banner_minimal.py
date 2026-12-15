@@ -380,8 +380,6 @@ def robot(cx, cy, esc):
     """Isométrica del robot con el origen (A = B = z = 0) en (cx, cy) px.
     Devuelve (svg, caja) con caja = (x0, y0, x1, y1) del dibujo en px."""
     I = Iso(cx, cy, esc)
-    # suelo: línea de contacto entre las dos ruedas (z = 0, B = eje de rueda)
-    I.poli([(-A_RUEDA, EJE[0], 0), (A_RUEDA, EJE[0], 0)], ancho=T_DETALLE, cerrar=False, extra=' opacity=".3"')
     for pz in reversed(ORDEN_PATA):          # pata del fondo: de fuera hacia dentro
         pata(I, -1, [pz])
     cuerpo(I)
@@ -406,8 +404,25 @@ def rejilla_puntos(x, y, lado, color=CREMA):
 
 
 # Posición y escala del robot (px): origen A = B = z = 0 y px por mm
-# (ROBOT_CY = None: el dibujo se centra en vertical en el lienzo)
-ROBOT_CX, ROBOT_CY, ROBOT_ESC = 700, None, 0.88
+# (ROBOT_CX = None: el dibujo se centra en horizontal entre el borde derecho
+#  de la tinta del texto de la izquierda y el bloque «OPEN SOURCE»;
+#  ROBOT_CY = None: el dibujo se centra en vertical en el lienzo)
+ROBOT_CX, ROBOT_CY, ROBOT_ESC = None, None, 0.88
+
+
+def _borde_dcho_tinta(fuente, texto, x, tam, espaciado=0.0):
+    """x (px) del borde derecho de la tinta de `texto` colocado en x."""
+    from fontTools.pens.boundsPen import BoundsPen
+    esc = tam / fuente.upm
+    dcho = x
+    for ch in texto:
+        g = fuente.cmap[ord(ch)]
+        bp = BoundsPen(fuente.gs)
+        fuente.gs[g].draw(bp)
+        if bp.bounds:
+            dcho = max(dcho, x + bp.bounds[2] * esc)
+        x += fuente.hmtx[g][0] * esc + espaciado
+    return dcho
 
 # Bloque vertical «OPEN SOURCE»: dos columnas (OPEN | SOURCE) alineadas por
 # arriba, una letra por fila. La columna SOURCE mide exactamente lo mismo que
@@ -469,16 +484,23 @@ def banner(F, mono_fino=None, negrita=None):
     # grano de impresión (sutil, mismo color: no cambia el fondo)
     c.append(f'<rect width="{W}" height="{H}" filter="url(#fGrano)" opacity=".06"/>')
 
-    # producto: isométrica limpia, en el centro del lienzo
-    cy = ROBOT_CY
-    if cy is None:
-        _, (_, a0, _, a1) = robot(ROBOT_CX, 0, ROBOT_ESC)
-        cy = (H - (a1 - a0)) / 2 - a0
-    svg_robot, (rx0, ry0, rx1, ry1) = robot(ROBOT_CX, cy, ROBOT_ESC)
+    x0, base = 64, 116
+    # textos de abajo a la izquierda: (fuente, texto, línea base, tamaño, espaciado, opacidad)
+    textos = [(F["medium"], "Wheel-legged biped robot.", 318, 19, 0.2, None),
+              (mf, "ESP32-S3 - ESP-IDF - FOC", 344, 10.5, 0.6, ".55")]
+    texto_dcho = max(_borde_dcho_tinta(f, t, x0 + 2, tm, e) for f, t, _, tm, e, _ in textos)
+
+    # producto: isométrica limpia, centrada en vertical en el lienzo y en
+    # horizontal entre el texto de la izquierda y «OPEN SOURCE»
+    _, (b0, a0, b1, a1) = robot(0, 0, ROBOT_ESC)
+    cy = ROBOT_CY if ROBOT_CY is not None else (H - (a1 - a0)) / 2 - a0
+    alto = a1 - a0
+    _, caja_os = open_source_vertical(nb, W - VERT_MARGEN_DCHO, cy + a0, alto)
+    cx = ROBOT_CX if ROBOT_CX is not None else (texto_dcho + caja_os[0]) / 2 - (b0 + b1) / 2
+    svg_robot, (rx0, ry0, rx1, ry1) = robot(cx, cy, ROBOT_ESC)
     c.append(svg_robot)
 
     # logotipo arriba a la izquierda (mismo dibujo, escalado)
-    x0, base = 64, 116
     tam, k = 104, 0.655
     aw = F["black"].ancho("V.E.G.A", tam, 4) * k
     c.append(f'<g transform="translate({x0} {base}) scale({k})">'
@@ -488,14 +510,17 @@ def banner(F, mono_fino=None, negrita=None):
     c.append(rejilla_puntos(gx + cap * 0.085, base - cap + cap * 0.085, cap * 0.83))
 
     # una línea + microtexto de catálogo, abajo a la izquierda
-    c.append(f'<path d="{F["medium"].path("Wheel-legged biped robot.", x0 + 2, 318, 19, 0.2)}" fill="{CREMA}"/>')
-    c.append(f'<path d="{mf.path("ESP32-S3 - ESP-IDF - FOC", x0 + 2, 344, 10.5, 0.6)}" fill="{CREMA}" opacity=".55"/>')
+    for f, t, y, tm, e, op in textos:
+        c.append(f'<path d="{f.path(t, x0 + 2, y, tm, e)}" fill="{CREMA}"'
+                 + (f' opacity="{op}"' if op else '') + '/>')
 
     # «OPEN SOURCE» en vertical, a la derecha: SOURCE tan alto como el robot
     svg_os, caja_os = open_source_vertical(nb, W - VERT_MARGEN_DCHO, ry0, ry1 - ry0)
     c.append(svg_os)
-    print(f"robot: x {rx0:.1f}-{rx1:.1f}, y {ry0:.1f}-{ry1:.1f} (alto {ry1 - ry0:.1f}); "
-          f"OPEN SOURCE: x {caja_os[0]:.1f}-{caja_os[2]:.1f}, y {caja_os[1]:.1f}-{caja_os[3]:.1f}", file=sys.stderr)
+    print(f"texto izq.: borde dcho. tinta x {texto_dcho:.1f}; "
+          f"robot: x {rx0:.1f}-{rx1:.1f}, y {ry0:.1f}-{ry1:.1f} (alto {ry1 - ry0:.1f}); "
+          f"OPEN SOURCE: x {caja_os[0]:.1f}-{caja_os[2]:.1f}, y {caja_os[1]:.1f}-{caja_os[3]:.1f}; "
+          f"huecos: izq. {rx0 - texto_dcho:.1f}, dcho. {caja_os[0] - rx1:.1f}", file=sys.stderr)
 
     titulo = ("VEGA — wheel-legged biped robot, isometric line drawing. "
               "ESP32-S3, ESP-IDF, FOC. Open source.")
