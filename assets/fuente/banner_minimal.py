@@ -4,9 +4,11 @@
 Inspirado en los carteles de producto de Sony de 1999-2004: un único color de
 fondo plano (tinta casi negra cálida), mucho aire, el producto como héroe
 —dibujado como una isométrica de plano de conjunto (fig. 5.4 de la memoria):
-line art crema de trazo fino, sin rellenos de color ni cotas—, logotipo arriba a
-la izquierda, detalles tipográficos pequeños abajo a la izquierda y «OPEN
-SOURCE» en vertical, en dos columnas, a la derecha, tan alto como el robot.
+line art crema de trazo fino, sin rellenos de color ni cotas—, apoyado en una
+retícula isométrica de puntos muy tenue. A la izquierda, un bloque centrado en
+vertical: logotipo «V.E.G.A.» + rejilla 4 x 4, filete fino, frase y microtexto
+(guiones separadores en lima). A la derecha, «OPEN SOURCE» en una línea girada
+90° (se lee de abajo arriba) dentro de un badge de trazo fino lima.
 Paleta: fondo + crema, naranja y lima.
 
 Todo es vectorial y autónomo: el texto se convierte a trazados con fontTools
@@ -38,7 +40,7 @@ W, H = 1280, 400
 FONDO = "#15100c"    # tinta casi negra cálida, plana
 CREMA = "#f3e6cc"    # texto, logotipo, puntos de la rejilla
 NARANJA = "#f34402"  # puntos de los ojos y mitad izquierda de la boca
-LIMA = "#d8f23a"     # un único acento tipográfico: «OPEN SOURCE»
+LIMA = "#d8f23a"     # acento: badge «OPEN SOURCE» y guiones del microtexto
 
 # Ojo derecho: rejilla 4 x 4, punto encendido en fila 2 / columna 3 (1-indexado)
 REJILLA_N = 4
@@ -50,12 +52,10 @@ def n(v):
 
 
 def defs():
-    return '''<defs>
-<filter id="fGrano" x="0" y="0" width="100%" height="100%">
- <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="7" result="r"/>
- <feColorMatrix in="r" type="matrix" values="0 0 0 0 1  0 0 0 0 .95  0 0 0 0 .85  0 0 0 .9 -.38"/>
-</filter>
-</defs>'''
+    return ['<filter id="fGrano" x="0" y="0" width="100%" height="100%">',
+            '  <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="7" result="r"/>',
+            '  <feColorMatrix in="r" type="matrix" values="0 0 0 0 1  0 0 0 0 .95  0 0 0 0 .85  0 0 0 .9 -.38"/>',
+            '</filter>']
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +216,8 @@ class Iso:
         self.poli([(a, b, z) for a, b in pts_ab], **kw)
 
     def svg(self):
-        return f'<g stroke-linejoin="round" stroke-linecap="round">{"".join(self.o)}</g>'
+        return "\n".join(['<g stroke-linejoin="round" stroke-linecap="round">',
+                          *("  " + e for e in self.o), "</g>"])
 
 
 # --- piezas -------------------------------------------------------------------
@@ -388,7 +389,7 @@ def robot(cx, cy, esc):
 
 
 # ---------------------------------------------------------------------------
-# Tipografía
+# Tipografía y composición
 # ---------------------------------------------------------------------------
 
 def rejilla_puntos(x, y, lado, color=CREMA):
@@ -400,36 +401,7 @@ def rejilla_puntos(x, y, lado, color=CREMA):
         for c in range(REJILLA_N):
             col = NARANJA if (f + 1, c + 1) == REJILLA_ROJO else color
             o.append(f'<circle cx="{n(x + c * p)}" cy="{n(y + f * p)}" r="{n(r)}" fill="{col}"/>')
-    return "".join(o)
-
-
-# Posición y escala del robot (px): origen A = B = z = 0 y px por mm
-# (ROBOT_CX = None: el dibujo se centra en horizontal entre el borde derecho
-#  de la tinta del texto de la izquierda y el bloque «OPEN SOURCE»;
-#  ROBOT_CY = None: el dibujo se centra en vertical en el lienzo)
-ROBOT_CX, ROBOT_CY, ROBOT_ESC = None, None, 0.88
-
-
-def _borde_dcho_tinta(fuente, texto, x, tam, espaciado=0.0):
-    """x (px) del borde derecho de la tinta de `texto` colocado en x."""
-    from fontTools.pens.boundsPen import BoundsPen
-    esc = tam / fuente.upm
-    dcho = x
-    for ch in texto:
-        g = fuente.cmap[ord(ch)]
-        bp = BoundsPen(fuente.gs)
-        fuente.gs[g].draw(bp)
-        if bp.bounds:
-            dcho = max(dcho, x + bp.bounds[2] * esc)
-        x += fuente.hmtx[g][0] * esc + espaciado
-    return dcho
-
-# Bloque vertical «OPEN SOURCE»: dos columnas (OPEN | SOURCE) alineadas por
-# arriba, una letra por fila. La columna SOURCE mide exactamente lo mismo que
-# el dibujo del robot (de lo más alto de la tapa a lo más bajo de la rueda).
-VERT_MARGEN_DCHO = 64       # px del borde derecho del lienzo al bloque
-VERT_HUECO = 0.30           # hueco entre filas, en fracciones de la altura de mayúscula
-VERT_SEP = 0.30             # hueco entre columnas, en fracciones de la altura de mayúscula
+    return o, x + lado + r          # (círculos, borde derecho de la tinta)
 
 
 def _caja_glifo(fuente, ch):
@@ -439,93 +411,179 @@ def _caja_glifo(fuente, ch):
     return bp.bounds          # (xmin, ymin, xmax, ymax) en unidades de fuente
 
 
-def open_source_vertical(fuente, x_dcho, y_arriba, alto, color=LIMA):
-    """Dos columnas OPEN / SOURCE, alineadas por arriba, con la columna de seis
-    letras ocupando `alto` px desde `y_arriba` (de la cima de la S a la línea
-    base de la E) y el borde derecho del bloque en `x_dcho`."""
-    cols = ("OPEN", "SOURCE")
-    filas = max(len(c) for c in cols)
-    cap_u = _caja_glifo(fuente, "E")[3]          # altura de mayúscula (sin rebase)
-    # alto = cap·filas + hueco·cap·(filas - 1)  ->  cap en px
-    cap = alto / (filas + VERT_HUECO * (filas - 1))
-    tam = cap * fuente.upm / cap_u
-    paso_y = cap * (1 + VERT_HUECO)
-    # anchura de columna = la letra más ancha; cada letra, centrada en su columna
-    ancho_col = max(fuente.ancho(ch, tam) for c in cols for ch in c)
-    sep = cap * VERT_SEP
-    x_col = [x_dcho - 2 * ancho_col - sep, x_dcho - ancho_col]
-    o = []
-    for k, palabra in enumerate(cols):
-        for i, ch in enumerate(palabra):
-            base = y_arriba + cap + i * paso_y
-            xmin, _, xmax, _ = _caja_glifo(fuente, ch)
-            esc = tam / fuente.upm
-            # centrado óptico: por la caja de tinta del glifo, no por su avance
-            x = x_col[k] + ancho_col / 2 - (xmin + xmax) / 2 * esc
-            o.append(fuente.path(ch, x, base, tam))
-    return f'<path d="{" ".join(o)}" fill="{color}"/>', (x_col[0], y_arriba, x_dcho, y_arriba + alto)
+def _tinta_h(fuente, texto, x, tam, espaciado=0.0):
+    """(x izq., x dcha.) de la tinta de `texto` colocado con origen en x."""
+    esc = tam / fuente.upm
+    izq, dcho = None, x
+    for ch in texto:
+        g = fuente.cmap[ord(ch)]
+        caja = _caja_glifo(fuente, ch)
+        if caja:
+            izq = x + caja[0] * esc if izq is None else izq
+            dcho = max(dcho, x + caja[2] * esc)
+        x += fuente.hmtx[g][0] * esc + espaciado
+    return izq, dcho
 
 
-def _negrita_display(inter="/usr/share/fonts/inter/Inter.ttc"):
-    from fontTools.ttLib import TTCollection
-    try:
-        for f in TTCollection(inter).fonts:
-            if f["name"].getDebugName(4) == "Inter Display Bold":
-                return Fuente(f)
-    except Exception:
-        pass
-    return None
+def _x_letras(fuente, texto, x, tam, espaciado=0.0):
+    """Origen x de cada letra de `texto` colocado con origen en x."""
+    xs = []
+    for ch in texto:
+        xs.append(x)
+        x += fuente.hmtx[fuente.cmap[ord(ch)]][0] * tam / fuente.upm + espaciado
+    return xs
 
 
-def banner(F, mono_fino=None, negrita=None):
+# Robot: escala en px por mm (0,88 en la versión anterior; +15 %, el máximo
+# que cabe en 400 px de alto) y centro: ROBOT_CX = None lo centra en horizontal
+# entre la tinta de la columna izquierda y el badge; ROBOT_CY = None, en
+# vertical en el lienzo.
+ROBOT_CX, ROBOT_CY, ROBOT_ESC = None, None, round(0.88 * 1.15, 3)
+
+MARGEN = 64                  # px de los bordes izquierdo y derecho a la tinta
+
+# Columna izquierda: logotipo + filete + dos líneas, como un bloque centrado
+# en vertical (líneas base relativas a la del logotipo, en px)
+LOGO_TAM, LOGO_K = 104, 0.655          # tamaño de diseño y escala del logotipo
+FILETE_DY = 30                         # línea base del logo -> filete
+LINEA_DY = 40                          # filete -> línea base de la frase
+MICRO_DY = 27                          # frase -> línea base del microtexto
+MICRO_TAM, MICRO_ESP = 12.5, 0.8       # microtexto «ESP32-S3 - ESP-IDF - FOC»
+
+# Badge «OPEN SOURCE»: una línea en vertical (se lee de abajo arriba) dentro de
+# un rectángulo de trazo fino lima, sin relleno, centrado con el robot
+BADGE_TAM, BADGE_ESP = 13, 3.2         # mono negrita, px y espaciado entre letras
+BADGE_PAD_L, BADGE_PAD_T = 15, 9       # relleno interior: a lo largo / a lo ancho
+BADGE_TRAZO = 1
+
+# Retícula de anclaje detrás del robot: puntos sobre la red isométrica del
+# dibujo (paso RET_PASO mm), con un degradado radial que los apaga
+RET_PASO = 20
+RET_OPACIDAD = 0.22
+
+
+def reticula(cx, cy, esc, caja):
+    """defs + rect de la retícula isométrica de puntos, centrada en el robot."""
+    s = RET_PASO * esc
+    w, h = 2 * C30 * s, s                  # celda: dos puntos de la red isométrica
+    x0, y0, x1, y1 = caja
+    mx, my = (x0 + x1) / 2, (y0 + y1) / 2 + (y1 - y0) * 0.12
+    rx, ry = (x1 - x0) * 0.80, (y1 - y0) * 0.62
+    defs_ = [
+        f'<pattern id="pRet" patternUnits="userSpaceOnUse" x="{n(cx)}" y="{n(cy)}" '
+        f'width="{w:.3f}" height="{h:.3f}">',
+        f'  <circle cx="{w / 4:.3f}" cy="{h / 4:.3f}" r=".95" fill="{CREMA}"/>',
+        f'  <circle cx="{3 * w / 4:.3f}" cy="{3 * h / 4:.3f}" r=".95" fill="{CREMA}"/>',
+        '</pattern>',
+        f'<radialGradient id="gRet" gradientUnits="userSpaceOnUse" cx="{n(mx)}" cy="{n(my)}" r="{n(rx)}" '
+        f'gradientTransform="translate({n(mx)} {n(my)}) scale(1 {f"{ry / rx:.3f}".lstrip("0")}) translate({n(-mx)} {n(-my)})">',
+        '  <stop offset="0" stop-color="#fff"/>',
+        '  <stop offset=".55" stop-color="#fff" stop-opacity=".55"/>',
+        '  <stop offset="1" stop-color="#fff" stop-opacity="0"/>',
+        '</radialGradient>',
+        '<mask id="mRet" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">',
+        f'  <rect width="{W}" height="{H}" fill="url(#gRet)"/>',
+        '</mask>',
+    ]
+    uso = (f'<rect width="{W}" height="{H}" fill="url(#pRet)" mask="url(#mRet)" '
+           f'opacity="{str(RET_OPACIDAD).lstrip("0")}"/>')
+    return defs_, uso
+
+
+def badge(fuente, x_dcho, cy, color=LIMA):
+    """«OPEN SOURCE» girado 90° (de abajo arriba) en un rectángulo fino.
+    Devuelve (elementos, caja (x0, y0, x1, y1) del rectángulo)."""
+    texto = "OPEN SOURCE"
+    esc = BADGE_TAM / fuente.upm
+    cap = _caja_glifo(fuente, "E")[3] * esc
+    ti, td = _tinta_h(fuente, texto, 0, BADGE_TAM, BADGE_ESP)
+    largo, ancho = td - ti + 2 * BADGE_PAD_L, cap + 2 * BADGE_PAD_T
+    # rectángulo con los bordes en medio píxel (trazo de 1 px nítido)
+    x1 = round(x_dcho) - 0.5
+    x0 = x1 - round(ancho)
+    y0 = round(cy - largo / 2) + 0.5
+    y1 = y0 + round(largo)
+    bx, by = (x0 + x1) / 2, (y0 + y1) / 2
+    # texto en un sistema girado -90°: (u, v) -> (bx + v, by - u)
+    u0 = -(ti + td) / 2
+    texto_d = fuente.path(texto, u0, cap / 2, BADGE_TAM, BADGE_ESP)
+    o = [f'<rect x="{n(x0)}" y="{n(y0)}" width="{n(x1 - x0)}" height="{n(y1 - y0)}" fill="none" '
+         f'stroke="{color}" stroke-width="{BADGE_TRAZO}"/>',
+         f'<path transform="translate({n(bx)} {n(by)}) rotate(-90)" d="{texto_d}" fill="{color}"/>']
+    return o, (x0 - BADGE_TRAZO / 2, y0 - BADGE_TRAZO / 2, x1 + BADGE_TRAZO / 2, y1 + BADGE_TRAZO / 2)
+
+
+def banner(F, mono_fino=None):
     mf = mono_fino or F["mono"]
-    nb = negrita or _negrita_display() or F["bold"]
-    c = [f'<rect width="{W}" height="{H}" fill="{FONDO}"/>', defs()]
-    # grano de impresión (sutil, mismo color: no cambia el fondo)
-    c.append(f'<rect width="{W}" height="{H}" filter="url(#fGrano)" opacity=".06"/>')
 
-    x0, base = 64, 116
-    # textos de abajo a la izquierda: (fuente, texto, línea base, tamaño, espaciado, opacidad)
-    textos = [(F["medium"], "Wheel-legged biped robot.", 318, 19, 0.2, None),
-              (mf, "ESP32-S3 - ESP-IDF - FOC", 344, 10.5, 0.6, ".55")]
-    texto_dcho = max(_borde_dcho_tinta(f, t, x0 + 2, tm, e) for f, t, _, tm, e, _ in textos)
+    # --- columna izquierda: medidas -----------------------------------------
+    x0 = MARGEN
+    logo = "V.E.G.A."
+    cap = 0.727 * LOGO_TAM * LOGO_K        # altura de mayúscula de Inter Display
+    aw = F["black"].ancho(logo, LOGO_TAM, 4) * LOGO_K
+    alto_bloque = cap + FILETE_DY + LINEA_DY + MICRO_DY
+    base = round((H - alto_bloque) / 2 + cap)          # línea base del logotipo
+    y_filete = base + FILETE_DY + 0.5
+    y_linea = base + FILETE_DY + LINEA_DY
+    y_micro = y_linea + MICRO_DY
+    gx = x0 + aw + 31
+    rejilla, rejilla_dcho = rejilla_puntos(gx + cap * 0.085, base - cap + cap * 0.085, cap * 0.83)
+    frase = (F["medium"], "Wheel-legged biped robot.", y_linea, 19, 0.2)
+    micro = "ESP32-S3 - ESP-IDF - FOC"
+    izq_dcho = max(rejilla_dcho,
+                   _tinta_h(frase[0], frase[1], x0 + 2, frase[3], frase[4])[1],
+                   _tinta_h(mf, micro, x0 + 2, MICRO_TAM, MICRO_ESP)[1])
 
-    # producto: isométrica limpia, centrada en vertical en el lienzo y en
-    # horizontal entre el texto de la izquierda y «OPEN SOURCE»
+    # --- robot y badge -------------------------------------------------------
     _, (b0, a0, b1, a1) = robot(0, 0, ROBOT_ESC)
     cy = ROBOT_CY if ROBOT_CY is not None else (H - (a1 - a0)) / 2 - a0
-    alto = a1 - a0
-    _, caja_os = open_source_vertical(nb, W - VERT_MARGEN_DCHO, cy + a0, alto)
-    cx = ROBOT_CX if ROBOT_CX is not None else (texto_dcho + caja_os[0]) / 2 - (b0 + b1) / 2
-    svg_robot, (rx0, ry0, rx1, ry1) = robot(cx, cy, ROBOT_ESC)
-    c.append(svg_robot)
+    badge_o, caja_b = badge(F["mono"], W - MARGEN, cy + (a0 + a1) / 2)
+    cx = ROBOT_CX if ROBOT_CX is not None else (izq_dcho + caja_b[0]) / 2 - (b0 + b1) / 2
+    svg_robot, caja_r = robot(cx, cy, ROBOT_ESC)
+    rx0, ry0, rx1, ry1 = caja_r
+    ret_defs, ret_uso = reticula(cx, cy, ROBOT_ESC, caja_r)
 
-    # logotipo arriba a la izquierda (mismo dibujo, escalado)
-    tam, k = 104, 0.655
-    aw = F["black"].ancho("V.E.G.A", tam, 4) * k
-    c.append(f'<g transform="translate({x0} {base}) scale({k})">'
-             f'<path d="{F["black"].path("V.E.G.A", 0, 0, tam, 4)}" fill="{CREMA}"/></g>')
-    cap = 0.727 * tam * k          # altura de mayúscula de Inter Display
-    gx = x0 + aw + 31
-    c.append(rejilla_puntos(gx + cap * 0.085, base - cap + cap * 0.085, cap * 0.83))
+    # --- SVG -------------------------------------------------------------------
+    c = [f'<rect width="{W}" height="{H}" fill="{FONDO}"/>',
+         '<defs>', *("  " + l for l in defs() + ret_defs), '</defs>',
+         # grano de impresión (sutil, mismo color: no cambia el fondo)
+         f'<rect width="{W}" height="{H}" filter="url(#fGrano)" opacity=".06"/>',
+         # anclaje: retícula isométrica de puntos, muy tenue, detrás del robot
+         ret_uso,
+         svg_robot]
 
-    # una línea + microtexto de catálogo, abajo a la izquierda
-    for f, t, y, tm, e, op in textos:
-        c.append(f'<path d="{f.path(t, x0 + 2, y, tm, e)}" fill="{CREMA}"'
-                 + (f' opacity="{op}"' if op else '') + '/>')
+    # logotipo (mismo dibujo, escalado) + rejilla 4 x 4 del ojo derecho
+    c.append(f'<path transform="translate({x0} {base}) scale({LOGO_K})" '
+             f'd="{F["black"].path(logo, 0, 0, LOGO_TAM, 4)}" fill="{CREMA}"/>')
+    c += rejilla
+    # filete fino que une el logotipo con las líneas de abajo
+    c.append(f'<path d="M{x0 + 2} {n(y_filete)}H{n(rejilla_dcho)}" stroke="{CREMA}" '
+             f'stroke-width="1" opacity=".22"/>')
+    f, t, y, tm, e = frase
+    c.append(f'<path d="{f.path(t, x0 + 2, y, tm, e)}" fill="{CREMA}"/>')
+    # microtexto en crema; los guiones separadores (« - »), en lima
+    xs = _x_letras(mf, micro, x0 + 2, MICRO_TAM, MICRO_ESP)
+    sep = {i for i, ch in enumerate(micro) if ch == "-" and micro[i - 1] == " "}
+    d_crema = " ".join(p for i, ch in enumerate(micro) if i not in sep and ch != " "
+                       for p in [mf.path(ch, xs[i], y_micro, MICRO_TAM)])
+    d_lima = " ".join(mf.path("-", xs[i], y_micro, MICRO_TAM) for i in sorted(sep))
+    c.append(f'<path d="{d_crema}" fill="{CREMA}"/>')
+    c.append(f'<path d="{d_lima}" fill="{LIMA}"/>')
 
-    # «OPEN SOURCE» en vertical, a la derecha: SOURCE tan alto como el robot
-    svg_os, caja_os = open_source_vertical(nb, W - VERT_MARGEN_DCHO, ry0, ry1 - ry0)
-    c.append(svg_os)
-    print(f"texto izq.: borde dcho. tinta x {texto_dcho:.1f}; "
-          f"robot: x {rx0:.1f}-{rx1:.1f}, y {ry0:.1f}-{ry1:.1f} (alto {ry1 - ry0:.1f}); "
-          f"OPEN SOURCE: x {caja_os[0]:.1f}-{caja_os[2]:.1f}, y {caja_os[1]:.1f}-{caja_os[3]:.1f}; "
-          f"huecos: izq. {rx0 - texto_dcho:.1f}, dcho. {caja_os[0] - rx1:.1f}", file=sys.stderr)
+    # «OPEN SOURCE»: badge vertical a la derecha
+    c += badge_o
+
+    print(f"robot: esc {ROBOT_ESC} px/mm, x {rx0:.1f}-{rx1:.1f}, y {ry0:.1f}-{ry1:.1f} "
+          f"({rx1 - rx0:.1f} x {ry1 - ry0:.1f}); columna izq.: x {x0}-{izq_dcho:.1f}, "
+          f"y {base - cap:.1f}-{y_micro:.1f}; badge: x {caja_b[0]:.1f}-{caja_b[2]:.1f}, "
+          f"y {caja_b[1]:.1f}-{caja_b[3]:.1f}; huecos: izq. {rx0 - izq_dcho:.1f}, "
+          f"dcho. {caja_b[0] - rx1:.1f}", file=sys.stderr)
 
     titulo = ("VEGA — wheel-legged biped robot, isometric line drawing. "
               "ESP32-S3, ESP-IDF, FOC. Open source.")
+    cuerpo_svg = "\n".join("  " + l for l in "\n".join(c).split("\n"))
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-            f'role="img" aria-label="{titulo}"><title>{titulo}</title>{"".join(c)}</svg>\n')
+            f'role="img" aria-label="{titulo}">\n  <title>{titulo}</title>\n{cuerpo_svg}\n</svg>\n')
 
 
 def main():

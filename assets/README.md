@@ -13,13 +13,15 @@
 the robot as the hero, drawn as a true isometric (30°) assembly drawing — thin
 cream line art, no colour fills, hidden lines covered by background-filled
 faces, no dimensions — with its geometry taken from the assembly drawing in
-the thesis (fig. 5.4). The wordmark sits at the top left next to the
-4 × 4 dot grid of the robot's right eye (dot row 2 / col 3 lit); on the robot,
-holes 1–5 of the left eye ring (counted anticlockwise from the top one) and the
-left half of the mouth slot are orange. One short line of copy and tiny
-catalogue text at the bottom left; on the right, “OPEN SOURCE” set vertically
-in bold lime, two top-aligned columns (OPEN | SOURCE, one letter per row), with
-the SOURCE column exactly as tall as the robot drawing. Only three colours on top of the background: cream
+the thesis (fig. 5.4). A faint isometric dot grid (same 30° lattice as the drawing, radially faded)
+anchors the robot, which is 15 % larger than before and vertically centred. On the
+left, a vertically centred block: the “V.E.G.A.” wordmark next to the
+4 × 4 dot grid of the robot's right eye (dot row 2 / col 3 lit), a hairline,
+one short line of copy and the catalogue line “ESP32-S3 - ESP-IDF - FOC” in cream
+with lime separators; on the robot, holes 1–5 of the left eye ring (counted
+anticlockwise from the top one) and the left half of the mouth slot are orange.
+On the right, “OPEN SOURCE” as one line rotated 90° (reads bottom to top) inside
+a thin lime outline badge, centred on the robot. Only three colours on top of the background: cream
 `#F3E6CC`, orange `#F34402` and lime `#D8F23A`. Regenerate only the banner with
 `python assets/fuente/banner_minimal.py` (Inter + DejaVu Sans Mono).
 
