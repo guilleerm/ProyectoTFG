@@ -3,9 +3,10 @@
 
 Inspirado en los carteles de producto de Sony de 1999-2004: un único color de
 fondo plano (tinta casi negra cálida), mucho aire, el producto como héroe
-—dibujado como el alzado de un plano de conjunto CAD: line art crema de trazo
-fino, sin rellenos, sin cotas ni rótulos—, logotipo pequeño arriba a la
-izquierda y detalles tipográficos diminutos. Paleta: fondo + crema, naranja y lima.
+—dibujado como una isométrica de plano de conjunto: line art crema de trazo
+fino, sin rellenos de color y con cotas reales del plano de la memoria
+(fig. 5.4)—, logotipo arriba a la izquierda y detalles tipográficos pequeños.
+Paleta: fondo + crema, naranja y lima.
 
 Todo es vectorial y autónomo: el texto se convierte a trazados con fontTools
 reutilizando Fuente/cargar() de generar.py; no hay <text>, <image> ni fuentes.
@@ -35,7 +36,7 @@ W, H = 1280, 400
 # ---- Paleta (fondo + tres colores) ----------------------------------------
 FONDO = "#15100c"    # tinta casi negra cálida, plana
 CREMA = "#f3e6cc"    # texto, logotipo, puntos de la rejilla
-NARANJA = "#f34402"  # punto (2,3) del ojo y banda de rodadura
+NARANJA = "#f34402"  # puntos de los ojos y mitad izquierda de la boca
 LIMA = "#d8f23a"     # un único acento tipográfico: «OPEN SOURCE»
 
 # Ojo derecho: rejilla 4 x 4, punto encendido en fila 2 / columna 3 (1-indexado)
@@ -47,14 +48,6 @@ def n(v):
     return f"{v:.1f}".rstrip("0").rstrip(".")
 
 
-# ---------------------------------------------------------------------------
-# Robot: alzado frontal en line art, como el plano de conjunto de la memoria
-# (fig. 5.4) pero sin cotas ni rótulos. Coordenadas en mm: x desde el eje de
-# simetría (positivo hacia la derecha), y desde el suelo (positivo hacia
-# arriba); robot() las lleva a píxeles. Sin rellenos de color: las piezas se
-# rellenan con el fondo para tapar las líneas ocultas de las que hay detrás.
-# ---------------------------------------------------------------------------
-
 def defs():
     return '''<defs>
 <filter id="fGrano" x="0" y="0" width="100%" height="100%">
@@ -64,172 +57,414 @@ def defs():
 </defs>'''
 
 
-class Plano:
-    """Acumula primitivas en mm y las emite en píxeles del banner."""
+# ---------------------------------------------------------------------------
+# Robot: vista isométrica (30°) en line art, como un plano de conjunto, con
+# cotas reales tomadas del plano de la memoria (fig. 5.4, «Plano de conjunto —
+# robot VEGA», cotas en mm). Toda la geometría está en mm y sale de ese plano:
+#   A = lateral (0 en el eje de simetría; +A = lado izquierdo del robot, que
+#       en el alzado del plano queda a la derecha), B = longitudinal (+B hacia
+#       el frente; cara frontal en B = 83,9, trasera de la placa en -68,2),
+#   z = altura sobre el suelo.
+# Proyección isométrica: sx = (A - B)·cos30, sy = (A + B)·sen30 - z.
+# Sin colores de relleno: cada pieza se rellena con el fondo y se pinta de
+# atrás adelante para tapar las líneas ocultas (algoritmo del pintor).
+# ---------------------------------------------------------------------------
 
-    def __init__(self, cx, suelo, esc):
-        self.cx, self.suelo, self.esc = cx, suelo, esc
+C30, S30 = math.cos(math.radians(30)), 0.5
+
+# Grosores de línea en px (uniformes, como en un plano)
+T_CONTORNO = 1.15
+T_DETALLE = 0.75
+T_COTA = 0.7
+
+# Ojo izquierdo: anillo de 12 agujeros, numerados desde el de arriba (= 1) en
+# sentido antihorario visto de frente; los de OJO_IZQ_NARANJA van en naranja.
+OJO_IZQ_N = 12
+OJO_IZQ_NARANJA = [1, 2, 3, 4, 5]
+OJO_IZQ_ANTIHORARIO = True
+
+
+def _hull(pts):
+    """Envolvente convexa (cadena monótona) de puntos 2D."""
+    pts = sorted(set(pts))
+    if len(pts) < 3:
+        return pts
+
+    def cruz(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lo, hi = [], []
+    for p in pts:
+        while len(lo) >= 2 and cruz(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(hi) >= 2 and cruz(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    return lo[:-1] + hi[:-1]
+
+
+def perfil_rect(b0, z0, b1, z1, r=0.0, rs=None, k=6):
+    """Rectángulo en el plano (B, z) con esquinas redondeadas (antihorario).
+    rs = radios por esquina (b1z1, b0z1, b0z0, b1z0) si no son todos iguales."""
+    rs = rs or (r, r, r, r)
+    esquinas = ((b1, z1, 0), (b0, z1, 90), (b0, z0, 180), (b1, z0, 270))
+    out = []
+    for (bx, bz, a0), rr in zip(esquinas, rs):
+        sx = -1 if bx == b1 else 1
+        sz = -1 if bz == z1 else 1
+        if rr <= 0:
+            out.append((bx, bz))
+            continue
+        ccx, ccz = bx + sx * rr, bz + sz * rr
+        for i in range(k + 1):
+            a = math.radians(a0 + 90 * i / k)
+            out.append((ccx + rr * math.cos(a), ccz + rr * math.sin(a)))
+    return out
+
+
+def perfil_circ(cb, cz, r, k=48):
+    return [(cb + r * math.cos(2 * math.pi * i / k), cz + r * math.sin(2 * math.pi * i / k))
+            for i in range(k)]
+
+
+def perfil_capsula(a, b, w, k=12):
+    (x0, y0), (x1, y1) = a, b
+    ang = math.atan2(y1 - y0, x1 - x0)
+    r = w / 2
+    out = []
+    for i in range(k + 1):        # extremo b
+        t = ang - math.pi / 2 + math.pi * i / k
+        out.append((x1 + r * math.cos(t), y1 + r * math.sin(t)))
+    for i in range(k + 1):        # extremo a
+        t = ang + math.pi / 2 + math.pi * i / k
+        out.append((x0 + r * math.cos(t), y0 + r * math.sin(t)))
+    return out
+
+
+class Iso:
+    """Acumula primitivas 3D (mm) y las emite proyectadas en píxeles."""
+
+    def __init__(self, cx, cy, esc):
+        self.cx, self.cy, self.esc = cx, cy, esc
         self.o = []
 
-    def X(self, x):
-        return n(self.cx + x * self.esc)
+    def p(self, A, B, z):
+        return (self.cx + (A - B) * C30 * self.esc, self.cy + ((A + B) * S30 - z) * self.esc)
 
-    def Y(self, y):
-        return n(self.suelo - y * self.esc)
+    @staticmethod
+    def _d(pts, cerrar=True):
+        return "M" + "L".join(f"{n(x)} {n(y)}" for x, y in pts) + ("Z" if cerrar else "")
 
-    def L(self, v):
-        return n(v * self.esc)
+    def path2d(self, pts, trazo=CREMA, ancho=T_DETALLE, relleno=None, cerrar=True, extra=""):
+        self.o.append(f'<path d="{self._d(pts, cerrar)}" fill="{relleno or "none"}" '
+                      f'stroke="{trazo}" stroke-width="{ancho}"{extra}/>')
 
-    def _estilo(self, trazo, ancho, relleno):
-        return (f'fill="{relleno or "none"}" stroke="{trazo}" stroke-width="{ancho}"')
+    def poli(self, pts3, **kw):
+        self.path2d([self.p(*q) for q in pts3], **kw)
 
-    def rect(self, x0, y0, x1, y1, r=0, trazo=CREMA, ancho=1.1, relleno=FONDO):
-        x0, x1 = min(x0, x1), max(x0, x1)
-        y0, y1 = min(y0, y1), max(y0, y1)
-        rr = f' rx="{self.L(r)}"' if r else ""
-        self.o.append(f'<rect x="{self.X(x0)}" y="{self.Y(y1)}" width="{self.L(x1 - x0)}" '
-                      f'height="{self.L(y1 - y0)}"{rr} {self._estilo(trazo, ancho, relleno)}/>')
+    # --- sólidos -------------------------------------------------------------
+    def prisma(self, perfil, a0, a1, trazo=CREMA, ancho=T_CONTORNO, relleno=FONDO, arista=22):
+        """Extrusión de un perfil convexo (B, z) entre A = a0 y A = a1 (a1 > a0).
+        Se ve la cara +A, la tapa +z y la cara +B: se dibuja la silueta
+        (envolvente de las dos caras), la cara a1 y las aristas laterales vivas
+        que separan caras visibles."""
+        q0 = [self.p(a0, b, z) for b, z in perfil]
+        q1 = [self.p(a1, b, z) for b, z in perfil]
+        self.path2d(_hull(q0 + q1), trazo=trazo, ancho=ancho, relleno=relleno)
+        m = len(perfil)
+        # orientación del perfil (para las normales hacia fuera)
+        area = sum(perfil[i][0] * perfil[(i + 1) % m][1] - perfil[(i + 1) % m][0] * perfil[i][1]
+                   for i in range(m))
+        sg = 1 if area > 0 else -1
+        vis = []
+        for i in range(m):
+            (b0, z0), (b1, z1) = perfil[i], perfil[(i + 1) % m]
+            nb, nz = sg * (z1 - z0), -sg * (b1 - b0)        # normal exterior
+            vis.append(nb + nz > 1e-9)                       # mirando a (+B, +z)
+        for i in range(m):
+            if not (vis[i] or vis[i - 1]):
+                continue
+            (pb, pz), (b, z), (nb_, nz_) = perfil[i - 1], perfil[i], perfil[(i + 1) % m]
+            u = (b - pb, z - pz)
+            v = (nb_ - b, nz_ - z)
+            cosang = (u[0] * v[0] + u[1] * v[1]) / (math.hypot(*u) * math.hypot(*v) + 1e-12)
+            if math.degrees(math.acos(max(-1, min(1, cosang)))) < arista:
+                continue
+            self.path2d([q0[i], q1[i]], trazo=trazo, ancho=ancho, cerrar=False)
+        self.path2d(q1, trazo=trazo, ancho=ancho, relleno=relleno)
 
-    def circ(self, x, y, r, trazo=CREMA, ancho=1.1, relleno=FONDO):
-        self.o.append(f'<circle cx="{self.X(x)}" cy="{self.Y(y)}" r="{self.L(r)}" '
-                      f'{self._estilo(trazo, ancho, relleno)}/>')
+    def caja(self, A0, A1, B0, B1, z0, z1, **kw):
+        self.prisma(perfil_rect(B0, z0, B1, z1), A0, A1, **kw)
 
-    def elipse(self, x, y, rx, ry, trazo=CREMA, ancho=1.1, relleno=FONDO):
-        self.o.append(f'<ellipse cx="{self.X(x)}" cy="{self.Y(y)}" rx="{self.L(rx)}" ry="{self.L(ry)}" '
-                      f'{self._estilo(trazo, ancho, relleno)}/>')
+    # --- detalles planos sobre caras -----------------------------------------
+    def en_cara_frontal(self, pts_az, B, **kw):            # plano B = cte, coords (A, z)
+        self.poli([(a, B, z) for a, z in pts_az], **kw)
 
-    def linea(self, pts, trazo=CREMA, ancho=1.1, cerrar=False, relleno=None, extra=""):
-        d = "M" + "L".join(f"{self.X(x)} {self.Y(y)}" for x, y in pts) + ("Z" if cerrar else "")
-        self.o.append(f'<path d="{d}" {self._estilo(trazo, ancho, relleno)}{extra}/>')
+    def en_cara_lateral(self, pts_bz, A, **kw):            # plano A = cte, coords (B, z)
+        self.poli([(A, b, z) for b, z in pts_bz], **kw)
 
-    def capsula(self, a, b, w, trazo=CREMA, ancho=1.1, relleno=FONDO):
-        """Barra de extremos redondos (eslabón) de a a b y anchura w."""
-        (x0, y0), (x1, y1) = a, b
-        L = math.hypot(x1 - x0, y1 - y0)
-        ux, uy = (x1 - x0) / L, (y1 - y0) / L
-        px, py = -uy * w / 2, ux * w / 2
-        r = self.L(w / 2)
-        # en píxeles el eje y está invertido: el barrido de los arcos se invierte
-        d = (f"M{self.X(x0 + px)} {self.Y(y0 + py)}L{self.X(x1 + px)} {self.Y(y1 + py)}"
-             f"A{r} {r} 0 0 0 {self.X(x1 - px)} {self.Y(y1 - py)}"
-             f"L{self.X(x0 - px)} {self.Y(y0 - py)}A{r} {r} 0 0 0 {self.X(x0 + px)} {self.Y(y0 + py)}Z")
-        self.o.append(f'<path d="{d}" {self._estilo(trazo, ancho, relleno)}/>')
+    def en_tapa(self, pts_ab, z, **kw):                    # plano z = cte, coords (A, B)
+        self.poli([(a, b, z) for a, b in pts_ab], **kw)
 
     def svg(self):
         return f'<g stroke-linejoin="round" stroke-linecap="round">{"".join(self.o)}</g>'
 
 
-# Grosores de línea en px (uniformes, como en un plano)
-T_CONTORNO = 1.25
-T_DETALLE = 0.9
+# --- piezas -------------------------------------------------------------------
+# Datos del plano (fig. 5.4), en mm:
+B_FRENTE, B_FONDO = 83.9, -68.2          # 152,1 de fondo del cuerpo
+Z_BASE, Z_PLACA = 120.4, 211.4           # altura libre bajo la base / altura total
+A_PLACA = 90.0                           # 180 de anchura del cuerpo
+A_RUEDA, R_RUEDA = 128.5, 40.0           # vía 257 / Ø80
+A_EXT = 143.5                            # anchura total 287
+EJE = (18.8, 40.0)                       # eje de la rueda en la vista lateral (B, z)
+RODILLA = (-74.0, 124.4)                 # extremo superior de la tibia
+CADERA = (-52.0, 188.0)                  # extremo superior del fémur
+SERVO = (-16.1, 138.4)                   # eje del servo (manivela)
+BIELA_T = (-46.5, 99.5)                  # unión biela-tibia
 
 
-def pata(P, s):
-    """Pata de cuatro barras de un lado (s = +1 derecha, -1 izquierda)."""
+def _espejo(s, a0, a1):
+    return (a0, a1) if s > 0 else (-a1, -a0)
+
+
+def pata(I, s, piezas):
+    """Pata de un lado. s = +1 cara visible (+A), -1 lado del fondo.
+    `piezas` = subconjunto ordenado de nombres a dibujar."""
     t, d = T_CONTORNO, T_DETALLE
-    # cables: del lateral del cuerpo al motor (detrás de todo)
-    for i, k in enumerate((0, 2.6)):
-        x0 = 90 + k
-        P.o.append(
-            f'<path d="M{P.X(s * x0)} {P.Y(150 - i * 3)}C{P.X(s * (x0 + 16))} {P.Y(130)} '
-            f'{P.X(s * (x0 + 2))} {P.Y(92)} {P.X(s * (x0 + 9 + k))} {P.Y(76)}" '
-            f'fill="none" stroke="{CREMA}" stroke-width="{d}" opacity=".55"/>')
-    # eslabón trasero (paralelo del cuatro barras, asoma por fuera)
-    P.capsula((s * 108, 190), (s * 117, 113), 6.5, ancho=d)
-    # eslabón superior (muslo)
-    P.capsula((s * 99, 194), (s * 106, 110), 10, ancho=t)
-    P.linea([(s * 99, 186), (s * 105.2, 118)], ancho=d, extra=' opacity=".5"')
-    # bisagra superior: bloque atornillado al lateral, con perno pasante
-    P.rect(s * 92, 184, s * 110, 204, r=1.5, ancho=t)
-    P.rect(s * 110, 189.5, s * 116, 198.5, r=0.8, ancho=d)      # cabeza del perno
-    P.linea([(s * 116, 192), (s * 118.5, 192), (s * 118.5, 196), (s * 116, 196)], ancho=d)
-    P.circ(s * 101, 194, 3.6, ancho=d)
-    P.circ(s * 101, 194, 1.3, ancho=d)
-    # eslabón inferior (tibia) hasta el soporte del motor
-    P.capsula((s * 107, 112), (s * 111, 58), 13, ancho=t)
-    P.rect(s * (107 - 2.6), 92, s * (108.5 + 2.6), 76, r=1.3, ancho=d)   # ranura de aligeramiento
-    # rodilla: cilindro (perno) que atraviesa los dos eslabones
-    P.rect(s * 98, 108, s * 121, 116, r=2, ancho=t)
-    P.linea([(s * 102, 108), (s * 102, 116)], ancho=d)
-    P.linea([(s * 117, 108), (s * 117, 116)], ancho=d)
-    P.circ(s * 109.5, 112, 1.6, ancho=d)
-    # soporte del motor
-    P.rect(s * 99, 74, s * 119, 64, r=1.5, ancho=t)
-    P.circ(s * 104, 69, 1.4, ancho=d)
-    P.circ(s * 114, 69, 1.4, ancho=d)
-    # motor (cilindro visto de lado): carcasa, aletas y tapa
-    P.rect(s * 101, 64, s * 120, 18, r=2.5, ancho=t)
-    for yy in (56, 48, 40, 32, 26):
-        P.linea([(s * 103.5, yy), (s * 117.5, yy)], ancho=d, extra=' opacity=".7"')
-    P.rect(s * 104, 18, s * 117, 13.5, r=1, ancho=d)
-    # rueda Ø80 girada (cara exterior a la vista): goma, llanta, buje y tornillos
-    cx, cy = s * 127, 40
-    P.elipse(cx - s * 4.5, cy, 9.5, 40, ancho=t)                  # canto interior de la goma
-    P.linea([(cx - s * 4.5, 80), (cx, 80)], ancho=t)
-    P.linea([(cx - s * 4.5, 0), (cx, 0)], ancho=t)
-    P.elipse(cx, cy, 9.5, 40, trazo=NARANJA, ancho=t)             # banda de rodadura
-    P.elipse(cx, cy, 8, 34, ancho=d)                              # talón / llanta
-    for k in range(20):                                           # tacos de la goma
-        a = 2 * math.pi * k / 20
-        P.linea([(cx + s * 8 * math.cos(a), cy + 34 * math.sin(a)),
-                 (cx + s * 9.5 * math.cos(a), cy + 40 * math.sin(a))], ancho=d, extra=' opacity=".75"')
-    P.elipse(cx + s * 0.6, cy, 5.8, 24, ancho=d)                  # aro de la llanta
-    P.elipse(cx + s * 1, cy, 3.4, 12.5, ancho=d)                  # buje
-    P.elipse(cx + s * 1.2, cy, 1.4, 4.5, ancho=d)                 # eje
-    for a in (45, 135, 225, 315):                                 # tornillos del buje
-        r = math.radians(a)
-        P.elipse(cx + s * (1 + 4.7 * math.cos(r)), cy + 18 * math.sin(r), 0.75, 2.4, ancho=d)
+    for pz in piezas:
+        if pz == "servo":
+            a0, a1 = _espejo(s, 90, 93.5)
+            I.prisma(perfil_rect(-26.2, 128.7, 13.5, 148.5, 1), a0, a1, ancho=t)
+            if s > 0:
+                for b, z in ((-30.1, 143.4), (17.9, 133.4), (17.9, 143.4)):
+                    I.en_cara_lateral(perfil_circ(b, z, 1.6, 16), 90, ancho=d)
+        elif pz == "biela":
+            a0, a1 = _espejo(s, 93.5, 97.5)
+            I.prisma(perfil_capsula(SERVO, BIELA_T, 16), a0, a1, ancho=t)
+            if s > 0:
+                for c in (SERVO, BIELA_T):
+                    I.en_cara_lateral(perfil_circ(*c, 2.8, 20), a1, ancho=d)
+        elif pz == "femur":
+            a0, a1 = _espejo(s, 95.7, 100.7)
+            I.prisma(perfil_capsula(RODILLA, CADERA, 14), a0, a1, ancho=t)
+        elif pz == "cadera":
+            a0, a1 = _espejo(s, 90, 106)
+            I.prisma(perfil_rect(-67.4, 189.4, -18.2, 201.4, rs=(1, 6, 6, 1)), a0, a1, ancho=t)
+            if s > 0:
+                for b in (-63.1, -55.9, -38.4, -24.1):
+                    I.en_cara_lateral(perfil_circ(b, 195.4, 2.4, 18), a1, ancho=d)
+        elif pz == "tibia":
+            a0, a1 = _espejo(s, 100.7, 110)
+            I.prisma(perfil_capsula(RODILLA, EJE, 19), a0, a1, ancho=t)
+            if s > 0:
+                for c in (RODILLA, (-53.0, 105.4), (-40.1, 93.6)):
+                    I.en_cara_lateral(perfil_circ(*c, 3.0, 20), a1, ancho=d)
+                # ranura de aligeramiento a lo largo de la tibia
+                u = (EJE[0] - RODILLA[0], EJE[1] - RODILLA[1])
+                L = math.hypot(*u)
+                p0 = (RODILLA[0] + u[0] * 0.50, RODILLA[1] + u[1] * 0.50)
+                p1 = (RODILLA[0] + u[0] * 0.72, RODILLA[1] + u[1] * 0.72)
+                I.en_cara_lateral(perfil_capsula(p0, p1, 6, 8), a1, ancho=d)
+        elif pz == "cables":
+            # dos cables del lateral del cuerpo al motor, por fuera de la tibia
+            for off in (0.0, 3.2):
+                pts = []
+                P0 = (s * 92.0, -2.0 + off, 126.0)
+                P1 = (s * 118.0, -6.0 + off, 112.0)
+                P2 = (s * 116.0, 6.0 + off, 78.0)
+                P3 = (s * 114.0, 10.0 + off, 62.0)
+                for i in range(25):
+                    tt = i / 24
+                    pts.append(tuple((1 - tt) ** 3 * a + 3 * (1 - tt) ** 2 * tt * b
+                                     + 3 * (1 - tt) * tt ** 2 * c + tt ** 3 * e_
+                                     for a, b, c, e_ in zip(P0, P1, P2, P3)))
+                I.poli(pts, ancho=d, cerrar=False, extra=' opacity=".7"')
+        elif pz == "motor":
+            a0, a1 = _espejo(s, 106, 120)
+            I.prisma(perfil_circ(*EJE, 22, 40), a0, a1, ancho=t)
+        elif pz == "rueda":
+            a0, a1 = _espejo(s, 121, 135.5)
+            I.prisma(perfil_circ(*EJE, R_RUEDA, 72), a0, a1, ancho=t)
+            I.en_cara_lateral(perfil_circ(*EJE, 36.6, 64), a1, ancho=d)
+            I.en_cara_lateral(perfil_circ(*EJE, 33.6, 64), a1, ancho=d)
+            for k in range(36):                             # tacos de la goma
+                a = 2 * math.pi * k / 36
+                I.en_cara_lateral([(EJE[0] + 36.6 * math.cos(a), EJE[1] + 36.6 * math.sin(a)),
+                                   (EJE[0] + 40 * math.cos(a), EJE[1] + 40 * math.sin(a))],
+                                  a1, ancho=d, cerrar=False, extra=' opacity=".6"')
+            for a in (45, 135, 225, 315):                   # tornillos de la llanta
+                r = math.radians(a)
+                I.en_cara_lateral(perfil_circ(EJE[0] + 28.6 * math.cos(r), EJE[1] + 28.6 * math.sin(r),
+                                              1.8, 14), a1, ancho=d)
+        elif pz == "buje":
+            a0, a1 = _espejo(s, 135.5, A_EXT)
+            I.prisma(perfil_circ(*EJE, 23, 48), a0, a1, ancho=t)
+            if s > 0:
+                for a in (0, 90, 180, 270):
+                    r = math.radians(a)
+                    I.en_cara_lateral(perfil_circ(EJE[0] + 10 * math.cos(r), EJE[1] + 10 * math.sin(r),
+                                                  1.6, 14), a1, ancho=d)
+                I.en_cara_lateral(perfil_circ(*EJE, 4.2, 20), a1, ancho=d)
 
 
-def cuerpo(P):
+ORDEN_PATA = ["servo", "biela", "femur", "cadera", "tibia", "cables", "motor", "rueda", "buje"]
+
+
+def cuerpo(I):
     t, d = T_CONTORNO, T_DETALLE
-    # placas laterales (más altas que la tapa)
-    for s in (-1, 1):
-        P.rect(s * 86, 120, s * 93, 212, r=1.2, ancho=t)
-        P.circ(s * 89.5, 204, 1.3, ancho=d)
-        P.circ(s * 89.5, 128, 1.3, ancho=d)
-    # panel frontal y canto inferior (doble línea)
-    P.rect(-86, 120, 86, 194, ancho=t)
-    P.linea([(-86, 124.5), (86, 124.5)], ancho=d)
-    # tapa: canto frontal con ranuras de ventilación
-    P.rect(-86, 194, 86, 208, ancho=t)
-    for i in range(10):
-        x = -40.5 + i * 9
-        P.rect(x - 1.4, 197.5, x + 1.4, 204.5, r=1.4, ancho=d)
-    # interruptor sobre la tapa (marco + balancín)
-    P.rect(-64, 208, -42, 211, r=0.6, ancho=d)
-    P.linea([(-61, 211), (-59, 216.5), (-47, 216.5), (-45, 211)], ancho=t)
-    P.linea([(-53, 211), (-53, 216.5)], ancho=d)
-    # ojo izquierdo: anillo de 12 agujeros
-    ex, ey = -33, 164
-    for k in range(12):
-        a = math.radians(k * 30)
-        P.circ(ex + 14 * math.cos(a), ey + 14 * math.sin(a), 1.75, ancho=d)
-    # ojo derecho: rejilla 4 x 4, (fila 2, col 3) en naranja
-    gx, gy, p = 20, 176.5, 8.3
-    for f in range(REJILLA_N):
-        for c in range(REJILLA_N):
+    placa = perfil_rect(B_FONDO, 123.4, B_FRENTE, Z_PLACA, rs=(1, 7, 1, 1))
+    I.caja(-A_PLACA, A_PLACA, -64.1, B_FRENTE, Z_BASE, 123.4, ancho=t)        # base
+    I.prisma(placa, -A_PLACA, -85, ancho=t)                                   # placa lateral del fondo
+    I.caja(-85, 85, -64.1, B_FRENTE, 203.4, 208.4, ancho=t)                   # tapa
+    I.caja(-85, 85, 80.9, B_FRENTE, 123.4, 203.4, ancho=t)                    # panel frontal
+    I.prisma(placa, 85, A_PLACA, ancho=t)                                     # placa lateral visible
+
+    # tapa: 11 ranuras longitudinales (vista superior del plano) + interruptor
+    for a, b0, b1 in ((0, -22.8, 60.6), (10.8, -22.2, 59.9), (21.6, -20.3, 58.0),
+                      (32.4, -16.8, 54.6), (43.2, -11.4, 49.2), (54.0, -2.7, 40.4)):
+        for sa in ((1,) if a == 0 else (-1, 1)):
+            pts = perfil_rect(b0 - 1.8, sa * a - 1.8, b1 + 1.8, sa * a + 1.8, r=1.8, k=5)
+            I.en_tapa([(aa, bb) for bb, aa in pts], 208.4, ancho=d)
+    I.en_tapa([(aa, bb) for bb, aa in perfil_rect(-39.1, -74, -9.1, -52.2, 1)], 208.4, ancho=d)
+    I.en_tapa([(aa, bb) for bb, aa in perfil_rect(-35.1, -70, -13.1, -56.2, 0.8)], 208.4, ancho=d)
+
+    # cara frontal (plano B = 83,9): ojos, ranuras y boca, con las cotas del alzado
+    ex, ez, er = -27.0, 168.4, 16.0
+    for i in range(1, OJO_IZQ_N + 1):
+        paso = 360 / OJO_IZQ_N * (1 if OJO_IZQ_ANTIHORARIO else -1)
+        a = math.radians(90 + (i - 1) * paso)
+        hx, hz = ex + er * math.cos(a), ez + er * math.sin(a)
+        if i in OJO_IZQ_NARANJA:
+            I.en_cara_frontal(perfil_circ(hx, hz, 2.0, 16), B_FRENTE, trazo=NARANJA, relleno=NARANJA, ancho=d)
+        else:
+            I.en_cara_frontal(perfil_circ(hx, hz, 1.75, 16), B_FRENTE, ancho=d)
+    cols = (13.1, 22.4, 31.6, 40.9)
+    filas = (182.3, 173.0, 163.8, 154.5)
+    for f, z in enumerate(filas):
+        for c, a in enumerate(cols):
             if (f + 1, c + 1) == REJILLA_ROJO:
-                P.circ(gx + c * p, gy - f * p, 1.9, trazo=NARANJA, ancho=d, relleno=NARANJA)
+                I.en_cara_frontal(perfil_circ(a, z, 2.0, 16), B_FRENTE, trazo=NARANJA, relleno=NARANJA, ancho=d)
             else:
-                P.circ(gx + c * p, gy - f * p, 1.75, ancho=d)
-    # dos pares de ranuras verticales
-    for x in (-70, -63.5, 63.5, 70):
-        P.rect(x - 1.7, 132, x + 1.7, 145, r=1.7, ancho=d)
-    # boca: ranura central partida
-    P.rect(-30, 135.5, 30, 141, r=2.75, ancho=d)
-    P.linea([(0, 135.5), (0, 141)], ancho=d)
+                I.en_cara_frontal(perfil_circ(a, z, 1.75, 16), B_FRENTE, ancho=d)
+    for a in (-63.6, -55.0, 55.0, 63.6):                                       # ranuras verticales
+        I.en_cara_frontal(perfil_rect(a - 2.25, 131.6, a + 2.25, 144.6, r=2.25, k=5), B_FRENTE, ancho=d)
+    # boca: ranura central partida; la mitad izquierda, rellena de naranja
+    z0, z1, r = 138.13, 142.63, 2.25
+    izq = [(0, z1), (-27 + r, z1)] + [(-27 + r + r * math.cos(math.radians(a)), (z0 + z1) / 2 + r * math.sin(math.radians(a)))
+                                       for a in range(90, 271, 15)] + [(-27 + r, z0), (0, z0)]
+    I.en_cara_frontal(perfil_rect(-27, z0, 27, z1, r=r, k=5), B_FRENTE, ancho=d)
+    I.en_cara_frontal(izq, B_FRENTE, trazo=NARANJA, relleno=NARANJA, ancho=d)
+    I.en_cara_frontal([(0, z0), (0, z1)], B_FRENTE, ancho=d, cerrar=False)
+    # placa lateral visible (plano A = 90): rejilla de ventilación, ranura y puntos
+    for b, z0_, z1_ in ((-9.6, 161.0, 172.7), (-0.1, 159.8, 174.0), (9.4, 159.1, 174.7),
+                        (18.9, 158.9, 174.9), (28.4, 159.1, 174.7), (37.9, 159.8, 174.0),
+                        (47.4, 161.0, 172.7), (56.5, 163.0, 170.8)):
+        I.en_cara_lateral(perfil_rect(b - 2, z0_ - 2, b + 2, z1_ + 2, r=2, k=5), A_PLACA, ancho=d)
+    I.en_cara_lateral(perfil_rect(13.9, 183.4, 41.9, 191.4, r=4, k=6), A_PLACA, ancho=d)
+    for b in (36.6, 44.8, 53.0, 61.2):
+        for z in (146.2, 138.0):
+            I.en_cara_lateral(perfil_circ(b, z, 1.9, 14), A_PLACA, ancho=d)
 
 
-def robot(cx, suelo, esc):
-    """Alzado del robot con el eje en x = cx y el suelo en y = suelo (px)."""
-    P = Plano(cx, suelo, esc)
-    for s in (-1, 1):
-        pata(P, s)
-    cuerpo(P)
-    # línea de suelo, como la línea de referencia del plano
-    P.linea([(-150, 0), (150, 0)], ancho=T_DETALLE, extra=' opacity=".35"')
-    return P.svg()
+# --- cotas -------------------------------------------------------------------
+# Cifras del plano de conjunto (fig. 5.4), con coma decimal. Cada cota se dibuja
+# en su plano: líneas de referencia desde la arista medida, línea de cota con
+# flechas y la cifra en mono pequeña, alineada con la línea.
+
+class Cotas:
+    def __init__(self, I, fuente, tam=11.0):
+        self.I, self.F, self.tam = I, fuente, tam
+        self.o = []
+
+    def _l(self, a, b, ancho=T_COTA, op=".85"):
+        self.o.append(f'<path d="M{n(a[0])} {n(a[1])}L{n(b[0])} {n(b[1])}" stroke="{CREMA}" '
+                      f'stroke-width="{ancho}" opacity="{op}" fill="none"/>')
+
+    def _flecha(self, punta, hacia):
+        """Flecha rellena con la punta en `punta`, apuntando en dirección `hacia` (2D)."""
+        ux, uy = hacia
+        L = math.hypot(ux, uy)
+        ux, uy = ux / L, uy / L
+        lf, af = 6.5, 1.9
+        b = (punta[0] - ux * lf, punta[1] - uy * lf)
+        p1 = (b[0] - uy * af, b[1] + ux * af)
+        p2 = (b[0] + uy * af, b[1] - ux * af)
+        self.o.append(f'<path d="M{n(punta[0])} {n(punta[1])}L{n(p1[0])} {n(p1[1])}L{n(p2[0])} {n(p2[1])}Z" '
+                      f'fill="{CREMA}" opacity=".9"/>')
+
+    def _texto(self, M, ang, texto, sep=3.2, lado=1):
+        cap = 0.73 * self.tam
+        y = -sep if lado > 0 else sep + cap
+        d = self.F.path(texto, 0, y, self.tam, 0.3, ancla="middle")
+        self.o.append(f'<g transform="translate({n(M[0])} {n(M[1])}) rotate({n(ang)})">'
+                      f'<path d="{d}" fill="{CREMA}"/></g>')
+
+    def lineal(self, q1, q2, p1, p2, texto, lado=1, hueco=2.0, sobra=3.0, pos=0.5):
+        """q1, q2: puntos medidos (3D); p1, p2: extremos de la línea de cota (3D)."""
+        I = self.I
+        for q, p in ((q1, p1), (q2, p2)):
+            v = [pi - qi for pi, qi in zip(p, q)]
+            L = math.sqrt(sum(c * c for c in v))
+            if L < 1e-6:
+                continue
+            u = [c / L for c in v]
+            a = I.p(*[qi + ui * hueco for qi, ui in zip(q, u)])
+            b = I.p(*[pi + ui * sobra for pi, ui in zip(p, u)])
+            self._l(a, b, op=".6")
+        P1, P2 = I.p(*p1), I.p(*p2)
+        self._l(P1, P2)
+        self._flecha(P1, (P1[0] - P2[0], P1[1] - P2[1]))
+        self._flecha(P2, (P2[0] - P1[0], P2[1] - P1[1]))
+        dx, dy = P2[0] - P1[0], P2[1] - P1[1]
+        if dx < -1e-6 or (abs(dx) < 1e-6 and dy > 0):
+            dx, dy = -dx, -dy
+        ang = math.degrees(math.atan2(dy, dx))
+        M = (P1[0] + (P2[0] - P1[0]) * pos, P1[1] + (P2[1] - P1[1]) * pos)
+        self._texto(M, ang, texto, lado=lado)
+
+    def diametro(self, q, codo, fin, texto):
+        """Cota de diámetro con línea de referencia: flecha en q (2D), codo y
+        repisa horizontal hasta `fin`, con la cifra encima."""
+        self._l(codo, q)
+        self._l(codo, fin)
+        self._flecha(q, (q[0] - codo[0], q[1] - codo[1]))
+        x = min(codo[0], fin[0]) + 2
+        d = self.F.path(texto, x, codo[1] - 3.2, self.tam, 0.3)
+        self.o.append(f'<path d="{d}" fill="{CREMA}"/>')
+
+    def svg(self):
+        return f'<g stroke-linecap="round">{"".join(self.o)}</g>'
+
+
+def robot(F_cota, cx, cy, esc):
+    """Isométrica del robot con el origen (A = B = z = 0) en (cx, cy) px."""
+    I = Iso(cx, cy, esc)
+    # suelo: línea de contacto entre las dos ruedas (z = 0, B = eje de rueda)
+    I.poli([(-A_RUEDA, EJE[0], 0), (A_RUEDA, EJE[0], 0)], ancho=T_DETALLE, cerrar=False, extra=' opacity=".3"')
+    for pz in reversed(ORDEN_PATA):          # pata del fondo: de fuera hacia dentro
+        pata(I, -1, [pz])
+    cuerpo(I)
+    pata(I, 1, ORDEN_PATA)                   # pata visible: de dentro hacia fuera
+
+    K = Cotas(I, F_cota)
+    bz = EJE[0]
+    # 211,4: altura total, del suelo (contacto de la rueda) a lo alto de las placas
+    K.lineal((-A_EXT - 3, bz, 0), (-A_PLACA, bz, Z_PLACA),
+             (-185, bz, 0), (-185, bz, Z_PLACA), "211,4")
+    # 120,4: altura libre bajo la base, en la arista frontal inferior
+    K.lineal((40, bz, 0), (40, B_FRENTE, Z_BASE), (40, 92, 0), (40, 92, Z_BASE), "120,4")
+    # 257: vía (planos medios de las ruedas) y 287: anchura total (caras exteriores)
+    K.lineal((-A_RUEDA, bz, 0), (A_RUEDA, bz, 0), (-A_RUEDA, 98, 0), (A_RUEDA, 98, 0), "257")
+    K.lineal((-A_EXT, bz + 23, 0), (A_EXT, bz + 23, 0), (-A_EXT, 126, 0), (A_EXT, 126, 0), "287")
+    # Ø80: rueda visible
+    a = math.radians(-35)
+    q = I.p(135.5, EJE[0] - R_RUEDA * math.cos(a), EJE[1] + R_RUEDA * math.sin(a))
+    codo = (q[0] + 26, q[1] + 24)
+    K.diametro(q, codo, (codo[0] + 34, codo[1]), "Ø80")
+    return I.svg() + K.svg()
 
 
 # ---------------------------------------------------------------------------
@@ -248,23 +483,31 @@ def rejilla_puntos(x, y, lado, color=CREMA):
     return "".join(o)
 
 
+# Posición y escala del robot (px): origen A = B = z = 0 y px por mm
+ROBOT_CX, ROBOT_CY, ROBOT_ESC = 850, 264, 0.80
+
+
 def banner(F, mono_fino=None):
     mf = mono_fino or F["mono"]
     c = [f'<rect width="{W}" height="{H}" fill="{FONDO}"/>', defs()]
     # grano de impresión (sutil, mismo color: no cambia el fondo)
     c.append(f'<rect width="{W}" height="{H}" filter="url(#fGrano)" opacity=".06"/>')
 
-    # producto: alzado en line art, grande y descentrado a la derecha
-    c.append(robot(790, 366, 1.52))
+    # producto: isométrica acotada, descentrada a la derecha
+    c.append(robot(mf, ROBOT_CX, ROBOT_CY, ROBOT_ESC))
+
+    # cajetín discreto arriba a la derecha
+    c.append(f'<path d="{mf.path("VEGA · PLANO DE CONJUNTO · COTAS EN MM", W - 64, 52, 9, 0.6, ancla="end")}" '
+             f'fill="{CREMA}" opacity=".5"/>')
 
     # logotipo arriba a la izquierda (mismo dibujo, escalado)
-    x0, base = 64, 104
-    tam, k = 104, 0.46
+    x0, base = 64, 116
+    tam, k = 104, 0.655
     aw = F["black"].ancho("V.E.G.A", tam, 4) * k
     c.append(f'<g transform="translate({x0} {base}) scale({k})">'
              f'<path d="{F["black"].path("V.E.G.A", 0, 0, tam, 4)}" fill="{CREMA}"/></g>')
     cap = 0.727 * tam * k          # altura de mayúscula de Inter Display
-    gx = x0 + aw + 22
+    gx = x0 + aw + 31
     c.append(rejilla_puntos(gx + cap * 0.085, base - cap + cap * 0.085, cap * 0.83))
 
     # una línea + microtexto de catálogo, abajo a la izquierda
@@ -272,9 +515,11 @@ def banner(F, mono_fino=None):
     c.append(f'<path d="{mf.path("ESP32-S3 - ESP-IDF - FOC", x0 + 2, 344, 10.5, 0.6)}" fill="{CREMA}" opacity=".55"/>')
 
     # pie, abajo a la derecha, en lima
-    c.append(f'<path d="{mf.path("OPEN SOURCE", W - 64, 344, 10.5, 0.8, ancla="end")}" fill="{LIMA}"/>')
+    c.append(f'<path d="{mf.path("OPEN SOURCE", W - 64, 344, 16, 1.0, ancla="end")}" fill="{LIMA}"/>')
 
-    titulo = "VEGA — wheel-legged biped robot, front elevation line drawing (ESP32-S3, ESP-IDF, FOC). Open source."
+    titulo = ("VEGA — wheel-legged biped robot, isometric assembly drawing with real dimensions in mm "
+              "(287 overall width, 257 track, 211.4 height, 120.4 ground clearance, 80 mm wheels). "
+              "ESP32-S3, ESP-IDF, FOC. Open source.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
             f'role="img" aria-label="{titulo}"><title>{titulo}</title>{"".join(c)}</svg>\n')
 
