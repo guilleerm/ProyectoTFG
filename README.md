@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/banner.svg" alt="VEGA — wheel-legged biped robot" width="880">
+
 # VEGA · firmware for a wheel-legged biped robot
 
 **English** · [Español](README.es.md)
