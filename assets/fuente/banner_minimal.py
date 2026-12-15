@@ -3,9 +3,10 @@
 
 Inspirado en los carteles de producto de Sony de 1999-2004: un único color de
 fondo plano (tinta casi negra cálida), mucho aire, el producto como héroe
-—dibujado como una isométrica de plano de conjunto: line art crema de trazo
-fino, sin rellenos de color y con cotas reales del plano de la memoria
-(fig. 5.4)—, logotipo arriba a la izquierda y detalles tipográficos pequeños.
+—dibujado como una isométrica de plano de conjunto (fig. 5.4 de la memoria):
+line art crema de trazo fino, sin rellenos de color ni cotas—, logotipo arriba a
+la izquierda, detalles tipográficos pequeños abajo a la izquierda y «OPEN
+SOURCE» en vertical, en dos columnas, a la derecha, tan alto como el robot.
 Paleta: fondo + crema, naranja y lima.
 
 Todo es vectorial y autónomo: el texto se convierte a trazados con fontTools
@@ -58,9 +59,9 @@ def defs():
 
 
 # ---------------------------------------------------------------------------
-# Robot: vista isométrica (30°) en line art, como un plano de conjunto, con
-# cotas reales tomadas del plano de la memoria (fig. 5.4, «Plano de conjunto —
-# robot VEGA», cotas en mm). Toda la geometría está en mm y sale de ese plano:
+# Robot: vista isométrica (30°) en line art limpio, sin cotas. Toda la geometría
+# está en mm y sale del plano de conjunto de la memoria (fig. 5.4, «Plano de
+# conjunto — robot VEGA», cotas en mm):
 #   A = lateral (0 en el eje de simetría; +A = lado izquierdo del robot, que
 #       en el alzado del plano queda a la derecha), B = longitudinal (+B hacia
 #       el frente; cara frontal en B = 83,9, trasera de la placa en -68,2),
@@ -75,7 +76,6 @@ C30, S30 = math.cos(math.radians(30)), 0.5
 # Grosores de línea en px (uniformes, como en un plano)
 T_CONTORNO = 1.15
 T_DETALLE = 0.75
-T_COTA = 0.7
 
 # Ojo izquierdo: anillo de 12 agujeros, numerados desde el de arriba (= 1) en
 # sentido antihorario visto de frente; los de OJO_IZQ_NARANJA van en naranja.
@@ -149,6 +149,12 @@ class Iso:
     def __init__(self, cx, cy, esc):
         self.cx, self.cy, self.esc = cx, cy, esc
         self.o = []
+        self.pts = []          # todos los puntos emitidos, para la caja envolvente
+
+    def caja_px(self):
+        xs = [x for x, _ in self.pts]
+        ys = [y for _, y in self.pts]
+        return min(xs), min(ys), max(xs), max(ys)
 
     def p(self, A, B, z):
         return (self.cx + (A - B) * C30 * self.esc, self.cy + ((A + B) * S30 - z) * self.esc)
@@ -158,6 +164,7 @@ class Iso:
         return "M" + "L".join(f"{n(x)} {n(y)}" for x, y in pts) + ("Z" if cerrar else "")
 
     def path2d(self, pts, trazo=CREMA, ancho=T_DETALLE, relleno=None, cerrar=True, extra=""):
+        self.pts.extend(pts)
         self.o.append(f'<path d="{self._d(pts, cerrar)}" fill="{relleno or "none"}" '
                       f'stroke="{trazo}" stroke-width="{ancho}"{extra}/>')
 
@@ -331,7 +338,7 @@ def cuerpo(I):
     I.en_tapa([(aa, bb) for bb, aa in perfil_rect(-39.1, -74, -9.1, -52.2, 1)], 208.4, ancho=d)
     I.en_tapa([(aa, bb) for bb, aa in perfil_rect(-35.1, -70, -13.1, -56.2, 0.8)], 208.4, ancho=d)
 
-    # cara frontal (plano B = 83,9): ojos, ranuras y boca, con las cotas del alzado
+    # cara frontal (plano B = 83,9): ojos, ranuras y boca, con las medidas del alzado
     ex, ez, er = -27.0, 168.4, 16.0
     for i in range(1, OJO_IZQ_N + 1):
         paso = 360 / OJO_IZQ_N * (1 if OJO_IZQ_ANTIHORARIO else -1)
@@ -369,78 +376,9 @@ def cuerpo(I):
             I.en_cara_lateral(perfil_circ(b, z, 1.9, 14), A_PLACA, ancho=d)
 
 
-# --- cotas -------------------------------------------------------------------
-# Cifras del plano de conjunto (fig. 5.4), con coma decimal. Cada cota se dibuja
-# en su plano: líneas de referencia desde la arista medida, línea de cota con
-# flechas y la cifra en mono pequeña, alineada con la línea.
-
-class Cotas:
-    def __init__(self, I, fuente, tam=11.0):
-        self.I, self.F, self.tam = I, fuente, tam
-        self.o = []
-
-    def _l(self, a, b, ancho=T_COTA, op=".85"):
-        self.o.append(f'<path d="M{n(a[0])} {n(a[1])}L{n(b[0])} {n(b[1])}" stroke="{CREMA}" '
-                      f'stroke-width="{ancho}" opacity="{op}" fill="none"/>')
-
-    def _flecha(self, punta, hacia):
-        """Flecha rellena con la punta en `punta`, apuntando en dirección `hacia` (2D)."""
-        ux, uy = hacia
-        L = math.hypot(ux, uy)
-        ux, uy = ux / L, uy / L
-        lf, af = 6.5, 1.9
-        b = (punta[0] - ux * lf, punta[1] - uy * lf)
-        p1 = (b[0] - uy * af, b[1] + ux * af)
-        p2 = (b[0] + uy * af, b[1] - ux * af)
-        self.o.append(f'<path d="M{n(punta[0])} {n(punta[1])}L{n(p1[0])} {n(p1[1])}L{n(p2[0])} {n(p2[1])}Z" '
-                      f'fill="{CREMA}" opacity=".9"/>')
-
-    def _texto(self, M, ang, texto, sep=3.2, lado=1):
-        cap = 0.73 * self.tam
-        y = -sep if lado > 0 else sep + cap
-        d = self.F.path(texto, 0, y, self.tam, 0.3, ancla="middle")
-        self.o.append(f'<g transform="translate({n(M[0])} {n(M[1])}) rotate({n(ang)})">'
-                      f'<path d="{d}" fill="{CREMA}"/></g>')
-
-    def lineal(self, q1, q2, p1, p2, texto, lado=1, hueco=2.0, sobra=3.0, pos=0.5):
-        """q1, q2: puntos medidos (3D); p1, p2: extremos de la línea de cota (3D)."""
-        I = self.I
-        for q, p in ((q1, p1), (q2, p2)):
-            v = [pi - qi for pi, qi in zip(p, q)]
-            L = math.sqrt(sum(c * c for c in v))
-            if L < 1e-6:
-                continue
-            u = [c / L for c in v]
-            a = I.p(*[qi + ui * hueco for qi, ui in zip(q, u)])
-            b = I.p(*[pi + ui * sobra for pi, ui in zip(p, u)])
-            self._l(a, b, op=".6")
-        P1, P2 = I.p(*p1), I.p(*p2)
-        self._l(P1, P2)
-        self._flecha(P1, (P1[0] - P2[0], P1[1] - P2[1]))
-        self._flecha(P2, (P2[0] - P1[0], P2[1] - P1[1]))
-        dx, dy = P2[0] - P1[0], P2[1] - P1[1]
-        if dx < -1e-6 or (abs(dx) < 1e-6 and dy > 0):
-            dx, dy = -dx, -dy
-        ang = math.degrees(math.atan2(dy, dx))
-        M = (P1[0] + (P2[0] - P1[0]) * pos, P1[1] + (P2[1] - P1[1]) * pos)
-        self._texto(M, ang, texto, lado=lado)
-
-    def diametro(self, q, codo, fin, texto):
-        """Cota de diámetro con línea de referencia: flecha en q (2D), codo y
-        repisa horizontal hasta `fin`, con la cifra encima."""
-        self._l(codo, q)
-        self._l(codo, fin)
-        self._flecha(q, (q[0] - codo[0], q[1] - codo[1]))
-        x = min(codo[0], fin[0]) + 2
-        d = self.F.path(texto, x, codo[1] - 3.2, self.tam, 0.3)
-        self.o.append(f'<path d="{d}" fill="{CREMA}"/>')
-
-    def svg(self):
-        return f'<g stroke-linecap="round">{"".join(self.o)}</g>'
-
-
-def robot(F_cota, cx, cy, esc):
-    """Isométrica del robot con el origen (A = B = z = 0) en (cx, cy) px."""
+def robot(cx, cy, esc):
+    """Isométrica del robot con el origen (A = B = z = 0) en (cx, cy) px.
+    Devuelve (svg, caja) con caja = (x0, y0, x1, y1) del dibujo en px."""
     I = Iso(cx, cy, esc)
     # suelo: línea de contacto entre las dos ruedas (z = 0, B = eje de rueda)
     I.poli([(-A_RUEDA, EJE[0], 0), (A_RUEDA, EJE[0], 0)], ancho=T_DETALLE, cerrar=False, extra=' opacity=".3"')
@@ -448,23 +386,7 @@ def robot(F_cota, cx, cy, esc):
         pata(I, -1, [pz])
     cuerpo(I)
     pata(I, 1, ORDEN_PATA)                   # pata visible: de dentro hacia fuera
-
-    K = Cotas(I, F_cota)
-    bz = EJE[0]
-    # 211,4: altura total, del suelo (contacto de la rueda) a lo alto de las placas
-    K.lineal((-A_EXT - 3, bz, 0), (-A_PLACA, bz, Z_PLACA),
-             (-185, bz, 0), (-185, bz, Z_PLACA), "211,4")
-    # 120,4: altura libre bajo la base, en la arista frontal inferior
-    K.lineal((40, bz, 0), (40, B_FRENTE, Z_BASE), (40, 92, 0), (40, 92, Z_BASE), "120,4")
-    # 257: vía (planos medios de las ruedas) y 287: anchura total (caras exteriores)
-    K.lineal((-A_RUEDA, bz, 0), (A_RUEDA, bz, 0), (-A_RUEDA, 98, 0), (A_RUEDA, 98, 0), "257")
-    K.lineal((-A_EXT, bz + 23, 0), (A_EXT, bz + 23, 0), (-A_EXT, 126, 0), (A_EXT, 126, 0), "287")
-    # Ø80: rueda visible
-    a = math.radians(-35)
-    q = I.p(135.5, EJE[0] - R_RUEDA * math.cos(a), EJE[1] + R_RUEDA * math.sin(a))
-    codo = (q[0] + 26, q[1] + 24)
-    K.diametro(q, codo, (codo[0] + 34, codo[1]), "Ø80")
-    return I.svg() + K.svg()
+    return I.svg(), I.caja_px()
 
 
 # ---------------------------------------------------------------------------
@@ -484,21 +406,76 @@ def rejilla_puntos(x, y, lado, color=CREMA):
 
 
 # Posición y escala del robot (px): origen A = B = z = 0 y px por mm
-ROBOT_CX, ROBOT_CY, ROBOT_ESC = 850, 264, 0.80
+# (ROBOT_CY = None: el dibujo se centra en vertical en el lienzo)
+ROBOT_CX, ROBOT_CY, ROBOT_ESC = 700, None, 0.88
+
+# Bloque vertical «OPEN SOURCE»: dos columnas (OPEN | SOURCE) alineadas por
+# arriba, una letra por fila. La columna SOURCE mide exactamente lo mismo que
+# el dibujo del robot (de lo más alto de la tapa a lo más bajo de la rueda).
+VERT_MARGEN_DCHO = 64       # px del borde derecho del lienzo al bloque
+VERT_HUECO = 0.30           # hueco entre filas, en fracciones de la altura de mayúscula
+VERT_SEP = 0.30             # hueco entre columnas, en fracciones de la altura de mayúscula
 
 
-def banner(F, mono_fino=None):
+def _caja_glifo(fuente, ch):
+    from fontTools.pens.boundsPen import BoundsPen
+    bp = BoundsPen(fuente.gs)
+    fuente.gs[fuente.cmap[ord(ch)]].draw(bp)
+    return bp.bounds          # (xmin, ymin, xmax, ymax) en unidades de fuente
+
+
+def open_source_vertical(fuente, x_dcho, y_arriba, alto, color=LIMA):
+    """Dos columnas OPEN / SOURCE, alineadas por arriba, con la columna de seis
+    letras ocupando `alto` px desde `y_arriba` (de la cima de la S a la línea
+    base de la E) y el borde derecho del bloque en `x_dcho`."""
+    cols = ("OPEN", "SOURCE")
+    filas = max(len(c) for c in cols)
+    cap_u = _caja_glifo(fuente, "E")[3]          # altura de mayúscula (sin rebase)
+    # alto = cap·filas + hueco·cap·(filas - 1)  ->  cap en px
+    cap = alto / (filas + VERT_HUECO * (filas - 1))
+    tam = cap * fuente.upm / cap_u
+    paso_y = cap * (1 + VERT_HUECO)
+    # anchura de columna = la letra más ancha; cada letra, centrada en su columna
+    ancho_col = max(fuente.ancho(ch, tam) for c in cols for ch in c)
+    sep = cap * VERT_SEP
+    x_col = [x_dcho - 2 * ancho_col - sep, x_dcho - ancho_col]
+    o = []
+    for k, palabra in enumerate(cols):
+        for i, ch in enumerate(palabra):
+            base = y_arriba + cap + i * paso_y
+            xmin, _, xmax, _ = _caja_glifo(fuente, ch)
+            esc = tam / fuente.upm
+            # centrado óptico: por la caja de tinta del glifo, no por su avance
+            x = x_col[k] + ancho_col / 2 - (xmin + xmax) / 2 * esc
+            o.append(fuente.path(ch, x, base, tam))
+    return f'<path d="{" ".join(o)}" fill="{color}"/>', (x_col[0], y_arriba, x_dcho, y_arriba + alto)
+
+
+def _negrita_display(inter="/usr/share/fonts/inter/Inter.ttc"):
+    from fontTools.ttLib import TTCollection
+    try:
+        for f in TTCollection(inter).fonts:
+            if f["name"].getDebugName(4) == "Inter Display Bold":
+                return Fuente(f)
+    except Exception:
+        pass
+    return None
+
+
+def banner(F, mono_fino=None, negrita=None):
     mf = mono_fino or F["mono"]
+    nb = negrita or _negrita_display() or F["bold"]
     c = [f'<rect width="{W}" height="{H}" fill="{FONDO}"/>', defs()]
     # grano de impresión (sutil, mismo color: no cambia el fondo)
     c.append(f'<rect width="{W}" height="{H}" filter="url(#fGrano)" opacity=".06"/>')
 
-    # producto: isométrica acotada, descentrada a la derecha
-    c.append(robot(mf, ROBOT_CX, ROBOT_CY, ROBOT_ESC))
-
-    # cajetín discreto arriba a la derecha
-    c.append(f'<path d="{mf.path("VEGA · PLANO DE CONJUNTO · COTAS EN MM", W - 64, 52, 9, 0.6, ancla="end")}" '
-             f'fill="{CREMA}" opacity=".5"/>')
+    # producto: isométrica limpia, en el centro del lienzo
+    cy = ROBOT_CY
+    if cy is None:
+        _, (_, a0, _, a1) = robot(ROBOT_CX, 0, ROBOT_ESC)
+        cy = (H - (a1 - a0)) / 2 - a0
+    svg_robot, (rx0, ry0, rx1, ry1) = robot(ROBOT_CX, cy, ROBOT_ESC)
+    c.append(svg_robot)
 
     # logotipo arriba a la izquierda (mismo dibujo, escalado)
     x0, base = 64, 116
@@ -514,11 +491,13 @@ def banner(F, mono_fino=None):
     c.append(f'<path d="{F["medium"].path("Wheel-legged biped robot.", x0 + 2, 318, 19, 0.2)}" fill="{CREMA}"/>')
     c.append(f'<path d="{mf.path("ESP32-S3 - ESP-IDF - FOC", x0 + 2, 344, 10.5, 0.6)}" fill="{CREMA}" opacity=".55"/>')
 
-    # pie, abajo a la derecha, en lima
-    c.append(f'<path d="{mf.path("OPEN SOURCE", W - 64, 344, 16, 1.0, ancla="end")}" fill="{LIMA}"/>')
+    # «OPEN SOURCE» en vertical, a la derecha: SOURCE tan alto como el robot
+    svg_os, caja_os = open_source_vertical(nb, W - VERT_MARGEN_DCHO, ry0, ry1 - ry0)
+    c.append(svg_os)
+    print(f"robot: x {rx0:.1f}-{rx1:.1f}, y {ry0:.1f}-{ry1:.1f} (alto {ry1 - ry0:.1f}); "
+          f"OPEN SOURCE: x {caja_os[0]:.1f}-{caja_os[2]:.1f}, y {caja_os[1]:.1f}-{caja_os[3]:.1f}", file=sys.stderr)
 
-    titulo = ("VEGA — wheel-legged biped robot, isometric assembly drawing with real dimensions in mm "
-              "(287 overall width, 257 track, 211.4 height, 120.4 ground clearance, 80 mm wheels). "
+    titulo = ("VEGA — wheel-legged biped robot, isometric line drawing. "
               "ESP32-S3, ESP-IDF, FOC. Open source.")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
             f'role="img" aria-label="{titulo}"><title>{titulo}</title>{"".join(c)}</svg>\n')

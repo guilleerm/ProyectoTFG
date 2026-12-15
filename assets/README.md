@@ -12,13 +12,14 @@
 1999–2004: one flat warm-ink background `#15100C` (plus a faint print grain),
 the robot as the hero, drawn as a true isometric (30°) assembly drawing — thin
 cream line art, no colour fills, hidden lines covered by background-filled
-faces — with real dimensions in mm taken from the assembly drawing in the
-thesis (fig. 5.4): 287 overall width, 257 track, 211,4 overall height, 120,4
-ground clearance and Ø80 wheels. The wordmark sits at the top left next to the
+faces, no dimensions — with its geometry taken from the assembly drawing in
+the thesis (fig. 5.4). The wordmark sits at the top left next to the
 4 × 4 dot grid of the robot's right eye (dot row 2 / col 3 lit); on the robot,
 holes 1–5 of the left eye ring (counted anticlockwise from the top one) and the
-left half of the mouth slot are orange. One short line of copy, tiny catalogue
-text and “OPEN SOURCE”. Only three colours on top of the background: cream
+left half of the mouth slot are orange. One short line of copy and tiny
+catalogue text at the bottom left; on the right, “OPEN SOURCE” set vertically
+in bold lime, two top-aligned columns (OPEN | SOURCE, one letter per row), with
+the SOURCE column exactly as tall as the robot drawing. Only three colours on top of the background: cream
 `#F3E6CC`, orange `#F34402` and lime `#D8F23A`. Regenerate only the banner with
 `python assets/fuente/banner_minimal.py` (Inter + DejaVu Sans Mono).
 
