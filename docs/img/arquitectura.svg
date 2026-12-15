@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="760" viewBox="0 0 1180 760">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker></defs>
+<rect x="0" y="0" width="1180" height="760" rx="14" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<text x="590.0" y="34" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#1f2328" font-weight="bold" text-anchor="middle">VEGA · firmware architecture</text>
+<text x="590.0" y="55" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#57606a" font-weight="normal" text-anchor="middle">ESP32-S3 · ESP-IDF 5.5 · FreeRTOS, five tasks pinned to two cores</text>
+<rect x="232" y="78" width="290" height="432" rx="12" fill="#fff4e6" stroke="#e8590c" stroke-width="2"/>
+<text x="246" y="102" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#e8590c" font-weight="bold" text-anchor="start">CORE 0 · only the control loop</text>
+<rect x="244" y="116" width="266" height="380" rx="8" fill="#ffffff" stroke="#e8590c" stroke-width="1.4"/>
+<text x="256" y="138" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="13" fill="#1f2328" font-weight="bold" text-anchor="start">lazo · prio 5 · every 3 ms</text>
+<text x="258" y="166" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">1  orders from the queue (keys, controller)</text>
+<text x="258" y="192" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">2  watchdog flag → cut</text>
+<text x="258" y="218" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">3  calibration / leg-height ramps</text>
+<text x="258" y="244" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">4  balance law → voltage per wheel</text>
+<text x="258" y="270" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">5  FOC × 2 (loopFOC + move)</text>
+<text x="258" y="296" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">6  pass timing, cuts, rest 3 ms</text>
+<rect x="254" y="332" width="246" height="104" rx="6" fill="#fff8f0" stroke="#f5a76b" stroke-width="1"/>
+<text x="266" y="356" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">u = Kp·(θ−θ0) + Kd·θ̇</text>
+<text x="266" y="380" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">  + Kv·(ω−ω_ref) + friction</text>
+<text x="266" y="404" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">u_turn = Kψ·(ψ−ψ_ref) + Kr·g_z</text>
+<text x="266" y="428" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">wheel 1/2 = u ± u_turn</text>
+<text x="377.0" y="460" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" fill="#57606a" font-weight="normal" text-anchor="middle">SimpleFOC · arduino-foc</text>
+<rect x="18" y="150" width="182" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="28" y="171" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">2 × AS5600 encoders</text>
+<text x="28" y="189" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">I²C, one bus per wheel</text>
+<rect x="18" y="330" width="182" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="28" y="351" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">2 × GM3506 gimbal motors</text>
+<text x="28" y="369" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">3-phase drivers, 3PWM (MCPWM)</text>
+<line x1="200" y1="175" x2="230" y2="175" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="232" y1="355" x2="202" y2="355" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="652" y="78" width="270" height="432" rx="12" fill="#e7f0ff" stroke="#1c64d8" stroke-width="2"/>
+<text x="666" y="102" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1c64d8" font-weight="bold" text-anchor="start">CORE 1 · everything else</text>
+<rect x="664" y="116" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="140" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">perro · prio 11 · every 10 ms</text>
+<text x="674" y="162" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">cuts EN if the loop is 50 ms without a pass</text>
+<rect x="664" y="193" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="217" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">imu · prio 10 · on BNO085 INT</text>
+<text x="674" y="239" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">drains SH-2 reports, publishes the IMU snapshot</text>
+<rect x="664" y="270" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="294" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">bt · prio 3 · Bluepad32</text>
+<text x="674" y="316" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">BLE stack, Xbox controller state</text>
+<rect x="664" y="347" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="371" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">informe · prio 2 · every 10 ms</text>
+<text x="674" y="393" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">keys, warnings, leg servos, controller, console</text>
+<rect x="664" y="424" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="448" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">vigilante · prio 1 · every 5 s</text>
+<text x="674" y="470" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">probes the AS5600 on both I²C buses</text>
+<line x1="652" y1="369" x2="524" y2="369" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587.0" y="363" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">orders queue</text>
+<line x1="522" y1="391" x2="650" y2="391" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587.0" y="405" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">warnings queue</text>
+<line x1="652" y1="226" x2="524" y2="226" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587.0" y="208" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">IMU snapshot</text>
+<text x="587.0" y="220" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">(shared state)</text>
+<line x1="652" y1="149" x2="524" y2="149" stroke="#c92a2a" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="587.0" y="143" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#c92a2a" font-weight="bold" text-anchor="middle">EN = 0</text>
+<rect x="952" y="92" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="113" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">BNO085 IMU</text>
+<text x="962" y="131" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">SPI · rotation vector + gyro, 100 Hz</text>
+<rect x="952" y="176" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="197" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">Xbox controller</text>
+<text x="962" y="215" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">Bluetooth LE</text>
+<rect x="952" y="260" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="281" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">PC keyboard / monitor</text>
+<text x="962" y="299" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">native USB serial</text>
+<rect x="952" y="344" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="365" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">2 × DS3218MG leg servos</text>
+<text x="962" y="383" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">LEDC, 300 Hz</text>
+<rect x="952" y="428" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="449" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">3S LiPo battery</text>
+<text x="962" y="467" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">voltage divider → ADC</text>
+<line x1="952" y1="117" x2="924" y2="226" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="952" y1="201" x2="924" y2="303" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="952" y1="285" x2="924" y2="369" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<line x1="922" y1="391" x2="950" y2="369" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="952" y1="453" x2="924" y2="405" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M787.0,336 L787.0,346" stroke="#57606a" stroke-width="1.4" marker-end="url(#ah)" fill="none"/>
+<rect x="18" y="528" width="1144" height="214" rx="12" fill="#fff0f0" stroke="#c92a2a" stroke-width="2"/>
+<text x="34" y="554" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#c92a2a" font-weight="bold" text-anchor="start">PROTECTIONS · any of these removes wheel torque</text>
+<circle cx="40" cy="578" r="3" fill="#c92a2a"/>
+<text x="52" y="582" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">fall: |pitch − θ0| &gt; 20° for 20 ms</text>
+<circle cx="40" cy="603" r="3" fill="#c92a2a"/>
+<text x="52" y="607" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">roll &gt; 30°</text>
+<circle cx="40" cy="628" r="3" fill="#c92a2a"/>
+<text x="52" y="632" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">IMU data older than 50 ms</text>
+<circle cx="40" cy="653" r="3" fill="#c92a2a"/>
+<text x="52" y="657" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">saturation ≥ 98 % of 2.8 V for 300 ms</text>
+<circle cx="40" cy="678" r="3" fill="#c92a2a"/>
+<text x="52" y="682" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">wheel travel &gt; 720° (≈ 0.50 m)</text>
+<circle cx="600" cy="578" r="3" fill="#c92a2a"/>
+<text x="612" y="582" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">wheels differ &gt; 720° (spin)</text>
+<circle cx="600" cy="603" r="3" fill="#c92a2a"/>
+<text x="612" y="607" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">heading error &gt; 30° for 200 ms</text>
+<circle cx="600" cy="628" r="3" fill="#c92a2a"/>
+<text x="612" y="632" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">5 failed I²C reads in a row (encoder)</text>
+<circle cx="600" cy="653" r="3" fill="#c92a2a"/>
+<text x="612" y="657" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">loop pass &gt; 20 ms · watchdog 50 ms</text>
+<circle cx="600" cy="678" r="3" fill="#c92a2a"/>
+<text x="612" y="682" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">controller mode: &gt; 25 cm off for 500 ms</text>
+<text x="590.0" y="728" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="middle">Manual kill: SPACE (keyboard) · LB + RB (controller).   3 abnormal resets in a row → BLE not started, keyboard only.</text>
+</svg>
