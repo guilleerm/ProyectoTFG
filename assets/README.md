@@ -10,11 +10,12 @@
 
 **Banner.** A minimal “product poster” in the spirit of Sony print ads from
 1999–2004: one flat warm-ink background `#15100C` (plus a faint print grain),
-the robot as the photographic hero, the wordmark small at the top left next to
-the 4 × 4 dot grid of the robot's right eye (dot row 2 / col 3 lit), one short
-line of copy and tiny catalogue text. Only three colours on top of the
-background: cream `#F3E6CC`, orange `#F34402` and lime `#D8F23A` (the robot
-uses white/cream and black shades). Regenerate only the banner with
+the robot as the hero, drawn as the front elevation of a CAD assembly drawing
+(thin cream line art, no fills, no dimensions or labels), the wordmark small at
+the top left next to the 4 × 4 dot grid of the robot's right eye (dot row 2 /
+col 3 lit), one short line of copy, tiny catalogue text and “OPEN SOURCE”.
+Only three colours on top of the background: cream `#F3E6CC`, orange `#F34402`
+and lime `#D8F23A`. Regenerate only the banner with
 `python assets/fuente/banner_minimal.py` (Inter + DejaVu Sans Mono).
 
 **Other pieces.** Colours: orange `#FF5A1F` (legs and wheels), white `#F4F5F7` (body),
