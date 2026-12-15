@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+message: "If you use this firmware or refer to this work, please cite it as below."
+type: software
+title: "VEGA: firmware for a wheel-legged biped robot"
+abstract: >-
+  Firmware for a Bachelor's thesis (Trabajo Fin de Grado): a two-wheeled
+  robot that balances on FOC-driven BLDC wheels and changes its height with
+  two servo-driven four-bar legs. It runs on an ESP32-S3 with ESP-IDF 5.5 and
+  is built with PlatformIO.
+authors:
+  - given-names: Guillermo
+    family-names: Rojo Martín
+    affiliation: "Escuela Técnica Superior de Ingeniería de Sistemas Informáticos (ETSISI), Universidad Politécnica de Madrid"
+repository-code: "https://github.com/guilleerm/ProyectoTFG"
+keywords:
+  - wheel-legged robot
+  - balancing robot
+  - ESP32-S3
+  - ESP-IDF
+  - FOC
+  - BLDC
+  - SimpleFOC
+  - Bachelor's thesis
+references:
+  - type: thesis
+    thesis-type: "Bachelor's thesis (Trabajo Fin de Grado)"
+    title: "VEGA: wheel-legged biped robot"
+    authors:
+      - given-names: Guillermo
+        family-names: Rojo Martín
+    institution:
+      name: "Escuela Técnica Superior de Ingeniería de Sistemas Informáticos (ETSISI), Universidad Politécnica de Madrid"
+      city: Madrid
+      country: ES
+    year: 2026
