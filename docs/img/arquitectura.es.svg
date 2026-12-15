@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="760" viewBox="0 0 1180 760">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker></defs>
+<rect x="0" y="0" width="1180" height="760" rx="14" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<text x="590.0" y="34" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#1f2328" font-weight="bold" text-anchor="middle">VEGA · arquitectura del firmware</text>
+<text x="590.0" y="55" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#57606a" font-weight="normal" text-anchor="middle">ESP32-S3 · ESP-IDF 5.5 · FreeRTOS, cinco tareas fijadas a dos núcleos</text>
+<rect x="232" y="78" width="290" height="432" rx="12" fill="#fff4e6" stroke="#e8590c" stroke-width="2"/>
+<text x="246" y="102" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#e8590c" font-weight="bold" text-anchor="start">NÚCLEO 0 · solo el lazo de control</text>
+<rect x="244" y="116" width="266" height="380" rx="8" fill="#ffffff" stroke="#e8590c" stroke-width="1.4"/>
+<text x="256" y="138" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="13" fill="#1f2328" font-weight="bold" text-anchor="start">lazo · prio 5 · cada 3 ms</text>
+<text x="258" y="166" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">1  órdenes de la cola (teclas, mando)</text>
+<text x="258" y="192" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">2  aviso del perro → corte</text>
+<text x="258" y="218" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">3  calibración / rampas de altura</text>
+<text x="258" y="244" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">4  ley de equilibrio → tensión por rueda</text>
+<text x="258" y="270" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">5  FOC × 2 (loopFOC + move)</text>
+<text x="258" y="296" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="normal" text-anchor="start">6  medida de la vuelta, cortes, 3 ms</text>
+<rect x="254" y="332" width="246" height="104" rx="6" fill="#fff8f0" stroke="#f5a76b" stroke-width="1"/>
+<text x="266" y="356" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">u = Kp·(θ−θ0) + Kd·θ̇</text>
+<text x="266" y="380" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">  + Kv·(ω−ω_ref) + fricción</text>
+<text x="266" y="404" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">u_giro = Kψ·(ψ−ψ_ref) + Kr·g_z</text>
+<text x="266" y="428" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="11.5" fill="#1f2328" font-weight="normal" text-anchor="start">rueda 1/2 = u ± u_giro</text>
+<text x="377.0" y="460" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" fill="#57606a" font-weight="normal" text-anchor="middle">SimpleFOC · arduino-foc</text>
+<rect x="18" y="150" width="182" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="28" y="171" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">2 × encoder AS5600</text>
+<text x="28" y="189" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">I²C, un bus por rueda</text>
+<rect x="18" y="330" width="182" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="28" y="351" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">2 × motor gimbal GM3506</text>
+<text x="28" y="369" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">drivers trifásicos, 3PWM (MCPWM)</text>
+<line x1="200" y1="175" x2="230" y2="175" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="232" y1="355" x2="202" y2="355" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="652" y="78" width="270" height="432" rx="12" fill="#e7f0ff" stroke="#1c64d8" stroke-width="2"/>
+<text x="666" y="102" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#1c64d8" font-weight="bold" text-anchor="start">NÚCLEO 1 · todo lo demás</text>
+<rect x="664" y="116" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="140" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">perro · prio 11 · cada 10 ms</text>
+<text x="674" y="162" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">quita EN si el lazo lleva 50 ms sin pasada</text>
+<rect x="664" y="193" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="217" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">imu · prio 10 · INT del BNO085</text>
+<text x="674" y="239" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">vacía los informes SH-2 y publica la foto</text>
+<rect x="664" y="270" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="294" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">bt · prio 3 · Bluepad32</text>
+<text x="674" y="316" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">pila BLE, estado del mando de Xbox</text>
+<rect x="664" y="347" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="371" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">informe · prio 2 · cada 10 ms</text>
+<text x="674" y="393" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">teclas, avisos, servos, mando y consola</text>
+<rect x="664" y="424" width="246" height="66" rx="8" fill="#ffffff" stroke="#1c64d8" stroke-width="1.4"/>
+<text x="674" y="448" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="start">vigilante · prio 1 · cada 5 s</text>
+<text x="674" y="470" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">sondea los AS5600 de los dos buses I²C</text>
+<line x1="652" y1="369" x2="524" y2="369" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587.0" y="363" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">cola de órdenes</text>
+<line x1="522" y1="391" x2="650" y2="391" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587.0" y="405" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">cola de avisos</text>
+<line x1="652" y1="226" x2="524" y2="226" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="587.0" y="208" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">foto de la IMU</text>
+<text x="587.0" y="220" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#57606a" font-weight="normal" text-anchor="middle">(estado compartido)</text>
+<line x1="652" y1="149" x2="524" y2="149" stroke="#c92a2a" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="587.0" y="143" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="9.5" fill="#c92a2a" font-weight="bold" text-anchor="middle">EN = 0</text>
+<rect x="952" y="92" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="113" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">IMU BNO085</text>
+<text x="962" y="131" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">SPI · rotación + giróscopo, 100 Hz</text>
+<rect x="952" y="176" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="197" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">Mando de Xbox</text>
+<text x="962" y="215" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">Bluetooth LE</text>
+<rect x="952" y="260" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="281" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">Teclado / monitor del PC</text>
+<text x="962" y="299" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">USB serie nativo</text>
+<rect x="952" y="344" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="365" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">2 × servo DS3218MG (patas)</text>
+<text x="962" y="383" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">LEDC, 300 Hz</text>
+<rect x="952" y="428" width="210" height="50" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="962" y="449" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="bold" text-anchor="start">Batería LiPo 3S</text>
+<text x="962" y="467" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="10.5" fill="#57606a" font-weight="normal" text-anchor="start">divisor de tensión → ADC</text>
+<line x1="952" y1="117" x2="924" y2="226" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="952" y1="201" x2="924" y2="303" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="952" y1="285" x2="924" y2="369" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<line x1="922" y1="391" x2="950" y2="369" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<line x1="952" y1="453" x2="924" y2="405" stroke="#57606a" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M787.0,336 L787.0,346" stroke="#57606a" stroke-width="1.4" marker-end="url(#ah)" fill="none"/>
+<rect x="18" y="528" width="1144" height="214" rx="12" fill="#fff0f0" stroke="#c92a2a" stroke-width="2"/>
+<text x="34" y="554" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="13" fill="#c92a2a" font-weight="bold" text-anchor="start">PROTECCIONES · cualquiera de ellas quita el par de las ruedas</text>
+<circle cx="40" cy="578" r="3" fill="#c92a2a"/>
+<text x="52" y="582" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">caída: |pitch − θ0| &gt; 20° durante 20 ms</text>
+<circle cx="40" cy="603" r="3" fill="#c92a2a"/>
+<text x="52" y="607" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">alabeo (roll) &gt; 30°</text>
+<circle cx="40" cy="628" r="3" fill="#c92a2a"/>
+<text x="52" y="632" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">dato de la IMU con más de 50 ms</text>
+<circle cx="40" cy="653" r="3" fill="#c92a2a"/>
+<text x="52" y="657" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">saturación ≥ 98 % de 2,8 V durante 300 ms</text>
+<circle cx="40" cy="678" r="3" fill="#c92a2a"/>
+<text x="52" y="682" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">recorrido de una rueda &gt; 720° (≈ 0,50 m)</text>
+<circle cx="600" cy="578" r="3" fill="#c92a2a"/>
+<text x="612" y="582" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">diferencia entre ruedas &gt; 720° (giro)</text>
+<circle cx="600" cy="603" r="3" fill="#c92a2a"/>
+<text x="612" y="607" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">error de rumbo &gt; 30° durante 200 ms</text>
+<circle cx="600" cy="628" r="3" fill="#c92a2a"/>
+<text x="612" y="632" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">5 lecturas I²C fallidas seguidas (encoder)</text>
+<circle cx="600" cy="653" r="3" fill="#c92a2a"/>
+<text x="612" y="657" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">pasada del lazo &gt; 20 ms · perro 50 ms</text>
+<circle cx="600" cy="678" r="3" fill="#c92a2a"/>
+<text x="612" y="682" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" fill="#1f2328" font-weight="normal" text-anchor="start">modo mando: &gt; 25 cm de su sitio 500 ms</text>
+<text x="590.0" y="728" font-family="'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#1f2328" font-weight="bold" text-anchor="middle">Parada manual: ESPACIO (teclado) · LB + RB (mando).   3 reinicios anómalos seguidos → no arranca el BLE, solo teclado.</text>
+</svg>
