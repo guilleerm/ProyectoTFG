@@ -283,7 +283,12 @@ def main():
     F = cargar(a.inter, a.mono)
     (ASSETS / "vega-logo.svg").write_text(logo())
     (ASSETS / "vega-wordmark.svg").write_text(wordmark(F))
-    (ASSETS / "banner.svg").write_text(banner(F))
+    # El banner del README vive en banner_minimal.py (cartel de producto
+    # minimalista); banner() de aquí queda como versión anterior.
+    from banner_minimal import banner as banner_minimal
+    from fontTools.ttLib import TTFont as _TTFont
+    fino = pathlib.Path("/usr/share/fonts/TTF/DejaVuSansMono.ttf")
+    (ASSETS / "banner.svg").write_text(banner_minimal(F, Fuente(_TTFont(fino)) if fino.exists() else None))
     foto = a.foto if a.foto and a.foto.exists() else None
     tmp = AQUI / "_social.svg"
     tmp.write_text(social(F, foto))
