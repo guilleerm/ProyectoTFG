@@ -12,6 +12,7 @@
 [![ESP32-S3](https://img.shields.io/badge/MCU-ESP32--S3-1f2328?style=for-the-badge&logo=espressif&logoColor=white)](src/config/vega_pines.h)
 [![Status](https://img.shields.io/badge/status-working%20prototype-2ea043?style=for-the-badge)](#status)
 [![TFG](https://img.shields.io/badge/TFG-ETSISI%20%C2%B7%20UPM-0b5394?style=for-the-badge)](#vega-in-three-lines)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f34402?style=for-the-badge)](LICENSE)
 
 <img src="docs/img/vega_perfil.jpg" alt="VEGA balancing on its two wheels, right side view" width="440">
 
