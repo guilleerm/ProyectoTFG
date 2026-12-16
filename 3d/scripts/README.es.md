@@ -7,6 +7,12 @@ de FreeCAD: el plano de conjunto del robot y los planos de despiece de las pieza
 izquierda. Se guardan tal cual se usaron para la memoria (comentarios y nombres en español), así que
 algunas rutas por defecto apuntan a la máquina del autor; ver [Rutas](#rutas) antes de ejecutarlos.
 
+> **Estado.** Los scripts se comparten tal como se usaron en el TFG, como punto de partida para quien
+> quiera adaptarlos. Sus rutas por defecto son rutas absolutas de la máquina del autor y dependen de
+> FreeCAD (`freecadcmd`), `rsvg-convert`, `magick` y la fuente osifont del paquete de FreeCAD, que
+> puede no existir según cómo se instale FreeCAD (ver [Requisitos](#requisitos)). Hay que revisar esas
+> rutas y herramientas antes de ejecutarlos; no se garantiza que funcionen sin cambios.
+
 | Script | Qué genera | Ficheros de salida |
 |---|---|---|
 | [`plano_conjunto.py`](plano_conjunto.py) | plano de conjunto del robot: tres vistas (primer diedro: alzado, perfil izquierdo y planta) de las 27 piezas exteriores con la pata en postura nominal, cotas generales, banda de título, escala 1:2,5 y escala gráfica de 100 mm | `fig5_4_plano.svg`, `.png` (300 ppp), `.pdf` |
