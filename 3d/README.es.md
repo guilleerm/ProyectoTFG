@@ -7,8 +7,11 @@ del que salen. Los nombres de ficheros y piezas están en español, igual que el
 
 ```
 3d/
-  stl/   piezas impresas, un STL por pieza (exportados del proyecto de FreeCAD)
-  cad/   CuerpoRobot.FCStd — el proyecto de FreeCAD con el ensamblaje del robot
+  stl/      piezas impresas, un STL por pieza (exportados del proyecto de FreeCAD)
+  step/     las piezas diseñadas para el robot como sólidos STEP (exportados del proyecto de FreeCAD)
+  cad/      CuerpoRobot.FCStd — el proyecto de FreeCAD con el ensamblaje del robot
+            CuerpoRobot_ensamblado.FCStd — copia con la pata izquierda en postura nominal
+  scripts/  scripts que generan los planos acotados de la memoria (ver scripts/README.es.md)
 ```
 
 ## `stl/` — piezas impresas
@@ -63,6 +66,21 @@ Impreso en una Ender 3 modificada con Klipper y laminado con OrcaSlicer 2.4.2. L
 el diámetro de la boquilla. Las piezas se unen con insertos térmicos M3 y tornillos M2/M2,5/M3/M4; la
 lista completa está en la memoria.
 
+## `step/` — modelos STEP
+
+Las 27 piezas diseñadas por el autor, un sólido por fichero (STEP AP214), para abrirlas o modificarlas
+en cualquier programa de CAD. Se exportaron con FreeCAD 26.3 desde `cad/CuerpoRobot.FCStd`, cada una
+en su sitio del ensamblaje (las mismas coordenadas que el proyecto), y se comprobaron leyendo de nuevo
+cada fichero: un sólido válido con el volumen de la pieza en el modelo. No incluyen los componentes
+comprados (servos, motores, placas, batería, encoder).
+
+| Grupo | Ficheros |
+|---|---|
+| Caja del cuerpo | `CuerpoRobot-Base.step`, `CuerpoRobot-pIZQ.step`, `CuerpoRobot-pDER.step` (laterales), `CuerpoRobot-pFRONTAL.step`, `CuerpoRobot-pTRASERA.step`, `CuerpoRobot-Tapa.step` |
+| Soportes del cuerpo | `CuerpoRobot-SoportePlacaPrincipal.step`, `CuerpoRobot-SoportePlacaSecundaria.step`, `CuerpoRobot-SujecionBateria.step` |
+| Patas (`L` y `R` de cada una) | `CuerpoRobot-Femur*.step`, `CuerpoRobot-Biela*.step`, `CuerpoRobot-AnclajeBiela*.step`, `CuerpoRobot-BielaTransversal*.step`, `CuerpoRobot-Tibia*.step`, `CuerpoRobot-TibiaTransversal1*.step`, `CuerpoRobot-TibiaTransversal2*.step` |
+| Rueda (la izquierda; se imprime dos veces) | `CuerpoRobot-RuedaL.step` (neumático), `CuerpoRobot-RuedaChasisL.step` (llanta), `CuerpoRobot-RuedaFijacionL.step` (fijación), `CuerpoRobot-TapaEncoderL.step` (tapa del encoder) |
+
 ## `cad/` — proyecto de FreeCAD
 
 `CuerpoRobot.FCStd` es el proyecto de FreeCAD del robot: el cuerpo, las dos patas, las ruedas y la
@@ -70,6 +88,9 @@ electrónica montada, ensamblados en la postura de diseño. Se abre con [FreeCAD
 (se guardó con una versión de desarrollo de FreeCAD 26.3; puede que las versiones anteriores no lo
 abran bien). Se modela la pata izquierda; la derecha se obtiene de ella por simetría y se actualiza
 sola.
+
+`CuerpoRobot_ensamblado.FCStd` es una copia del proyecto con la pata izquierda llevada a su postura
+nominal; es el modelo que leen los scripts de los planos de [`scripts/`](scripts/README.es.md).
 
 ### Exportar un STL
 

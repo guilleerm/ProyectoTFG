@@ -104,6 +104,9 @@ herramientas/              scripts de verificación de los refactors y para trae
 particiones_mando.csv      tabla de particiones (app de 3 MB, NVS en 0x9000)
 docs/img/                  fotos y diagrama de arquitectura de este README
 3d/                        piezas impresas (STL) y proyecto de FreeCAD (ver 3d/README.es.md)
+  stl/ step/              piezas impresas (STL) y piezas diseñadas como sólidos STEP
+  cad/                     proyecto de FreeCAD y la copia en postura usada para los planos
+  scripts/                 scripts que generan los planos acotados (ver 3d/scripts/README.es.md)
 kicad/                     proyecto de KiCad de la perfboard, comprimido (ver kicad/README.es.md)
 ```
 
