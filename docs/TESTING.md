@@ -1,5 +1,7 @@
 # Bench tests, calibrations and monitor filter
 
+**English** · [Español](TESTING.es.md)
+
 The firmware carries its own test instruments. They are driven from the PC keyboard through the serial monitor and report through console lines that are saved to `logs/` (see [BUILD.md](BUILD.md#monitor)). There are no host-side unit tests in the repository.
 
 All bench tests and calibrations are **only accepted in MANUAL mode** (a key or BOOT pressed during the 8 s start window): outside it, `aplicar_orden()` rejects every command that is not part of the final program (`RZ_NO_MANUAL`, `src/lazo/vega_lazo.cpp:1216-1219`), and the keys that run in the report task check `E->ensayos.ok` (`src/ui/vega_ui.cpp` key map: `7`, `u`, `P`).

@@ -1,5 +1,7 @@
 # Balance control law
 
+**English** · [Español](CONTROL.es.md)
+
 The law exactly as implemented in `eq_ley()` (`src/lazo/vega_lazo.cpp:716-856`), with every constant taken from `src/config/vega_config.h` unless stated otherwise. It runs once per loop pass (see [ARCHITECTURE.md §4](ARCHITECTURE.md#4-the-control-loop-pass)), before `loopFOC()`/`move()`.
 
 The motors are driven in **voltage-torque mode**: on entering balance each motor is switched to `MotionControlType::torque` with `TorqueControlType::voltage`, so `target` is the q-axis voltage $U_q$ in volts (`src/lazo/vega_lazo.cpp:896-902`, `1062`).
