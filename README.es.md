@@ -60,7 +60,7 @@ Todos los pines están en [`src/config/vega_pines.h`](src/config/vega_pines.h). 
 
 ## Modelos 3D y CAD
 
-Las piezas impresas y el proyecto de FreeCAD del robot están en [`3d/`](3d/): los STL que se imprimieron de verdad (patas, ruedas, soportes de placa y sujeción de la batería) en [`3d/stl/`](3d/stl/) y el ensamblaje de FreeCAD en [`3d/cad/CuerpoRobot.FCStd`](3d/cad/CuerpoRobot.FCStd). La lista de piezas, los parámetros de impresión y cómo exportar están en [`3d/README.md`](3d/README.md) (en inglés).
+Las piezas impresas y el proyecto de FreeCAD del robot están en [`3d/`](3d/): los STL que se imprimieron de verdad (patas, ruedas, soportes de placa y sujeción de la batería) en [`3d/stl/`](3d/stl/) y el ensamblaje de FreeCAD en [`3d/cad/CuerpoRobot.FCStd`](3d/cad/CuerpoRobot.FCStd). La lista de piezas, los parámetros de impresión y cómo exportar están en [`3d/README.es.md`](3d/README.es.md).
 
 ## Cómo funciona
 
@@ -98,7 +98,7 @@ monitor/filter_vega.py     filtro del monitor: traduce avisos y muestra el estad
 herramientas/              scripts de verificación de los refactors y para traer Bluepad32
 particiones_mando.csv      tabla de particiones (app de 3 MB, NVS en 0x9000)
 docs/img/                  fotos y diagrama de arquitectura de este README
-3d/                        piezas impresas (STL) y proyecto de FreeCAD (ver 3d/README.md)
+3d/                        piezas impresas (STL) y proyecto de FreeCAD (ver 3d/README.es.md)
 ```
 
 Cada módulo recibe el estado compartido por puntero al iniciarse (`vega_X_iniciar(&estado)`). No hay variables `extern`.

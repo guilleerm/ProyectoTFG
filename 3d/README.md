@@ -1,5 +1,7 @@
 # 3D models and CAD
 
+**English** · [Español](README.es.md)
+
 Mechanical design of VEGA: the STL files that were actually printed for the robot and the FreeCAD
 project they come from. File and part names are in Spanish, like the code.
 

@@ -1,5 +1,7 @@
 # Third-party components
 
+**English** · [Español](THIRD_PARTY.es.md)
+
 The MIT licence in [`LICENSE`](LICENSE) covers the code written for this project
 (`src/`, `monitor/`, `herramientas/`, ...). The following parts come from
 third parties and keep their own licences:
