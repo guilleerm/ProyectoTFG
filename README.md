@@ -26,6 +26,7 @@
 - [VEGA in three lines](#vega-in-three-lines)
 - [Hardware](#hardware)
 - [3D models and CAD](#3d-models-and-cad)
+- [KiCad project](#kicad-project)
 - [How it works](#how-it-works)
 - [Code layout](#code-layout)
 - [Build and flash](#build-and-flash)
@@ -61,6 +62,10 @@ All pins are defined in [`src/config/vega_pines.h`](src/config/vega_pines.h). Th
 ## 3D models and CAD
 
 The printed parts and the FreeCAD project of the robot are in [`3d/`](3d/): the STL files that were actually printed (legs, wheels, board supports and battery holder) in [`3d/stl/`](3d/stl/) and the FreeCAD assembly in [`3d/cad/CuerpoRobot.FCStd`](3d/cad/CuerpoRobot.FCStd). Part list, print settings and how to export are in [`3d/README.md`](3d/README.md).
+
+## KiCad project
+
+The KiCad project of the control and power board (perfboard) is in [`kicad/`](kicad/), zipped as [`kicad/perfboard_test_kicad.zip`](kicad/perfboard_test_kicad.zip): project, schematic, board layout, the schematic of appendix B of the thesis report and the local footprint library. Contents and how to open it are in [`kicad/README.md`](kicad/README.md).
 
 ## How it works
 
@@ -99,6 +104,7 @@ herramientas/              refactor verification scripts and the Bluepad32 fetch
 particiones_mando.csv      partition table (3 MB app, NVS at 0x9000)
 docs/img/                  photos and architecture diagram used in this README
 3d/                        printed STL parts and the FreeCAD project (see 3d/README.md)
+kicad/                     KiCad project of the perfboard, zipped (see kicad/README.md)
 ```
 
 Each module receives the shared state through a pointer when it is initialised (`vega_X_iniciar(&estado)`). There are no `extern` variables.

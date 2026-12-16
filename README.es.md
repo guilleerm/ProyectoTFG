@@ -26,6 +26,7 @@
 - [¿Qué es VEGA?](#qué-es-vega)
 - [Hardware](#hardware)
 - [Modelos 3D y CAD](#modelos-3d-y-cad)
+- [Proyecto de KiCad](#proyecto-de-kicad)
 - [Cómo funciona](#cómo-funciona)
 - [Estructura del código](#estructura-del-código)
 - [Compilar y flashear](#compilar-y-flashear)
@@ -61,6 +62,10 @@ Todos los pines están en [`src/config/vega_pines.h`](src/config/vega_pines.h). 
 ## Modelos 3D y CAD
 
 Las piezas impresas y el proyecto de FreeCAD del robot están en [`3d/`](3d/): los STL que se imprimieron de verdad (patas, ruedas, soportes de placa y sujeción de la batería) en [`3d/stl/`](3d/stl/) y el ensamblaje de FreeCAD en [`3d/cad/CuerpoRobot.FCStd`](3d/cad/CuerpoRobot.FCStd). La lista de piezas, los parámetros de impresión y cómo exportar están en [`3d/README.es.md`](3d/README.es.md).
+
+## Proyecto de KiCad
+
+El proyecto de KiCad de la placa de control y potencia (*perfboard*) está en [`kicad/`](kicad/), comprimido en [`kicad/perfboard_test_kicad.zip`](kicad/perfboard_test_kicad.zip): proyecto, esquemático, diseño de la placa, el esquemático del anexo B de la memoria y la librería local de huellas. El contenido y cómo abrirlo están en [`kicad/README.es.md`](kicad/README.es.md).
 
 ## Cómo funciona
 
@@ -99,6 +104,7 @@ herramientas/              scripts de verificación de los refactors y para trae
 particiones_mando.csv      tabla de particiones (app de 3 MB, NVS en 0x9000)
 docs/img/                  fotos y diagrama de arquitectura de este README
 3d/                        piezas impresas (STL) y proyecto de FreeCAD (ver 3d/README.es.md)
+kicad/                     proyecto de KiCad de la perfboard, comprimido (ver kicad/README.es.md)
 ```
 
 Cada módulo recibe el estado compartido por puntero al iniciarse (`vega_X_iniciar(&estado)`). No hay variables `extern`.
