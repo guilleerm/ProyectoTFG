@@ -25,6 +25,7 @@
 
 - [VEGA in three lines](#vega-in-three-lines)
 - [Hardware](#hardware)
+- [3D models and CAD](#3d-models-and-cad)
 - [How it works](#how-it-works)
 - [Code layout](#code-layout)
 - [Build and flash](#build-and-flash)
@@ -56,6 +57,10 @@ Everything runs on one **ESP32-S3** (ESP-IDF 5.5, FreeRTOS, built with PlatformI
 | Controller | Xbox (BLE) via [Bluepad32](https://github.com/ricardoquesada/bluepad32) | Bluetooth |
 
 All pins are defined in [`src/config/vega_pines.h`](src/config/vega_pines.h). The finished prototype weighs 1.380 kg, with €239.69 of material consumed (figures from the thesis report).
+
+## 3D models and CAD
+
+The printed parts and the FreeCAD project of the robot are in [`3d/`](3d/): the STL files that were actually printed (legs, wheels, board supports and battery holder) in [`3d/stl/`](3d/stl/) and the FreeCAD assembly in [`3d/cad/CuerpoRobot.FCStd`](3d/cad/CuerpoRobot.FCStd). Part list, print settings and how to export are in [`3d/README.md`](3d/README.md).
 
 ## How it works
 
@@ -93,6 +98,7 @@ monitor/filter_vega.py     monitor filter: translates warnings and shows the sta
 herramientas/              refactor verification scripts and the Bluepad32 fetch script
 particiones_mando.csv      partition table (3 MB app, NVS at 0x9000)
 docs/img/                  photos and architecture diagram used in this README
+3d/                        printed STL parts and the FreeCAD project (see 3d/README.md)
 ```
 
 Each module receives the shared state through a pointer when it is initialised (`vega_X_iniciar(&estado)`). There are no `extern` variables.
