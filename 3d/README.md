@@ -57,7 +57,7 @@ The thesis report (chapter 5, table 5.3) gives these settings for the printed pa
 | Body and board supports | PLA+ (white) | 25 % gyroid | 0.28 mm |
 | Legs (femur, coupler, tibia, coupler anchor, pins) ×2 | PETG (orange) | 25 % gyroid | 0.28 mm |
 | Tyre ×2 | TPU | 25 % gyroid | 0.28 mm |
-| Rim, fixing piece and encoder cover ×2 | PLA+ | 25 % gyroid | 0.28 mm |
+| Rim, fixing piece and encoder cover ×2 | PETG (orange) | 25 % gyroid | 0.28 mm |
 
 Printed on a modified Ender 3 running Klipper, sliced with OrcaSlicer 2.4.2. The report does not
 state the nozzle size. The parts are joined with M3 heat-set inserts and M2/M2.5/M3/M4 screws; the
