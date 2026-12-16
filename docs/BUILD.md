@@ -1,5 +1,7 @@
 # Build, flash and monitor
 
+**English** · [Español](BUILD.es.md)
+
 Self-contained instructions to build the VEGA firmware from a clean clone. The same steps run in CI ([`.github/workflows/build.yml`](../.github/workflows/build.yml)).
 
 ## Toolchain

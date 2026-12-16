@@ -1,5 +1,7 @@
 # Architecture
 
+**English** · [Español](ARCHITECTURE.es.md)
+
 This document maps the VEGA firmware as it is in `src/`. Every claim cites the file and line where it can be checked. Identifiers and comments in the code are in Spanish; they are quoted verbatim.
 
 - [1. Module map](#1-module-map)

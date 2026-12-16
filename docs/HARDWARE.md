@@ -1,5 +1,7 @@
 # Hardware interface
 
+**English** · [Español](HARDWARE.es.md)
+
 Pin map and peripheral configuration as defined in [`src/config/vega_pines.h`](../src/config/vega_pines.h) and the related constants in [`src/config/vega_config.h`](../src/config/vega_config.h). For the part list (motor, IMU and servo models, battery) see the [project README](../README.md#hardware).
 
 *"Si se recablea la placa, solo cambia este fichero."* (`src/config/vega_pines.h:6`)

@@ -1,5 +1,7 @@
 # Technical documentation
 
+**English** · [Español](README.es.md)
+
 Technical reference for the VEGA firmware (wheel-legged balancing robot, ESP32-S3 + ESP-IDF). The project overview, part list and quick start are in the [main README](../README.md). Every figure in these documents is taken from the source and cited as `file:line`; identifiers and code comments are in Spanish and are quoted verbatim.
 
 | Document | Contents |

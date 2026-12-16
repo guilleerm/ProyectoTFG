@@ -1,5 +1,7 @@
 # Protections and cuts
 
+**English** · [Español](PROTECTIONS.es.md)
+
 Every automatic cut, manual kill and safety interlock found in `src/`, with its threshold and where it is defined. Constants are in `src/config/vega_config.h` (abbreviated `config.h:N` below); the logic in `src/lazo/vega_lazo.cpp` (abbreviated `lazo.cpp:N`).
 
 **What a cut does.** All automatic cuts go through `cortar()` (`lazo.cpp:445-453`): it closes the balance session if one is open (`eq_cerrar`, which switches the motors back to angle mode at 2.8 V, `lazo.cpp:367-420`), removes torque from both motors (`parar_todo` → `motor.disable()`, `lazo.cpp:423-439`), stops the 10-minute test, sets the state to `ARMADO`, increments the cut counter and sends an `AV_CORTE` warning with the reason and the measured value. The legs keep their position (`lazo.cpp:422`). The reasons are the enum `corte_t` (`src/config/vega_tipos.h:170-175`) and their console texts are in `src/ui/vega_avisos.cpp:58-70`.
