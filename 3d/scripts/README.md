@@ -7,6 +7,12 @@ FreeCAD model: the general arrangement drawing of the robot and the detail drawi
 parts. They are kept exactly as they were used for the report (comments and names in Spanish), so
 some default paths point to the author's machine; see [Paths](#paths) before running them.
 
+> **Status.** The scripts are shared as they were used for the thesis, as a starting point for anyone
+> who wants to adapt them. Their default paths are absolute paths on the author's machine, and they
+> depend on FreeCAD (`freecadcmd`), `rsvg-convert`, `magick` and the osifont font from FreeCAD's
+> package, which may not exist depending on how FreeCAD is installed (see [Requirements](#requirements)).
+> Check those paths and tools before running them; they are not guaranteed to work unchanged.
+
 | Script | What it produces | Output files |
 |---|---|---|
 | [`plano_conjunto.py`](plano_conjunto.py) | general arrangement drawing of the robot: three views (first-angle projection: front, left, top) of the 27 exterior parts with the leg in its nominal posture, overall dimensions, title band, scale 1:2.5 and a 100 mm graphic scale bar | `fig5_4_plano.svg`, `.png` (300 ppi), `.pdf` |
