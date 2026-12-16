@@ -15,3 +15,6 @@
 *.stl   binary
 *.STL   binary
 *.FCStd binary
+
+# KiCad project, zipped
+*.zip   binary
