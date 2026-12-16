@@ -7,8 +7,11 @@ project they come from. File and part names are in Spanish, like the code.
 
 ```
 3d/
-  stl/   printed parts, one STL per part (exported from the FreeCAD project)
-  cad/   CuerpoRobot.FCStd — the FreeCAD project with the robot assembly
+  stl/      printed parts, one STL per part (exported from the FreeCAD project)
+  step/     the parts designed for the robot as STEP solids (exported from the FreeCAD project)
+  cad/      CuerpoRobot.FCStd — the FreeCAD project with the robot assembly
+            CuerpoRobot_ensamblado.FCStd — copy with the left leg in its nominal posture
+  scripts/  scripts that generate the dimensioned drawings of the report (see scripts/README.md)
 ```
 
 ## `stl/` — printed parts
@@ -63,12 +66,30 @@ Printed on a modified Ender 3 running Klipper, sliced with OrcaSlicer 2.4.2. The
 state the nozzle size. The parts are joined with M3 heat-set inserts and M2/M2.5/M3/M4 screws; the
 full list is in the report.
 
+## `step/` — STEP models
+
+The 27 parts designed by the author, one solid per file (STEP AP214), for opening or modifying the
+parts in any CAD program. They were exported with FreeCAD 26.3 from `cad/CuerpoRobot.FCStd`, each
+in its place in the assembly (the same coordinates as the project), and checked by reading each file
+back: one valid solid with the volume of the part in the model. Purchased components (servos, motors,
+boards, battery, encoder) are not included.
+
+| Group | Files |
+|---|---|
+| Body box | `CuerpoRobot-Base.step`, `CuerpoRobot-pIZQ.step`, `CuerpoRobot-pDER.step` (side walls), `CuerpoRobot-pFRONTAL.step`, `CuerpoRobot-pTRASERA.step`, `CuerpoRobot-Tapa.step` (lid) |
+| Body supports | `CuerpoRobot-SoportePlacaPrincipal.step`, `CuerpoRobot-SoportePlacaSecundaria.step`, `CuerpoRobot-SujecionBateria.step` |
+| Legs (`L` and `R` of each) | `CuerpoRobot-Femur*.step`, `CuerpoRobot-Biela*.step`, `CuerpoRobot-AnclajeBiela*.step`, `CuerpoRobot-BielaTransversal*.step`, `CuerpoRobot-Tibia*.step`, `CuerpoRobot-TibiaTransversal1*.step`, `CuerpoRobot-TibiaTransversal2*.step` |
+| Wheel (left one; printed twice) | `CuerpoRobot-RuedaL.step` (tyre), `CuerpoRobot-RuedaChasisL.step` (rim), `CuerpoRobot-RuedaFijacionL.step` (fixing piece), `CuerpoRobot-TapaEncoderL.step` (encoder cover) |
+
 ## `cad/` — FreeCAD project
 
 `CuerpoRobot.FCStd` is the FreeCAD project of the robot: the body, both legs, the wheels and the
 mounted electronics, assembled in the design posture. Open it with [FreeCAD](https://www.freecad.org/)
 (it was saved with a FreeCAD 26.3 development build; older versions may not open it correctly). The
 left leg is modelled; the right leg is derived from it by symmetry and updates automatically.
+
+`CuerpoRobot_ensamblado.FCStd` is a copy of the project with the left leg moved to its nominal
+posture; it is the model the drawing scripts in [`scripts/`](scripts/README.md) read.
 
 ### Exporting an STL
 

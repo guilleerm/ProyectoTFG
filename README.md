@@ -104,6 +104,9 @@ herramientas/              refactor verification scripts and the Bluepad32 fetch
 particiones_mando.csv      partition table (3 MB app, NVS at 0x9000)
 docs/img/                  photos and architecture diagram used in this README
 3d/                        printed STL parts and the FreeCAD project (see 3d/README.md)
+  stl/ step/              printed parts (STL) and the designed parts as STEP solids
+  cad/                     FreeCAD project and the posed copy used for the drawings
+  scripts/                 scripts that generate the dimensioned drawings (see 3d/scripts/README.md)
 kicad/                     KiCad project of the perfboard, zipped (see kicad/README.md)
 ```
 
